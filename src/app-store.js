@@ -1476,7 +1476,8 @@ export class AppStoreClient {
         { to: storeAddr, data: AppStoreAbi.getAppBySlug(slugId) },
         'latest',
       ]);
-      return decodeSingleAppHex(hex);
+      const rec = decodeSingleAppHex(hex);
+      return rec && rec.status === APP_STATUS.ACTIVE ? rec : null;
     } catch (_) {
       return null;
     }
@@ -1491,7 +1492,8 @@ export class AppStoreClient {
         { to: storeAddr, data: AppStoreAbi.getApp(idNum) },
         'latest',
       ]);
-      return decodeSingleAppHex(hex);
+      const rec = decodeSingleAppHex(hex);
+      return rec && rec.status === APP_STATUS.ACTIVE ? rec : null;
     } catch (_) {
       return null;
     }
