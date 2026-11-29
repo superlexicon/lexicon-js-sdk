@@ -81,7 +81,7 @@ export const WEATHER_PERIL_DOMAINS = Object.freeze({
 export const WEATHER_REGIME_SOURCES = Object.freeze({
   0: { id: 0, code: 'HISTORICAL_BASELINE', label: 'Multi-Decade ERA5/USGS/GloFAS Baseline', short: 'ERA5/USGS Baseline' },
   1: { id: 1, code: 'ECMWF_SEAS5', label: 'Copernicus ECMWF-SEAS5 51-Member Seasonal Ensemble', short: 'ECMWF-SEAS5 Open' },
-  2: { id: 2, code: 'ABSOLUTECLIMO_GOTCHA', label: 'AbsoluteClimo G๏TCHA™ / Clim๏Cats™ Forward Regime', short: 'G๏TCHA / Clim๏Cats' },
+  2: { id: 2, code: 'LICENSED_ENSEMBLE', label: 'Authorized External Climate Ensemble Feed', short: 'External Ensemble' },
   3: { id: 3, code: 'EXTERNAL_CAT_MODEL', label: 'Authorized Institutional Cat-Model Feed', short: 'Institutional Cat-Feed' },
 });
 

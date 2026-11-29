@@ -1734,7 +1734,7 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
   assert.ok(WeatherInsuranceAbi.buySecondaryPolicy(pid, 3200, 75).startsWith('0x'));
   assert.ok(WeatherInsuranceAbi.underwriteReinsurance(pid, 3200, 75).startsWith('0x'));
 
-  // Decode 128-byte v2.0 ActuarialPricingOutput wire payload (Earthquake Cat Bond + AbsoluteClimo G๏TCHA hook)
+  // Decode 128-byte v2.0 ActuarialPricingOutput wire payload (Earthquake Cat Bond + External Regime Prior hook)
   const apBuf = new Uint8Array(128);
   const dv = new DataView(apBuf.buffer);
   apBuf[0] = 1; // exists
@@ -1754,7 +1754,7 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
   dv.setBigUint64(72, 16500n, false); // synopAmpBps = 1.65x ETAS
   dv.setBigInt64(80, 0n, false); // realizedMedianX100
   dv.setBigUint64(88, 9n, false); // telemetrySeq
-  apBuf[96] = 2; // ABSOLUTECLIMO_GOTCHA
+  apBuf[96] = 2; // LICENSED_ENSEMBLE
   apBuf[97] = 2; // SEISMIC_FAULT domain
   dv.setUint16(98, 12000, false); // regimeSigmaScaleBps = 1.20x
   dv.setUint16(100, 900, false); // regimeTailBonusBps
@@ -1765,7 +1765,7 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
   const decAp = decodeActuarialPricingHex(bytesToHex(apBuf));
   assert.equal(decAp.regimeSpec.code, 'JP_SAGAMI_MEGATHRUST');
   assert.equal(decAp.domainSpec.code, 'SEISMIC_FAULT');
-  assert.equal(decAp.regimeSourceSpec.code, 'ABSOLUTECLIMO_GOTCHA');
+  assert.equal(decAp.regimeSourceSpec.code, 'LICENSED_ENSEMBLE');
   assert.equal(decAp.pureLossBps, 1420);
   assert.equal(decAp.wangTechnicalBps, 2290);
   assert.equal(decAp.windowDays, 180);
