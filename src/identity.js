@@ -1604,6 +1604,22 @@ export const HFS_TYPES = {
     modalTitle: 'Deploy & Register New Bonded M-of-N Event Oracle HFS',
     placeholder: 'e.g. Subnet 1 Institutional BFT Event Oracle',
   },
+  WEATHER_INSURANCE: {
+    typeName: 'WEATHER_INSURANCE',
+    icon: '⛈️',
+    shortLabel: 'WeatherShield',
+    deployBtnText: '+ New Insurance Pool',
+    modalTitle: 'Deploy & Register New Parametric Weather Insurance & Reinsurance Exchange',
+    placeholder: 'e.g. Global Monsoon, Cyclone & Agri-Drought Underwriting Pool',
+  },
+  WEATHER_ORACLE: {
+    typeName: 'WEATHER_ORACLE',
+    icon: '🛰️',
+    shortLabel: 'Weather Oracle',
+    deployBtnText: '+ New Meteo Panel',
+    modalTitle: 'Deploy & Register New Multi-Agency Bonded Weather Oracle HFS',
+    placeholder: 'e.g. WMO 5-Agency Synoptic Telemetry & Median Oracle',
+  },
   QUANTUM_LOTTERY: {
     typeName: 'QUANTUM_LOTTERY',
     icon: '🎰',

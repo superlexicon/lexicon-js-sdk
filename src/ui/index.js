@@ -3588,6 +3588,15 @@ export const SLX_PLATFORM_APPS = [
     group: 'Institutional & Social HFS',
   },
   {
+    id: 'weather-insurance',
+    icon: '⛈️',
+    label: 'WeatherShield — Parametric Insurance',
+    shortLabel: 'WeatherShield',
+    sub: 'Cat-Bond Underwriting, Linear Ramp & WMO BFT Oracle',
+    href: '/weather-insurance.html',
+    group: 'Institutional & Social HFS',
+  },
+  {
     id: 'charter',
     icon: '🏛️',
     label: 'CorporateCharter',
@@ -3756,6 +3765,10 @@ const APP_ID_ALIASES = {
   betting_exchange: 'betting',
   'event-oracle': 'betting',
   eventclob: 'betting',
+  weather: 'weather-insurance',
+  weather_insurance: 'weather-insurance',
+  'weather-oracle': 'weather-insurance',
+  weathershield: 'weather-insurance',
 };
 
 /**

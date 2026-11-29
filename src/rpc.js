@@ -919,6 +919,8 @@ const _SLUG_MANIFEST_BINDINGS = Object.freeze({
   'volatile-voles': { objKey: 'volatileVoles', addrField: 'contractAddr', wasmKey: 'volatile_voles' },
   rides: { objKey: 'rideExchange', addrField: 'contractAddr', wasmKey: 'ride_exchange' },
   betting: { objKey: 'bettingExchange', addrField: 'contractAddr', wasmKey: 'betting_exchange' },
+  'weather-insurance': { objKey: 'weatherInsurance', addrField: 'contractAddr', wasmKey: 'weather_insurance' },
+  'lexi-world-cup': { objKey: 'lexiWorldCup', addrField: 'contractAddr', wasmKey: 'lexi_world_cup' },
   battleship: { objKey: 'battleship', addrField: 'contractAddr', cacheField: 'battleshipAddr', wasmKey: 'zk_battleship' },
   'cipher-noir': { objKey: 'cipherNoir', addrField: 'contractAddr', wasmKey: 'cipher_noir' },
   hegemony: { objKey: 'hegemony', addrField: 'contractAddr', wasmKey: 'hegemony' },
@@ -1269,7 +1271,41 @@ export async function slxNodeRpc(endpointUrl, method, params = [], timeoutMs = 1
   }
 
   try {
-    const res = await sendSingleWsRpc(wsUrl, method, params, timeoutMs);
+    let res = await sendSingleWsRpc(wsUrl, method, params, timeoutMs);
+    if (method === 'eth_sendRawTransaction' || method === 'eth_getTransactionCount') {
+      let peerUrls = [];
+      if (PUBLIC_SUBNET1_WSS_RPC_NODES.includes(wsUrl)) {
+        peerUrls = PUBLIC_SUBNET1_WSS_RPC_NODES;
+      } else if (PUBLIC_SUBNET2_WSS_RPC_NODES.includes(wsUrl)) {
+        peerUrls = PUBLIC_SUBNET2_WSS_RPC_NODES;
+      } else if (/^ws:\/\/(127\.0\.0\.1|localhost):8545\b|^ws:\/\/192\.168\.50\.(91|92|93|94):(8545|8555)\b/.test(wsUrl)) {
+        peerUrls = [
+          'ws://192.168.50.91:8545',
+          'ws://192.168.50.92:8555',
+          'ws://192.168.50.93:8545',
+          'ws://192.168.50.94:8545',
+        ];
+      }
+      if (method === 'eth_sendRawTransaction') {
+        for (const peer of peerUrls) {
+          if (peer !== wsUrl) {
+            sendSingleWsRpc(peer, method, params, 3500).catch(() => {});
+          }
+        }
+      } else if (peerUrls.length > 1) {
+        const settled = await Promise.allSettled(
+          peerUrls.filter((p) => p !== wsUrl).map((p) => sendSingleWsRpc(p, method, params, 2500))
+        );
+        let maxN = BigInt(res || '0x0');
+        for (const s of settled) {
+          if (s.status === 'fulfilled' && s.value) {
+            const v = BigInt(s.value);
+            if (v > maxN) maxN = v;
+          }
+        }
+        res = '0x' + maxN.toString(16);
+      }
+    }
     _deadWsCooldownUntil.delete(wsUrl);
     if (PUBLIC_SUBNET1_WSS_RPC_NODES.includes(wsUrl)) {
       _preferredPublicWssRpc = wsUrl;

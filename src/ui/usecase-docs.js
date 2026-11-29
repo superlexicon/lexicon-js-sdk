@@ -41,6 +41,10 @@ const DOC_APP_ALIASES = {
   betting_exchange: 'betting',
   'event-oracle': 'betting',
   eventclob: 'betting',
+  weather: 'weather-insurance',
+  weather_insurance: 'weather-insurance',
+  'weather-oracle': 'weather-insurance',
+  weathershield: 'weather-insurance',
   'jones-in-the-blockchain': 'jones',
   jones_blockchain: 'jones',
   'fast-lane': 'jones',
@@ -1923,6 +1927,86 @@ export const USECASE_DESCRIPTIONS = {
       `,
     },
   },
+  'weather-insurance': {
+    id: 'weather-insurance',
+    icon: '⛈️',
+    title: 'WeatherShield — Parametric Weather Insurance, Reinsurance & WMO BFT Oracle',
+    href: '/weather-insurance.html',
+    tagline:
+      'How climate risk underwriting, statutory reserve custody, proportional linear-ramp claims, and secondary cat-bond reinsurance moved out of opaque insurance carriers into Halt-Free Subroutines.',
+    featurePills: [
+      { label: '100% Statutory Reserve Custody', tone: 'emerald' },
+      { label: 'Binary Cliff & Linear Ramp Payouts', tone: 'cyan' },
+      { label: '5-Agency Real-World Meteo Quorum', tone: 'violet' },
+      { label: '$0-Extra-Cash Reinsurance Cede', tone: 'amber' },
+      { label: 'Forecast-Cutoff Anti-Sniping Gate', tone: 'sky' },
+      { label: 'Zero-Float Integer Actuarial Math', tone: 'emerald' },
+    ],
+    tabs: {
+      codification: `
+        <div class="slx-ucd-hero">
+          <div class="slx-ucd-hero-title">🛡️ Replacing Slow Claims Adjusters &amp; Counterparty Default Risk with Statutory HFS Reserves</div>
+          <p>
+            Traditional crop, monsoon, typhoon, and renewable-energy weather insurance suffers from <strong>months-long manual loss adjustment, subjective policy exclusions, 30–40% administrative overhead, and insurer insolvency risk during tail-catastrophe events</strong>.
+            WeatherShield codifies both the <strong>Multi-Agency Meteorological Oracle (<code>weather_oracle.wasm</code>)</strong> and the <strong>Parametric Insurance &amp; Reinsurance CLOB (<code>weather_insurance.wasm</code>)</strong> directly on SuperLexicon Layer 1.
+          </p>
+        </div>
+        <table class="slx-ucd-table">
+          <thead>
+            <tr><th>Insurance Function</th><th>Conventional Off-Chain Carrier</th><th>WeatherShield Halt-Free Subroutine</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><strong>Underwriter Solvency</strong></td><td>Fractional balance-sheet reserves; severe hurricane/monsoon clusters can bankrupt regional carriers.</td><td>Every <code>$1.00</code> of coverage is <strong>100% prefunded</strong> in a Virgin Escrow <code>Identity</code> (<code>Premium R + Reserve ($1 - R) == $1.0000</code>).</td></tr>
+            <tr><td><strong>Basis &amp; Cliff Risk</strong></td><td>Binary triggers pay <code>$0</code> at <code>24.9 mm</code> and <code>100%</code> at <code>25.0 mm</code>, or rely on disputable adjuster visits.</td><td>Supports both <strong>Binary Cliff</strong> and <strong>Proportional Linear Ramp</strong> triggers settled by the BFT statistical median across 5 national weather agencies.</td></tr>
+            <tr><td><strong>Late-Forecast Sniping</strong></td><td>Static rate tables get adversely selected when a typhoon turns toward landfall.</td><td>On-chain <code>trading_cutoff_block</code> halts new primary underwriting before storm arrival while keeping secondary reinsurance &amp; Last-Look cancels open.</td></tr>
+            <tr><td><strong>Reinsurance &amp; Ceding</strong></td><td>Opaque bilateral Lloyd's / broker treaties taking weeks of legal paperwork.</td><td>Any underwriter can click <strong>Buy Reinsurance</strong> on the live CLOB with <strong><code>$0.00</code> extra cash</strong>, atomically transferring locked statutory reserve!</td></tr>
+          </tbody>
+        </table>
+      `,
+      primitives: `
+        <div class="slx-ucd-grid">
+          <div class="slx-ucd-card">
+            <h4>🛰️ 5-Agency Real-World Meteorological Quorum</h4>
+            <p>Five independent sharded Subnet 1 oracle reporters poll distinct real-world national weather models (<strong>ECMWF IFS</strong>, <strong>NOAA GFS</strong>, <strong>DWD ICON</strong>, <strong>JMA GSM</strong>, and <strong>ECCC GEM</strong>) via Open-Meteo WMO synoptic stations, hashing raw observations and staking slashable <code>$2,000</code> collateral bonds.</p>
+          </div>
+          <div class="slx-ucd-card">
+            <h4>📐 BFT Order-Statistic Median &amp; Outlier Slashing</h4>
+            <p>At coverage expiry, <code>weather_oracle.wasm</code> computes the Byzantine-fault-tolerant order-statistic median physical station reading (<code>mm</code>, <code>km/h</code>, <code>&deg;C</code>, <code>hPa</code>) across the <code>M-of-N</code> panel and automatically slashes any reporter deviating beyond <code>max_deviation_x100</code>.</p>
+          </div>
+          <div class="slx-ucd-card">
+            <h4>📈 Exact Zero-Float Linear Ramp Conservation</h4>
+            <p>With <code>#![deny(clippy::float_arithmetic)]</code>, proportional payouts ramp linearly from <code>0 bps</code> at attachment to <code>10,000 bps</code> at exhaustion, guaranteeing <code>policyholder_claim + underwriter_reserve_release == $1.0000</code> per lot to the fourth decimal place.</p>
+          </div>
+          <div class="slx-ucd-card">
+            <h4>⚡ Discrete Batch Clearing &amp; Last-Look MEV Defense</h4>
+            <p>Orders accumulate in a discrete per-block batch buffer so underwriters can cancel stale quotes in the same block a weather front shifts before uniform-rate clearing executes.</p>
+          </div>
+        </div>
+      `,
+      topology: `
+        <table class="slx-ucd-table">
+          <thead><tr><th>HFS Subroutine</th><th>Role in WeatherShield</th></tr></thead>
+          <tbody>
+            <tr><td><code>weather_oracle.wasm</code></td><td>Manages bonded <code>3..=7</code> meteorological agency panels, live 4-sensor WMO synoptic telemetry, rolling 32-block hazard trajectory, BFT median final station settlement, and outlier bond slashing.</td></tr>
+            <tr><td><code>weather_insurance.wasm</code></td><td>Verifies <code>HFS_TYPE_WEATHER_ORACLE</code> provenance, enforces <code>trading_cutoff_block</code>, matches Policyholders &amp; Underwriters, executes <code>$0</code>-extra-cash Reinsurance cedes, and settles Binary &amp; Linear Ramp statutory reserves.</td></tr>
+            <tr><td><code>asset_ledger.wasm</code> (<code>USD-INS</code>)</td><td>4-decimal institutional settlement &amp; statutory reserve ledger held in Virgin Escrow custody.</td></tr>
+          </tbody>
+        </table>
+      `,
+      verification: `
+        <div class="slx-ucd-grid">
+          <div class="slx-ucd-card">
+            <h4>🧪 Live Verification Checklist</h4>
+            <ul>
+              <li>Inspect the <strong>5-Agency WMO Quorum Table</strong> to verify live on-chain <code>submitStationTelemetry</code> hashes &amp; hazard rates from ECMWF, NOAA GFS, DWD ICON, JMA, and ECCC GEM.</li>
+              <li>Underwrite coverage as an <strong>Insurer</strong>, then click <strong>🛡️ Buy Reinsurance ($0 Extra Cash)</strong> to cede risk mid-window without locking additional capital.</li>
+              <li>Verify exact statutory conservation: <code>Total Escrow USD-INS == Sum of Open Order Escrows + Active Underwritten Coverage Pots</code>.</li>
+            </ul>
+          </div>
+        </div>
+      `,
+    },
+  },
 };
 
 // ---------------------------------------------------------------------------
@@ -2467,6 +2551,50 @@ export const USECASE_INSTRUCTIONS = {
       tips: `
         <div class="slx-ucd-callout">
           <strong>💡 Zero Additional Cash on Early Exit:</strong> Selling an existing bought wager (<code>LONG</code>) or closing an existing offered liability (<code>SHORT</code>) requires <strong>$0.00</strong> extra fiat from your wallet because your open position is already 100% collateralized in DEX Escrow!
+        </div>
+      `,
+    },
+  },
+  'weather-insurance': {
+    id: 'weather-insurance',
+    icon: '⛈️',
+    title: 'WeatherShield Parametric Insurance & Reinsurance — User Guide',
+    tagline:
+      'Buy parametric weather protection as a Policyholder, underwrite risk for yield as an Insurer, or cede tail exposure via Reinsurance.',
+    tabs: {
+      quickstart: `
+        <div class="slx-ucd-hero">
+          <div class="slx-ucd-hero-title">🚀 30-Second Quick-Start</div>
+          <p>Every 1 Coverage Lot represents <strong>$1.00 of Parametric Protection</strong> backed 100% in Virgin Statutory Escrow: the Policyholder pays Premium <code>R</code> and the Underwriter locks Net Reserve <code>$1.00 - R</code>.</p>
+        </div>
+        <div class="slx-ucd-steps">
+          <div class="slx-ucd-step"><span>STEP 1</span><h4>Claim $2,500 USD-INS Demo Capital &amp; Pick a Peril</h4><p>Click <strong>💧 Claim +$2,500 USD-INS</strong> in the top KPI bar, then select an active Monsoon, Typhoon Gust, Agri-Drought, or Wind-Drought policy from the Perils Strip.</p></div>
+          <div class="slx-ucd-step"><span>STEP 2</span><h4>Buy Protection or Underwrite Risk</h4><p>Choose <strong>🛡️ Buy Protection (Policyholder)</strong> to hedge against weather loss, or <strong>🏛️ Underwrite Risk (Insurer)</strong> to earn premium yield backed by live 5-agency meteorological odds.</p></div>
+          <div class="slx-ucd-step"><span>STEP 3</span><h4>Cede Reinsurance or Settle Automatically</h4><p>Cede underwritten exposure anytime via <strong>🛡️ Buy Reinsurance ($0 Extra Cash)</strong>, or hold to maturity for automatic 3-of-5 WMO BFT median claim payout!</p></div>
+        </div>
+      `,
+      controls: `
+        <div class="slx-ucd-card">
+          <h4>🎛️ Key Desk Controls</h4>
+          <ul>
+            <li><strong>Parametric Payout Curve Visualizer:</strong> Hover or inspect the attachment-to-exhaustion curve to see exact payouts for both <code>BINARY CLIFF</code> and <code>LINEAR RAMP</code> triggers alongside the live station reading.</li>
+            <li><strong>Premium Rate % vs. Payout Multiple Mode:</strong> Quote policies either by <strong>Premium Rate % of Coverage</strong> (e.g. <code>18.00%</code>) or by <strong>Target Coverage Multiple</strong> (e.g. <code>5.56x</code>).</li>
+            <li><strong>+ Create Parametric Policy:</strong> Launch a custom parametric policy for global WMO stations (Singapore Changi, Tokyo Haneda, Mekong Delta, German Bight, Miami) or custom coordinates.</li>
+          </ul>
+        </div>
+      `,
+      reference: `
+        <table class="slx-ucd-table">
+          <thead><tr><th>Role</th><th>Locked on Placement</th><th>Linear Ramp Settlement (Payout Ratio &alpha; &isin; [0%, 100%])</th></tr></thead>
+          <tbody>
+            <tr><td><strong>Policyholder (Insured)</strong></td><td><code>Coverage &times; R</code> (Premium)</td><td>Receives <strong><code>Coverage &times; &alpha;</code></strong> automatically upon oracle quorum.</td></tr>
+            <tr><td><strong>Insurer (Underwriter)</strong></td><td><code>Coverage &times; (1 - R)</code> (Net Statutory Reserve)</td><td>Retains <strong><code>Coverage &times; (1 - &alpha;)</code></strong> (keeps <code>100%</code> of pot when <code>&alpha; = 0%</code>).</td></tr>
+          </tbody>
+        </table>
+      `,
+      tips: `
+        <div class="slx-ucd-callout">
+          <strong>💡 Secondary Reinsurance Requires $0 Extra Wallet Cash:</strong> Because your active underwriting position already has <code>$1.00 / lot</code> fully reserved in statutory escrow, ceding risk to a reinsurer on the secondary CLOB transfers the reserve obligation atomically without drawing additional <code>USD-INS</code> from your wallet!
         </div>
       `,
     },

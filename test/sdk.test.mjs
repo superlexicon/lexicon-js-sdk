@@ -1604,5 +1604,179 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
   );
 }
 
-console.log('✅ @superlexicon/sdk unit test suite passed (24/24 test groups)!');
+// 25. WeatherShield Parametric Insurance, Natural Disasters & Regime-Prior Cat-Bond SDK Helpers
+{
+  const {
+    WEATHER_ORACLE_CODE_HASH,
+    WEATHER_INSURANCE_CODE_HASH,
+    WEATHER_QMODEL_WEIGHTS_HASH,
+    WEATHER_CLIMATE_REGIMES,
+    WEATHER_TECTONIC_PROVINCES,
+    WEATHER_PERIL_DOMAINS,
+    WEATHER_REGIME_SOURCES,
+    WEATHER_METRICS,
+    WEATHER_PAYOUT_MODES,
+    WEATHER_DIRECTIONS,
+    METEOROLOGICAL_AGENCIES,
+    SEISMOLOGICAL_AGENCIES,
+    GLOFAS_FLOOD_AGENCIES,
+    MARINE_SURGE_AGENCIES,
+    getAgenciesForMetric,
+    WEATHER_STATION_PRESETS,
+    WeatherOracleAbi,
+    WeatherInsuranceAbi,
+    computeParametricPayoutBps,
+    decodeActuarialPricingHex,
+    decodeRegimePriorHex,
+    packWeatherCoords,
+    unpackWeatherCoords,
+    packSynopTelemetry,
+    unpackSynopTelemetry,
+    unpackSynopCellsForMetric,
+    formatWeatherMetricValue,
+    formatPolicyRateAndMultiple,
+  } = await import('../src/index.js');
+
+  assert.equal(WEATHER_ORACLE_CODE_HASH, '0x0ad38094b285a8910c5d9cae87a5130a81e3effc10bbf04051d0dd568edf97a6');
+  assert.equal(WEATHER_INSURANCE_CODE_HASH.length, 66);
+  assert.equal(WEATHER_QMODEL_WEIGHTS_HASH, '0x3414277f2fe05ab40a35fd4b99f191e2cf9af031cb2d43a4cc80006a97b2fc3b');
+  assert.equal(Object.keys(WEATHER_CLIMATE_REGIMES).length, 8);
+  assert.equal(Object.keys(WEATHER_TECTONIC_PROVINCES).length, 8);
+  assert.equal(Object.keys(WEATHER_PERIL_DOMAINS).length, 5);
+  assert.equal(Object.keys(WEATHER_REGIME_SOURCES).length, 4);
+  assert.equal(Object.keys(WEATHER_METRICS).length, 10);
+  assert.equal(METEOROLOGICAL_AGENCIES.length, 5);
+  assert.equal(SEISMOLOGICAL_AGENCIES.length, 5);
+  assert.equal(GLOFAS_FLOOD_AGENCIES.length, 5);
+  assert.equal(MARINE_SURGE_AGENCIES.length, 5);
+  assert.equal(getAgenciesForMetric(7)[0].code, 'USGS-COMCAT');
+  assert.equal(getAgenciesForMetric(8)[0].code, 'GLOFAS-CTRL');
+  assert.equal(getAgenciesForMetric(10)[0].code, 'ECMWF-WAM');
+  assert.ok(WEATHER_STATION_PRESETS.length >= 8);
+
+  // Binary Cliff GTE: >= 25.00 mm (2500 x100)
+  assert.equal(
+    computeParametricPayoutBps(2499, WEATHER_DIRECTIONS.GTE_UPPER, WEATHER_PAYOUT_MODES.BINARY_CLIFF, 2500, 2500),
+    0
+  );
+  assert.equal(
+    computeParametricPayoutBps(2500, WEATHER_DIRECTIONS.GTE_UPPER, WEATHER_PAYOUT_MODES.BINARY_CLIFF, 2500, 2500),
+    10_000
+  );
+
+  // Linear Ramp GTE: 25.00 mm (2500) -> 90.00 mm (9000), observed 60.75 mm (6075) => 55.00% (5500 bps)
+  assert.equal(
+    computeParametricPayoutBps(6075, WEATHER_DIRECTIONS.GTE_UPPER, WEATHER_PAYOUT_MODES.LINEAR_RAMP, 2500, 9000),
+    5_500
+  );
+  // Linear Ramp LTE (Drought / Wind Drought): attach 20.00 mm (2000) -> exhaust 5.00 mm (500), observed 12.50 mm (1250) => 50.00% (5000 bps)
+  assert.equal(
+    computeParametricPayoutBps(1250, WEATHER_DIRECTIONS.LTE_LOWER, WEATHER_PAYOUT_MODES.LINEAR_RAMP, 2000, 500),
+    5_000
+  );
+
+  // Coordinate & WMO 4-sensor synoptic telemetry round-trip packing
+  const packedGeo = packWeatherCoords(1.3644, 103.9915);
+  const unpGeo = unpackWeatherCoords(packedGeo);
+  assert.ok(Math.abs(unpGeo.lat - 1.3644) < 0.001);
+  assert.ok(Math.abs(unpGeo.lon - 103.9915) < 0.001);
+
+  const packedSyn = packSynopTelemetry({
+    tempC: 29.4,
+    precipMm: 42.8,
+    windGustKmh: 58.2,
+    pressureHpa: 1006.4,
+  });
+  const unpSyn = unpackSynopTelemetry(packedSyn);
+  assert.equal(unpSyn.hasTelemetry, true);
+  assert.ok(Math.abs(unpSyn.tempC - 29.4) < 0.15);
+  assert.ok(Math.abs(unpSyn.precipMm - 42.8) < 0.15);
+  assert.ok(Math.abs(unpSyn.windGustKmh - 58.2) < 0.15);
+  assert.ok(Math.abs(unpSyn.pressureHpa - 1006.4) < 0.15);
+
+  const seismicSynop = (5n << 48n) | (540n << 32n) | (145n << 16n) | 72n;
+  const eqCells = unpackSynopCellsForMetric(seismicSynop, 7);
+  assert.equal(eqCells[0].value, '5 quakes');
+  assert.equal(eqCells[1].value, 'M 5.40');
+
+  assert.equal(formatWeatherMetricValue(6080, 1), '60.8 mm');
+  assert.equal(formatWeatherMetricValue(645, 7), 'M 6.45');
+  assert.equal(formatWeatherMetricValue(1461300, 8), '14,613 m³/s');
+  const q20 = formatPolicyRateAndMultiple(2000);
+  assert.equal(q20.premiumRatePct, '20.00%');
+  assert.equal(q20.grossMultipleStr, '5.00x');
+
+  const pid = '0x' + 'bb'.repeat(32);
+  const orc = '0x' + '22'.repeat(20);
+  assert.ok(WeatherOracleAbi.submitPhysicalTelemetry(pid, 1200, 3450, packedSyn, 333, pid).startsWith('0x'));
+  assert.ok(WeatherOracleAbi.authorizeRegimeProvider(orc, 2).startsWith('0x'));
+  assert.ok(
+    WeatherOracleAbi.submitRegimePrior({
+      perilId: pid,
+      muDeltaX100: 12000,
+      sigmaScaleBps: 12500,
+      tailLambdaBonusBps: 800,
+      validUntilBlock: 500000,
+      sourceKind: 1,
+      attestationHash: pid,
+    }).startsWith('0x')
+  );
+  assert.ok(WeatherOracleAbi.getRegimePrior(pid).startsWith('0x'));
+  assert.ok(WeatherOracleAbi.getLiveActuarialPricing(pid).startsWith('0x'));
+  assert.ok(WeatherOracleAbi.qmodelWeightsHash().startsWith('0x'));
+  assert.ok(WeatherOracleAbi.submitStationTelemetry(pid, 2840, packedSyn, 2200, pid).startsWith('0x'));
+  assert.ok(WeatherOracleAbi.submitFinalMeasurement(pid, 6075, pid).startsWith('0x'));
+  assert.ok(WeatherInsuranceAbi.listPolicyMarket(pid, orc).startsWith('0x'));
+  assert.ok(WeatherInsuranceAbi.buyPolicyCoverage(pid, 2000, 100).startsWith('0x'));
+  assert.ok(WeatherInsuranceAbi.underwritePolicy(pid, 2000, 100).startsWith('0x'));
+  assert.ok(WeatherInsuranceAbi.buyReinsurance(pid, 2500, 50).startsWith('0x'));
+  assert.ok(WeatherInsuranceAbi.assignPolicy(pid, 2500, 50).startsWith('0x'));
+
+  // Decode 128-byte v2.0 ActuarialPricingOutput wire payload (Earthquake Cat Bond + AbsoluteClimo G๏TCHA hook)
+  const apBuf = new Uint8Array(128);
+  const dv = new DataView(apBuf.buffer);
+  apBuf[0] = 1; // exists
+  apBuf[1] = 0; // JP_SAGAMI_MEGATHRUST
+  dv.setUint16(2, 245, false); // doy
+  dv.setUint16(4, 7500, false); // remHorizonBps = 75.00%
+  apBuf[6] = 7; // SEISMIC_MAG_MW
+  apBuf[7] = 1; // ACTIVE
+  dv.setBigUint64(8, 1420n, false); // pureLossBps = 14.20%
+  dv.setBigUint64(16, 2290n, false); // wangTechnicalBps = 22.90%
+  dv.setBigUint64(24, 0n, false); // lockedFloorBps
+  dv.setBigInt64(32, 540n, false); // climPriorMeanX100 = M 5.40
+  dv.setBigUint64(40, 45n, false); // climPriorSigX100
+  dv.setBigInt64(48, 520n, false); // nwpMedianRemX100 = M 5.20
+  dv.setBigUint64(56, 12n, false); // ensembleSpreadX100
+  dv.setBigUint64(64, 52n, false); // effectiveSigmaX100
+  dv.setBigUint64(72, 16500n, false); // synopAmpBps = 1.65x ETAS
+  dv.setBigInt64(80, 0n, false); // realizedMedianX100
+  dv.setBigUint64(88, 9n, false); // telemetrySeq
+  apBuf[96] = 2; // ABSOLUTECLIMO_GOTCHA
+  apBuf[97] = 2; // SEISMIC_FAULT domain
+  dv.setUint16(98, 12000, false); // regimeSigmaScaleBps = 1.20x
+  dv.setUint16(100, 900, false); // regimeTailBonusBps
+  dv.setUint16(102, 180, false); // windowDays = 180d Cat Bond
+  dv.setBigInt64(104, 25n, false); // +0.25 Mw shift
+  dv.setBigUint64(112, 950000n, false);
+  dv.setBigUint64(120, 2840n, false); // annualExceedanceBps = 28.40%
+  const decAp = decodeActuarialPricingHex(bytesToHex(apBuf));
+  assert.equal(decAp.regimeSpec.code, 'JP_SAGAMI_MEGATHRUST');
+  assert.equal(decAp.domainSpec.code, 'SEISMIC_FAULT');
+  assert.equal(decAp.regimeSourceSpec.code, 'ABSOLUTECLIMO_GOTCHA');
+  assert.equal(decAp.pureLossBps, 1420);
+  assert.equal(decAp.wangTechnicalBps, 2290);
+  assert.equal(decAp.windowDays, 180);
+  assert.equal(decAp.annualExceedanceBps, 2840);
+
+  const rpBuf = new Uint8Array(96);
+  rpBuf[0] = 1; // ECMWF_SEAS5
+  new DataView(rpBuf.buffer).setUint32(28, 11800, false);
+  const decRp = decodeRegimePriorHex(bytesToHex(rpBuf));
+  assert.equal(decRp.active, true);
+  assert.equal(decRp.sourceSpec.code, 'ECMWF_SEAS5');
+  assert.equal(decRp.sigmaScaleBps, 11800);
+}
+
+console.log('✅ @superlexicon/sdk unit test suite passed (25/25 test groups)!');
 process.exit(0);

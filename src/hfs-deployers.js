@@ -2581,6 +2581,189 @@ export async function deployNewBettingExchangeHfs({
   };
 }
 
+export async function deployNewWeatherInsuranceHfs({
+  wallet,
+  label = 'WeatherShield Parametric Insurance & Reinsurance Pool',
+  quoteSymbol = 'USD-INS',
+  rpcUrl = getDefaultNodeWsUrl(),
+  manifestOverride = null,
+  onStatus = null,
+}) {
+  const manifest = manifestOverride || (await SlxHfsCache.hydrateWithManifest()).manifest;
+  const inst = manifest?.institutional;
+  const chLedger = manifest?.codeHashes?.asset_ledger;
+  const chWeatherIns =
+    manifest?.codeHashes?.weather_insurance ||
+    '0x72d3118a4a329e72a4f17e6d204435ace39d00a9bb319025e8bd529c98e6d539';
+  const reg = manifest?.hfsRegistry;
+  if (!inst || !chLedger || !reg) {
+    throw new Error('Missing institutional suite or codeHashes in manifest');
+  }
+
+  const idRec = await wallet.ensureIdentityWithPrompt({ rpcUrl, appName: 'WeatherShield Parametric Insurance' });
+  const myEoa = wallet.keypair.address;
+  const myPriv = wallet.keypair.privateKey;
+  const ZERO = '0x0000000000000000000000000000000000000000';
+
+  if (onStatus) onStatus(`Block 1/2: Instantiating ${quoteSymbol} Statutory Reserve Ledger & weather_insurance.wasm…`);
+  const n0 = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
+  const sFiat = signOrderedTx({
+    privateKey: myPriv,
+    nonce: n0,
+    to: null,
+    data: chLedger,
+    gasLimit: 2_000_000n,
+  });
+  const sIns = signOrderedTx({
+    privateKey: myPriv,
+    nonce: n0 + 1n,
+    to: null,
+    data: chWeatherIns,
+    gasLimit: 3_500_000n,
+    lowerBoundHashHex: sFiat.txHash,
+  });
+  const [rFiat, rIns] = await waitReceipts(rpcUrl, [
+    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [sFiat.raw]),
+    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [sIns.raw]),
+  ]);
+  const newFiat = rFiat.contractAddress.toLowerCase();
+  const newIns = rIns.contractAddress.toLowerCase();
+
+  const u64BE = (v) => {
+    const b = new Uint8Array(8);
+    let x = BigInt(v);
+    for (let i = 7; i >= 0; i--) {
+      b[i] = Number(x & 0xffn);
+      x >>= 8n;
+    }
+    return b;
+  };
+  const packAlloc = (a, amt) => concatBytes(hexToBytes(a).slice(-20), u64BE(amt));
+  const packPerm = (act, chr, pol) =>
+    concatBytes(
+      hexToBytes(act).slice(0, 32),
+      hexToBytes(chr).slice(-20),
+      hexToBytes(pol).slice(0, 32)
+    );
+  const kH = (s) => keccak256Hex(utf8ToBytes(s));
+  const perms = concatBytes(
+    packPerm(kH('SUPER'), newIns, kH('SUPER_GOVERNANCE')),
+    packPerm(kH('ISSUE'), newIns, kH('BANK_ORACLE')),
+    packPerm(kH('CANCEL'), newIns, kH('BANK_ORACLE')),
+    packPerm(kH('TRANSFER'), ZERO, kH('HOLDER_SELF')),
+    packPerm(kH('APPROVE'), ZERO, kH('HOLDER_SELF'))
+  );
+
+  const sameAsEscrow =
+    idRec.identityAddr.toLowerCase() === String(inst.dexEscrowIdentity || '').toLowerCase();
+  const fiatAllocs = sameAsEscrow
+    ? packAlloc(inst.dexEscrowIdentity, 25_050_000_000n)
+    : concatBytes(
+        packAlloc(inst.dexEscrowIdentity, 25_000_000_000n),
+        packAlloc(idRec.identityAddr, 50_000_000n)
+      );
+
+  const targets = [
+    inst.registry,
+    inst.dexEscrowIdentity,
+    idRec.identityAddr,
+    newFiat,
+    newIns,
+    reg,
+  ];
+  const execWrap = (target, innerHex) =>
+    encodeSimpleAbi('execute(address,bytes)', [
+      ['address', target],
+      ['bytes', hexToBytes(innerHex)],
+    ]);
+
+  if (onStatus) onStatus(`Block 2/2: Initializing ${label} & registering in HfsRegistry…`);
+  const n1 = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
+  const txInitFiat = signOrderedTx({
+    privateKey: myPriv,
+    nonce: n1,
+    to: idRec.identityAddr,
+    data: execWrap(
+      newFiat,
+      encodeSimpleAbi('initialize(address,string,uint64,bytes,bytes)', [
+        ['address', inst.registry],
+        ['string', quoteSymbol],
+        ['uint64', 4n],
+        ['bytes', fiatAllocs],
+        ['bytes', perms],
+      ])
+    ),
+    gasLimit: 2_500_000n,
+    extraTargets: targets,
+  });
+  const txAttach = signOrderedTx({
+    privateKey: myPriv,
+    nonce: n1 + 1n,
+    to: idRec.identityAddr,
+    data: execWrap(
+      newFiat,
+      encodeSimpleAbi('setAttachedDex(address,address)', [
+        ['address', newIns],
+        ['address', ZERO],
+      ])
+    ),
+    gasLimit: 2_000_000n,
+    extraTargets: targets,
+    lowerBoundHashHex: txInitFiat.txHash,
+  });
+  const txInitIns = signOrderedTx({
+    privateKey: myPriv,
+    nonce: n1 + 2n,
+    to: newIns,
+    data: encodeSimpleAbi('initialize(address,address,address,address)', [
+      ['address', inst.registry],
+      ['address', reg],
+      ['address', newFiat],
+      ['address', inst.dexEscrowIdentity],
+    ]),
+    gasLimit: 3_000_000n,
+    extraTargets: targets,
+    lowerBoundHashHex: txAttach.txHash,
+  });
+  const txReg = signOrderedTx({
+    privateKey: myPriv,
+    nonce: n1 + 3n,
+    to: reg,
+    data: HfsRegistryAbi.registerInstance('WEATHER_INSURANCE', newIns, idRec.identityAddr, label, {
+      quoteLedger: newFiat,
+      quoteSymbol,
+      defaultOracle: manifest?.weatherInsurance?.oracleAddr || '',
+    }),
+    gasLimit: 5_000_000n,
+    extraTargets: targets,
+    lowerBoundHashHex: txInitIns.txHash,
+  });
+
+  await waitReceipts(rpcUrl, [
+    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [txInitFiat.raw]),
+    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [txAttach.raw]),
+    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [txInitIns.raw]),
+    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [txReg.raw]),
+  ]);
+
+  await wallet
+    .setHfsAssociation({
+      hfsAddr: newIns,
+      typeName: 'WEATHER_INSURANCE',
+      status: 2,
+      label,
+      rpcUrl,
+    })
+    .catch(() => {});
+
+  return {
+    primaryAddr: newIns,
+    label,
+    meta: { quoteLedger: newFiat, quoteSymbol },
+    selectionKey: makeHfsSelectionKey(newIns, {}),
+  };
+}
+
 registerHfsTypeDeployer("PHANTOM_FLEET", wrapWebGatedDeployer(deployNewPhantomFleetHfs));
 registerHfsTypeDeployer("DEX_CLOB", wrapWebGatedDeployer(deployNewDexMarketHfs));
 registerHfsTypeDeployer("CORPORATE_CHARTER", deployNewCorporateCharterHfs);
@@ -2593,5 +2776,6 @@ registerHfsTypeDeployer("WEBRTC_SIGNAL", wrapWebGatedDeployer(deployNewWebRtcSig
 registerHfsTypeDeployer("VOLATILE_VOLES", wrapWebGatedDeployer(deployNewVolatileVolesHfs));
 registerHfsTypeDeployer("RIDE_EXCHANGE", wrapWebGatedDeployer(deployNewRideExchangeHfs));
 registerHfsTypeDeployer("BETTING_EXCHANGE", wrapWebGatedDeployer(deployNewBettingExchangeHfs));
+registerHfsTypeDeployer("WEATHER_INSURANCE", wrapWebGatedDeployer(deployNewWeatherInsuranceHfs));
 registerHfsTypeDeployer("JONES_BLOCKCHAIN", wrapWebGatedDeployer(deployNewJonesBlockchainHfs));
 registerHfsTypeDeployer("HALTFREE_ECOSYSTEM", wrapWebGatedDeployer(deployNewHaltfreeEcosystemHfs));
