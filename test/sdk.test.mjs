@@ -1731,6 +1731,8 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
   assert.ok(WeatherInsuranceAbi.underwritePolicy(pid, 2000, 100).startsWith('0x'));
   assert.ok(WeatherInsuranceAbi.buyReinsurance(pid, 2500, 50).startsWith('0x'));
   assert.ok(WeatherInsuranceAbi.assignPolicy(pid, 2500, 50).startsWith('0x'));
+  assert.ok(WeatherInsuranceAbi.buySecondaryPolicy(pid, 3200, 75).startsWith('0x'));
+  assert.ok(WeatherInsuranceAbi.underwriteReinsurance(pid, 3200, 75).startsWith('0x'));
 
   // Decode 128-byte v2.0 ActuarialPricingOutput wire payload (Earthquake Cat Bond + AbsoluteClimo G๏TCHA hook)
   const apBuf = new Uint8Array(128);

@@ -43,7 +43,7 @@ export const WEATHER_ORACLE_CODE_HASH =
   '0x0ad38094b285a8910c5d9cae87a5130a81e3effc10bbf04051d0dd568edf97a6';
 
 export const WEATHER_INSURANCE_CODE_HASH =
-  '0x72d3118a4a329e72a4f17e6d204435ace39d00a9bb319025e8bd529c98e6d539';
+  '0x29cf2a345304405165df9e7c8e3fe561d89be9255101adf1a1ee18f46bebf316';
 
 export const WEATHER_QMODEL_WEIGHTS_HASH =
   '0x3414277f2fe05ab40a35fd4b99f191e2cf9af031cb2d43a4cc80006a97b2fc3b';
@@ -126,6 +126,12 @@ export const WEATHER_POLICY_STATUS = Object.freeze({
 export const WEATHER_SIDE = Object.freeze({
   BUY_COVERAGE: 1, // Policyholder (Insured)
   UNDERWRITE: 2, // Insurer / Syndicate (Underwriter)
+});
+
+export const WEATHER_ORDER_MODES = Object.freeze({
+  PRIMARY: 0,
+  CLOSE_ONLY: 1,
+  TAKEOVER: 2,
 });
 
 export const WEATHER_INSURANCE_TOPICS = Object.freeze({
@@ -722,6 +728,20 @@ export const WeatherInsuranceAbi = Object.freeze({
       ['uint64', BigInt(lots)],
     ]);
   },
+  buySecondaryPolicy(perilId, maxBuyRateBps, lots) {
+    return encodeAbi('buySecondaryPolicy(bytes32,uint64,uint64)', [
+      ['bytes32', perilId],
+      ['uint64', BigInt(maxBuyRateBps)],
+      ['uint64', BigInt(lots)],
+    ]);
+  },
+  underwriteReinsurance(perilId, minReinsRateBps, lots) {
+    return encodeAbi('underwriteReinsurance(bytes32,uint64,uint64)', [
+      ['bytes32', perilId],
+      ['uint64', BigInt(minReinsRateBps)],
+      ['uint64', BigInt(lots)],
+    ]);
+  },
   cancelOrder(orderId) {
     return encodeAbi('cancelOrder(uint64)', [['uint64', BigInt(orderId)]]);
   },
@@ -1026,6 +1046,8 @@ export function decodePolicySnapshotHex(hex) {
       netClaimBps: Number(readU64BE(b, pos + 8)),
       lots: Number(readU64BE(b, pos + 16)),
       orderCount: Number(readU64BE(b, pos + 24)),
+      closeLots: 0,
+      takeoverLots: 0,
       quote: formatPolicyRateAndMultiple(rateBps),
     });
     pos += 32;
@@ -1039,6 +1061,8 @@ export function decodePolicySnapshotHex(hex) {
       netClaimBps: Number(readU64BE(b, pos + 8)),
       lots: Number(readU64BE(b, pos + 16)),
       orderCount: Number(readU64BE(b, pos + 24)),
+      closeLots: 0,
+      takeoverLots: 0,
       quote: formatPolicyRateAndMultiple(rateBps),
     });
     pos += 32;
@@ -1049,7 +1073,8 @@ export function decodePolicySnapshotHex(hex) {
     pendingOrders.push({
       orderId: Number(readU64BE(b, pos)),
       trader: bytesToHex(b.slice(pos + 8, pos + 28)).toLowerCase(),
-      side: b[pos + 28],
+      side: b[pos + 28] & 0x0f,
+      orderMode: b[pos + 29] || 0,
       rateBps: Number(readU64BE(b, pos + 32)),
       lots: Number(readU64BE(b, pos + 40)),
       blockNumber: Number(readU64BE(b, pos + 48)),
@@ -1057,7 +1082,25 @@ export function decodePolicySnapshotHex(hex) {
     pos += 56;
   }
 
-  return { summary, bids, asks, pendingOrders };
+  // Optional v2.1 Secondary & Live-Cat Depth Trailer
+  let secondaryMatchedLots = 0;
+  const trailerBytes = 16 * (bCnt + aCnt) + 8;
+  if (pos + trailerBytes <= b.length) {
+    for (let i = 0; i < bCnt; i++) {
+      bids[i].closeLots = Number(readU64BE(b, pos));
+      bids[i].takeoverLots = Number(readU64BE(b, pos + 8));
+      pos += 16;
+    }
+    for (let i = 0; i < aCnt; i++) {
+      asks[i].closeLots = Number(readU64BE(b, pos));
+      asks[i].takeoverLots = Number(readU64BE(b, pos + 8));
+      pos += 16;
+    }
+    secondaryMatchedLots = Number(readU64BE(b, pos));
+  }
+  summary.secondaryMatchedLots = secondaryMatchedLots;
+
+  return { summary, bids, asks, pendingOrders, secondaryMatchedLots };
 }
 
 export function decodeWeatherAccountPortfolioHex(hex) {
@@ -1072,18 +1115,31 @@ export function decodeWeatherAccountPortfolioHex(hex) {
 
   const positions = [];
   for (let i = 0; i < pRows && pos + 104 <= b.length; i++) {
+    const insuredLots = Number(readU64BE(b, pos + 40));
+    const reservedInsuredLots = Number(readU64BE(b, pos + 48));
+    const underwrittenLots = Number(readU64BE(b, pos + 56));
+    const reservedUnderwrittenLots = Number(readU64BE(b, pos + 64));
+    const premiumPaidUnits = Number(readU64BE(b, pos + 72));
+    const reserveLockedUnits = Number(readU64BE(b, pos + 80));
+    const totLong = insuredLots + reservedInsuredLots;
+    const totShort = underwrittenLots + reservedUnderwrittenLots;
+    const avgEntryLongRateBps = totLong > 0 ? Math.round(premiumPaidUnits / totLong) : 0;
+    const avgEntryShortRateBps = totShort > 0 ? Math.max(100, 10_000 - Math.round(reserveLockedUnits / totShort)) : 0;
+
     positions.push({
       perilId: bytesToHex(b.slice(pos, pos + 32)).toLowerCase(),
       marketIdx: readU16BE(b, pos + 32),
       marketStatus: b[pos + 34],
       isVoid: b[pos + 35] !== 0,
       settledPayoutBps: readU16BE(b, pos + 36),
-      insuredLots: Number(readU64BE(b, pos + 40)),
-      reservedInsuredLots: Number(readU64BE(b, pos + 48)),
-      underwrittenLots: Number(readU64BE(b, pos + 56)),
-      reservedUnderwrittenLots: Number(readU64BE(b, pos + 64)),
-      premiumPaidUnits: Number(readU64BE(b, pos + 72)),
-      reserveLockedUnits: Number(readU64BE(b, pos + 80)),
+      insuredLots,
+      reservedInsuredLots,
+      underwrittenLots,
+      reservedUnderwrittenLots,
+      premiumPaidUnits,
+      reserveLockedUnits,
+      avgEntryLongRateBps,
+      avgEntryShortRateBps,
       realizedProceedsUnits: Number(readU64BE(b, pos + 88)),
       settledClaimed: b[pos + 96] === 1,
     });
@@ -1096,8 +1152,9 @@ export function decodeWeatherAccountPortfolioHex(hex) {
     openOrders.push({
       perilId: bytesToHex(b.slice(pos, pos + 32)).toLowerCase(),
       orderId: Number(readU64BE(b, pos + 32)),
-      side: b[pos + 40],
+      side: b[pos + 40] & 0x0f,
       status: b[pos + 41],
+      isTakeover: Boolean(b[pos + 42]),
       rateBps,
       origLots: Number(readU64BE(b, pos + 56)),
       remLots: Number(readU64BE(b, pos + 64)),

@@ -2594,7 +2594,7 @@ export async function deployNewWeatherInsuranceHfs({
   const chLedger = manifest?.codeHashes?.asset_ledger;
   const chWeatherIns =
     manifest?.codeHashes?.weather_insurance ||
-    '0x72d3118a4a329e72a4f17e6d204435ace39d00a9bb319025e8bd529c98e6d539';
+    '0x29cf2a345304405165df9e7c8e3fe561d89be9255101adf1a1ee18f46bebf316';
   const reg = manifest?.hfsRegistry;
   if (!inst || !chLedger || !reg) {
     throw new Error('Missing institutional suite or codeHashes in manifest');
