@@ -1,0 +1,945 @@
+/**
+ * Lexi World Cup (`@superlexicon/sdk/lexi-world-cup`)
+ *
+ * Zero-dependency ABI encoders, binary wire decoders (`MatchState` 1,248B, `MatchHighlightEvent` 16B,
+ * `NationRoster` 632B, `GroupStandings` 480B), canonical FIFA 2026 World Cup venue/role/formation
+ * metadata, role-mismatch estimator, and `LexiWorldCupClient` for SuperLexicon Subnet 1.
+ */
+
+import {
+  hexToBytes,
+  bytesToHex,
+  utf8ToBytes,
+  concatBytes,
+  keccak256Hex,
+  computeAddress,
+  signOrderedLexiconTx,
+} from './crypto.js';
+import { encodeAbi } from './abi.js';
+import { slxNodeRpc } from './rpc.js';
+import { slxWaitForReceipt } from './events.js';
+
+export const HFS_TYPE_LEXI_WORLD_CUP = 'LEXI_WORLD_CUP';
+
+export const MATCH_PHASE = Object.freeze({
+  UNINITIALIZED: 0,
+  FIRST_HALF: 1,
+  SECOND_HALF: 2,
+  EXTRA_TIME_1: 3,
+  EXTRA_TIME_2: 4,
+  PENALTIES: 5,
+  FINISHED: 6,
+});
+
+export const MATCH_PHASE_LABELS = Object.freeze({
+  0: 'PRE-MATCH',
+  1: '1ST HALF',
+  2: '2ND HALF',
+  3: 'EXTRA TIME 1H',
+  4: 'EXTRA TIME 2H',
+  5: 'PENALTY SHOOTOUT',
+  6: 'FULL TIME',
+});
+
+export const STAGE_LABELS = Object.freeze({
+  0: 'Exhibition Friendly',
+  1: 'Group Stage',
+  2: 'Round of 32',
+  3: 'Round of 16',
+  4: 'Quarter-Final',
+  5: 'Semi-Final',
+  6: 'Third-Place Playoff',
+  7: 'World Cup Final',
+});
+
+export const WEATHER_SPECS = Object.freeze({
+  0: { id: 0, label: 'Crisp & Dry', icon: '☀️' },
+  1: { id: 1, label: 'Evening Dew (Slick Turf)', icon: '🌙' },
+  2: { id: 2, label: 'Light Rain (Fast Skid)', icon: '🌦️' },
+  3: { id: 3, label: 'Heavy Downpour (Waterlogged)', icon: '🌧️' },
+  4: { id: 4, label: '33°C Humid Heat (Cooling Breaks)', icon: '🥵' },
+  5: { id: 5, label: 'Climate-Controlled Roof Dome', icon: '🏟️' },
+});
+
+export const POS_MASKS = Object.freeze({
+  GK: 1 << 0,
+  CB: 1 << 1,
+  LB: 1 << 2,
+  RB: 1 << 3,
+  WB: 1 << 4,
+  DM: 1 << 5,
+  CM: 1 << 6,
+  AM: 1 << 7,
+  LW: 1 << 8,
+  RW: 1 << 9,
+  SS: 1 << 10,
+  ST: 1 << 11,
+});
+
+export const ROLE_SPECS = Object.freeze([
+  { id: 0, code: 'GK-S', name: 'Shot-Stopper GK', naturalMask: POS_MASKS.GK, compatMask: 0 },
+  { id: 1, code: 'SK', name: 'Sweeper Keeper', naturalMask: POS_MASKS.GK, compatMask: 0 },
+  { id: 2, code: 'CB-X', name: 'Stopper CB', naturalMask: POS_MASKS.CB, compatMask: POS_MASKS.DM | POS_MASKS.LB | POS_MASKS.RB },
+  { id: 3, code: 'CB-C', name: 'Cover CB', naturalMask: POS_MASKS.CB, compatMask: POS_MASKS.LB | POS_MASKS.RB | POS_MASKS.DM },
+  { id: 4, code: 'BPD', name: 'Ball-Playing CB', naturalMask: POS_MASKS.CB, compatMask: POS_MASKS.DM | POS_MASKS.LB | POS_MASKS.RB },
+  { id: 5, code: 'FB-D', name: 'Defensive Fullback', naturalMask: POS_MASKS.LB | POS_MASKS.RB, compatMask: POS_MASKS.CB | POS_MASKS.WB },
+  { id: 6, code: 'WB-A', name: 'Attacking Wing-Back', naturalMask: POS_MASKS.WB | POS_MASKS.LB | POS_MASKS.RB, compatMask: POS_MASKS.LW | POS_MASKS.RW },
+  { id: 7, code: 'IFB', name: 'Inverted Fullback', naturalMask: POS_MASKS.LB | POS_MASKS.RB, compatMask: POS_MASKS.DM | POS_MASKS.CM | POS_MASKS.WB },
+  { id: 8, code: 'ADM', name: 'Anchor DM', naturalMask: POS_MASKS.DM, compatMask: POS_MASKS.CB | POS_MASKS.CM },
+  { id: 9, code: 'DLP', name: 'Deep-Lying Playmaker', naturalMask: POS_MASKS.DM | POS_MASKS.CM, compatMask: POS_MASKS.AM },
+  { id: 10, code: 'B2B', name: 'Box-to-Box CM', naturalMask: POS_MASKS.CM, compatMask: POS_MASKS.DM | POS_MASKS.AM | POS_MASKS.WB },
+  { id: 11, code: 'MEZ', name: 'Mezzala CM', naturalMask: POS_MASKS.CM | POS_MASKS.AM, compatMask: POS_MASKS.LW | POS_MASKS.RW },
+  { id: 12, code: 'APM', name: 'Advanced Playmaker', naturalMask: POS_MASKS.AM | POS_MASKS.CM, compatMask: POS_MASKS.SS | POS_MASKS.LW | POS_MASKS.RW },
+  { id: 13, code: 'WNG', name: 'Traditional Winger', naturalMask: POS_MASKS.LW | POS_MASKS.RW, compatMask: POS_MASKS.WB | POS_MASKS.AM },
+  { id: 14, code: 'IFW', name: 'Inside Forward', naturalMask: POS_MASKS.LW | POS_MASKS.RW | POS_MASKS.SS, compatMask: POS_MASKS.ST | POS_MASKS.AM },
+  { id: 15, code: 'TM', name: 'Target Man ST', naturalMask: POS_MASKS.ST, compatMask: POS_MASKS.SS },
+  { id: 16, code: 'PCH', name: 'Poacher ST', naturalMask: POS_MASKS.ST, compatMask: POS_MASKS.SS | POS_MASKS.LW | POS_MASKS.RW },
+  { id: 17, code: 'PFW', name: 'Pressing Forward', naturalMask: POS_MASKS.ST | POS_MASKS.SS, compatMask: POS_MASKS.LW | POS_MASKS.RW | POS_MASKS.AM },
+  { id: 18, code: 'F9', name: 'False Nine', naturalMask: POS_MASKS.SS | POS_MASKS.ST, compatMask: POS_MASKS.AM | POS_MASKS.LW | POS_MASKS.RW },
+]);
+
+export const DUTY_LABELS = Object.freeze({
+  0: 'Defend',
+  1: 'Support',
+  2: 'Attack',
+  3: 'Stopper',
+  4: 'Cover',
+});
+
+export const FORMATION_SPECS = Object.freeze([
+  {
+    id: 0,
+    name: '4-3-3 Gegenpress',
+    slots: [
+      { label: 'GK', zoneMask: POS_MASKS.GK, defaultRole: 1, x_m: 5.5, y_m: 34.0 },
+      { label: 'LB', zoneMask: POS_MASKS.LB, defaultRole: 6, x_m: 28.0, y_m: 9.5 },
+      { label: 'LCB', zoneMask: POS_MASKS.CB, defaultRole: 4, x_m: 24.5, y_m: 25.0 },
+      { label: 'RCB', zoneMask: POS_MASKS.CB, defaultRole: 2, x_m: 24.5, y_m: 43.0 },
+      { label: 'RB', zoneMask: POS_MASKS.RB, defaultRole: 6, x_m: 28.0, y_m: 58.5 },
+      { label: 'DM', zoneMask: POS_MASKS.DM, defaultRole: 8, x_m: 39.0, y_m: 34.0 },
+      { label: 'LCM', zoneMask: POS_MASKS.CM, defaultRole: 10, x_m: 51.5, y_m: 21.5 },
+      { label: 'RCM', zoneMask: POS_MASKS.CM, defaultRole: 11, x_m: 53.0, y_m: 46.5 },
+      { label: 'LW', zoneMask: POS_MASKS.LW, defaultRole: 14, x_m: 72.5, y_m: 12.5 },
+      { label: 'RW', zoneMask: POS_MASKS.RW, defaultRole: 14, x_m: 72.5, y_m: 55.5 },
+      { label: 'ST', zoneMask: POS_MASKS.ST, defaultRole: 16, x_m: 79.0, y_m: 34.0 },
+    ],
+  },
+  {
+    id: 1,
+    name: '4-2-3-1 Control',
+    slots: [
+      { label: 'GK', zoneMask: POS_MASKS.GK, defaultRole: 1, x_m: 5.5, y_m: 34.0 },
+      { label: 'LB', zoneMask: POS_MASKS.LB, defaultRole: 6, x_m: 27.5, y_m: 10.0 },
+      { label: 'LCB', zoneMask: POS_MASKS.CB, defaultRole: 4, x_m: 24.0, y_m: 25.0 },
+      { label: 'RCB', zoneMask: POS_MASKS.CB, defaultRole: 2, x_m: 24.0, y_m: 43.0 },
+      { label: 'RB', zoneMask: POS_MASKS.RB, defaultRole: 5, x_m: 26.5, y_m: 58.0 },
+      { label: 'LDM', zoneMask: POS_MASKS.DM, defaultRole: 8, x_m: 40.0, y_m: 25.5 },
+      { label: 'RDM', zoneMask: POS_MASKS.DM, defaultRole: 9, x_m: 41.5, y_m: 42.5 },
+      { label: 'CAM', zoneMask: POS_MASKS.AM, defaultRole: 12, x_m: 62.5, y_m: 34.0 },
+      { label: 'LAM', zoneMask: POS_MASKS.LW, defaultRole: 14, x_m: 68.5, y_m: 13.0 },
+      { label: 'RAM', zoneMask: POS_MASKS.RW, defaultRole: 13, x_m: 68.5, y_m: 55.0 },
+      { label: 'ST', zoneMask: POS_MASKS.ST, defaultRole: 16, x_m: 79.5, y_m: 34.0 },
+    ],
+  },
+  { id: 2, name: '4-4-2 Classic', slots: [] },
+  { id: 3, name: '4-1-4-1 Low Block', slots: [] },
+  { id: 4, name: '5-4-1 Compact Bus', slots: [] },
+  { id: 5, name: '3-5-2 Wing-Back', slots: [] },
+  { id: 6, name: '3-4-2-1 Box Midfield', slots: [] },
+  { id: 7, name: '4-2-4 Late Overload', slots: [] },
+]);
+
+export const TACTICAL_STYLE_LABELS = Object.freeze({
+  0: 'Short Tiki-Taka Buildup',
+  1: 'Balanced Progression',
+  2: 'Touchline Wing Crosses',
+  3: 'Direct Low-Block Counter',
+  4: 'Long Target-Man Lobs',
+  5: 'Shield & Clock-Burn',
+});
+
+export const VENUES_2026 = Object.freeze([
+  { id: 0, name: 'Estadyo Azteka', city: 'Mexico City, MEX', altitude_m: 2240, dome: false },
+  { id: 1, name: 'Estadyo Akronn', city: 'Guadalajara, MEX', altitude_m: 1566, dome: false },
+  { id: 2, name: 'Estadyo Monterrey', city: 'Monterrey, MEX', altitude_m: 540, dome: false },
+  { id: 3, name: 'BMO Lakeshore', city: 'Toronto, CAN', altitude_m: 76, dome: false },
+  { id: 4, name: 'BC Pacific Dome', city: 'Vancouver, CAN', altitude_m: 12, dome: true },
+  { id: 5, name: 'MetLyfe Meadowlands', city: 'New York/NJ, USA', altitude_m: 10, dome: false },
+  { id: 6, name: 'SoFy Hollywood Canopy', city: 'Los Angeles, USA', altitude_m: 40, dome: true },
+  { id: 7, name: 'Arlington Grand Dome', city: 'Dallas, USA', altitude_m: 184, dome: true },
+  { id: 8, name: 'HardRokk Palms', city: 'Miami, USA', altitude_m: 4, dome: false },
+  { id: 9, name: 'Peachtree Roof Arena', city: 'Atlanta, USA', altitude_m: 310, dome: true },
+  { id: 10, name: 'Bayou Reliant Dome', city: 'Houston, USA', altitude_m: 15, dome: true },
+  { id: 11, name: 'Puget Sound Field', city: 'Seattle, USA', altitude_m: 8, dome: false },
+  { id: 12, name: 'Santa Klara Bowl', city: 'San Francisco, USA', altitude_m: 22, dome: false },
+  { id: 13, name: 'Liberty Bell Park', city: 'Philadelphia, USA', altitude_m: 12, dome: false },
+  { id: 14, name: 'Foxboro Commons', city: 'Boston, USA', altitude_m: 82, dome: false },
+  { id: 15, name: 'Heartland Arrow Bowl', city: 'Kansas City, USA', altitude_m: 260, dome: false },
+]);
+
+export const HIGHLIGHT_TYPES = Object.freeze({
+  1: { code: 'KICKOFF', icon: '🏁', label: 'Kickoff', tone: 'info' },
+  2: { code: 'GOAL', icon: '⚽', label: 'GOAL!', tone: 'goal' },
+  3: { code: 'OWN_GOAL', icon: '⚽', label: 'OWN GOAL!', tone: 'goal' },
+  4: { code: 'PENALTY_GOAL', icon: '🎯', label: 'PENALTY GOAL!', tone: 'goal' },
+  5: { code: 'PENALTY_MISSED', icon: '🧤', label: 'Penalty Saved / Missed', tone: 'warn' },
+  6: { code: 'WOODWORK', icon: '🥅', label: 'Off the Woodwork!', tone: 'warn' },
+  7: { code: 'BIG_SAVE', icon: '🧤', label: 'Big Goalkeeper Save', tone: 'cyan' },
+  8: { code: 'YELLOW_CARD', icon: '🟨', label: 'Yellow Card', tone: 'amber' },
+  9: { code: 'SECOND_YELLOW_RED', icon: '🟨🟥', label: '2nd Yellow — Sent Off!', tone: 'red' },
+  10: { code: 'DIRECT_RED', icon: '🟥', label: 'Straight Red Card!', tone: 'red' },
+  11: { code: 'INJURY_KNOCK', icon: '🩹', label: 'Minor Contact Knock', tone: 'amber' },
+  12: { code: 'INJURY_FORCED_SUB', icon: '🚑', label: 'Injury Substitution', tone: 'red' },
+  13: { code: 'TACTICAL_SUB', icon: '🔄', label: 'Tactical Substitution', tone: 'info' },
+  14: { code: 'COACH_TACTIC_SHIFT', icon: '📋', label: 'Coach Tactical Shift', tone: 'violet' },
+  15: { code: 'VAR_OVERTURN', icon: '🖥️', label: 'VAR Review — Overturned', tone: 'violet' },
+  16: { code: 'COOLING_BREAK', icon: '💧', label: 'FIFA Hydration Break', tone: 'cyan' },
+  17: { code: 'HALFTIME', icon: '⏱️', label: 'Half-Time Whistle', tone: 'info' },
+  18: { code: 'FULLTIME', icon: '🏆', label: 'Full-Time Whistle', tone: 'emerald' },
+  19: { code: 'SHOOTOUT_RESULT', icon: '🏆', label: 'Penalty Shootout Decided', tone: 'goal' },
+});
+
+export const LEXI_WORLD_CUP_TOPICS = Object.freeze({
+  Initialized: keccak256Hex(utf8ToBytes('LexiWorldCupInitialized(address,address,uint64,bytes32)')).toLowerCase(),
+  MatchStarted: keccak256Hex(utf8ToBytes('MatchStarted(uint64,uint64,uint64,uint64,bytes32)')).toLowerCase(),
+  MatchWindowStepped: keccak256Hex(utf8ToBytes('MatchWindowStepped(uint64,uint64,uint64,uint64,uint64,uint64)')).toLowerCase(),
+  MatchFinalized: keccak256Hex(utf8ToBytes('MatchFinalized(uint64,uint64,uint64,uint64,uint64,uint64,uint64,bytes32)')).toLowerCase(),
+});
+
+export const LexiWorldCupAbi = Object.freeze({
+  initialize(idReg, vrfBeacon, minVals, title) {
+    return encodeAbi('initialize(address,address,uint64,string)', [
+      ['address', idReg],
+      ['address', vrfBeacon],
+      ['uint64', BigInt(minVals)],
+      ['string', String(title || 'Lexi World Cup 2026')],
+    ]);
+  },
+  startExhibitionMatch(homeTeam, awayTeam, venueId, isKnockout = false) {
+    return encodeAbi('startExhibitionMatch(uint64,uint64,uint64,bool)', [
+      ['uint64', BigInt(homeTeam)],
+      ['uint64', BigInt(awayTeam)],
+      ['uint64', BigInt(venueId)],
+      ['bool', Boolean(isKnockout)],
+    ]);
+  },
+  startCustomLineupMatch(homeTeam, awayTeam, venueId, isKnockout, homeXi11, awayXi11) {
+    const hBytes = new Uint8Array(11);
+    const aBytes = new Uint8Array(11);
+    for (let i = 0; i < 11; i++) {
+      hBytes[i] = Number(homeXi11?.[i] ?? i) & 0xff;
+      aBytes[i] = Number(awayXi11?.[i] ?? i) & 0xff;
+    }
+    return encodeAbi('startCustomLineupMatch(uint64,uint64,uint64,bool,bytes,bytes)', [
+      ['uint64', BigInt(homeTeam)],
+      ['uint64', BigInt(awayTeam)],
+      ['uint64', BigInt(venueId)],
+      ['bool', Boolean(isKnockout)],
+      ['bytes', hBytes],
+      ['bytes', aBytes],
+    ]);
+  },
+  startWorldCupSeason() {
+    return encodeAbi('startWorldCupSeason()', []);
+  },
+  getMatchState(matchId = 0) {
+    return encodeAbi('getMatchState(uint64)', [['uint64', BigInt(matchId)]]);
+  },
+  getLiveMatchOdds(matchId = 0) {
+    return encodeAbi('getLiveMatchOdds(uint64)', [['uint64', BigInt(matchId)]]);
+  },
+  getMatchOddsHistory(matchId = 0) {
+    return encodeAbi('getMatchOddsHistory(uint64)', [['uint64', BigInt(matchId)]]);
+  },
+  getMatchHighlights(matchId) {
+    return encodeAbi('getMatchHighlights(uint64)', [['uint64', BigInt(matchId)]]);
+  },
+  getGroupStandings() {
+    return encodeAbi('getGroupStandings()', []);
+  },
+  getNationRoster(teamId) {
+    return encodeAbi('getNationRoster(uint64)', [['uint64', BigInt(teamId)]]);
+  },
+  lsmWeightsHash() {
+    return encodeAbi('lsmWeightsHash()', []);
+  },
+  hfsType() {
+    return encodeAbi('hfsType()', []);
+  },
+});
+
+function unwrapAbiBytes(hex) {
+  if (!hex || hex === '0x') return new Uint8Array(0);
+  const raw = hexToBytes(hex);
+  if (raw.length < 64) return new Uint8Array(0);
+  let len = 0;
+  for (let i = 56; i < 64; i++) {
+    len = (len << 8) | raw[i];
+  }
+  return raw.slice(64, 64 + len);
+}
+
+function readFixedUtf8(bytes, offset, maxLen) {
+  const sub = bytes.slice(offset, offset + maxLen);
+  let end = sub.indexOf(0);
+  if (end < 0) end = sub.length;
+  return new TextDecoder().decode(sub.slice(0, end)).trim();
+}
+
+export function formatPositionMask(mask) {
+  const tags = [];
+  const entries = [
+    ['GK', POS_MASKS.GK],
+    ['CB', POS_MASKS.CB],
+    ['LB', POS_MASKS.LB],
+    ['RB', POS_MASKS.RB],
+    ['WB', POS_MASKS.WB],
+    ['DM', POS_MASKS.DM],
+    ['CM', POS_MASKS.CM],
+    ['AM', POS_MASKS.AM],
+    ['LW', POS_MASKS.LW],
+    ['RW', POS_MASKS.RW],
+    ['SS', POS_MASKS.SS],
+    ['ST', POS_MASKS.ST],
+  ];
+  for (const [lbl, bit] of entries) {
+    if ((mask & bit) !== 0) tags.push(lbl);
+  }
+  return tags.length ? tags.join('/') : 'UTIL';
+}
+
+export function formatFootLabel(footCode) {
+  switch (footCode) {
+    case 0:
+      return 'Right';
+    case 1:
+      return 'Left';
+    case 2:
+      return 'Two-Footed';
+    case 3:
+      return 'Right Only';
+    case 4:
+      return 'Left Only';
+    default:
+      return 'Right';
+  }
+}
+
+/**
+ * Exact client-side mirror of `evaluate_role_fit` 4-channel mismatch telemetry in `venues_and_roles.rs`
+ * so the Lineup Lab shows live familiarity, hesitation delay, spatial drift, and foul risk before kickoff!
+ */
+export function estimateRoleCompatibility(player, slotZoneMask, slotRoleId) {
+  const role = ROLE_SPECS[slotRoleId] || ROLE_SPECS[10];
+  const pMask = Number(player?.primaryPosMask || 0);
+  const gkMismatch = (slotZoneMask === POS_MASKS.GK) !== ((pMask & POS_MASKS.GK) !== 0);
+
+  let familiarityBps;
+  if (gkMismatch) {
+    familiarityBps = 1800;
+  } else if ((pMask & slotZoneMask) !== 0 && player?.prefRole === slotRoleId) {
+    familiarityBps = 10000;
+  } else if ((pMask & slotZoneMask) !== 0 || (pMask & role.naturalMask) !== 0) {
+    familiarityBps = 9300;
+  } else if ((pMask & role.compatMask) !== 0) {
+    familiarityBps = 7600;
+  } else {
+    familiarityBps = 3500;
+  }
+
+  const deficit = 10000 - familiarityBps;
+  const effectiveOvr = Math.max(12, Math.round(((player?.baseOvr || 75) * familiarityBps) / 10000));
+  const hesitationMs = Math.round((deficit * 88) / 1000);
+  const spatialDrift_m = Number(((8 + (deficit * 175) / 10000) / 10).toFixed(1));
+  const clumsyFoulMult = Number(((10000 + deficit * 3) / 10000).toFixed(2));
+
+  let tier = 'natural';
+  if (familiarityBps < 5000) tier = 'severe';
+  else if (familiarityBps < 8800) tier = 'makeshift';
+
+  return {
+    familiarityPct: Math.round(familiarityBps / 100),
+    familiarityBps,
+    effectiveOvr,
+    hesitationMs,
+    spatialDrift_m,
+    clumsyFoulMult,
+    tier,
+  };
+}
+
+function decodeTacticsSlice(b, off) {
+  const dv = new DataView(b.buffer, b.byteOffset + off, 16);
+  const formation = b[off];
+  const style = b[off + 1];
+  const lineHeightDm = dv.getInt16(2, false);
+  return {
+    formation,
+    formationName: FORMATION_SPECS[formation]?.name || `Formation #${formation}`,
+    style,
+    styleName: TACTICAL_STYLE_LABELS[style] || 'Balanced',
+    lineHeight_m: Number((lineHeightDm / 10).toFixed(1)),
+    pressingPct: Math.round(dv.getUint16(4, false) / 100),
+    tempoPct: Math.round(dv.getUint16(6, false) / 100),
+    directnessPct: Math.round(dv.getUint16(8, false) / 100),
+    widthPct: Math.round(dv.getUint16(10, false) / 100),
+    offsideTrap: b[off + 12] !== 0,
+    gkRushCorners: b[off + 13] !== 0,
+  };
+}
+
+function decodeBoxStatsSlice(b, off) {
+  const dv = new DataView(b.buffer, b.byteOffset + off, 24);
+  const passesAtt = dv.getUint16(2, false);
+  const passesCmp = dv.getUint16(4, false);
+  return {
+    possEvents: dv.getUint16(0, false),
+    passesAtt,
+    passesCmp,
+    passPct: passesAtt > 0 ? Math.round((passesCmp * 100) / passesAtt) : 0,
+    shots: b[off + 6],
+    shotsOnTarget: b[off + 7],
+    xg: Number((dv.getUint16(8, false) / 100).toFixed(2)),
+    tacklesWon: b[off + 10],
+    interceptions: b[off + 11],
+    fouls: b[off + 12],
+    yellows: b[off + 13],
+    reds: b[off + 14],
+    corners: b[off + 15],
+    offsides: b[off + 16],
+    saves: b[off + 17],
+    injuries: b[off + 18],
+  };
+}
+
+function decodePlayerSlotSlice(b, off, slotIdx, isHome) {
+  const dv = new DataView(b.buffer, b.byteOffset + off, 32);
+  const roleId = b[off + 1];
+  const flags = b[off + 3];
+  const roleSpec = ROLE_SPECS[roleId] || ROLE_SPECS[10];
+  return {
+    slotIdx,
+    side: isHome ? 0 : 1,
+    squadIdx: b[off],
+    roleId,
+    roleCode: roleSpec.code,
+    roleName: roleSpec.name,
+    duty: b[off + 2],
+    dutyName: DUTY_LABELS[b[off + 2]] || 'Support',
+    flags,
+    hasYellow: (flags & 1) !== 0,
+    isSentOff: (flags & 2) !== 0,
+    hasMinorKnock: (flags & 4) !== 0,
+    x_m: Number((dv.getInt16(4, false) / 10).toFixed(1)),
+    y_m: Number((dv.getInt16(6, false) / 10).toFixed(1)),
+    headingDeg: dv.getInt16(8, false),
+    instantStaminaPct: Math.round(dv.getUint16(10, false) / 100),
+    staminaCapacityPct: Math.min(100, Math.round((dv.getUint16(12, false) * 100) / 46000)),
+    effortPct: Math.round(dv.getUint16(14, false) / 100),
+    daySharpnessPct: Math.round(dv.getUint16(16, false) / 100),
+    knockRemEvents: b[off + 18],
+    goals: b[off + 19],
+    assists: b[off + 20],
+    tacklesAndSaves: b[off + 21],
+    shotsAndKeyPasses: b[off + 22],
+    foulsCommitted: b[off + 23],
+    rating: Number((dv.getUint16(24, false) / 100).toFixed(2)),
+  };
+}
+
+export function decodeMatchStateHex(hex) {
+  const b = unwrapAbiBytes(hex);
+  if (b.length < 1248) return null;
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+
+  const statsHome = decodeBoxStatsSlice(b, 124);
+  const statsAway = decodeBoxStatsSlice(b, 148);
+  const totPoss = statsHome.possEvents + statsAway.possEvents;
+  statsHome.possessionPct = totPoss > 0 ? Math.round((statsHome.possEvents * 100) / totPoss) : 50;
+  statsAway.possessionPct = 100 - statsHome.possessionPct;
+
+  const lineupHome = [];
+  const lineupAway = [];
+  for (let p = 0; p < 11; p++) {
+    lineupHome.push(decodePlayerSlotSlice(b, 176 + p * 32, p, true));
+    lineupAway.push(decodePlayerSlotSlice(b, 176 + (11 + p) * 32, p, false));
+  }
+
+  const venueId = b[21];
+  const weatherId = b[52];
+  const clockSec = dv.getUint16(28, false);
+
+  return {
+    matchId: Number(dv.getBigUint64(0, false)),
+    tournamentId: Number(dv.getBigUint64(8, false)),
+    stageCode: b[16],
+    stageLabel: STAGE_LABELS[b[16]] || 'Match',
+    isKnockout: b[17] !== 0,
+    phase: b[18],
+    phaseLabel: MATCH_PHASE_LABELS[b[18]] || 'LIVE',
+    homeTeam: b[19],
+    awayTeam: b[20],
+    venueId,
+    venue: VENUES_2026[venueId % 16] || VENUES_2026[5],
+    kickoffSecondHalfTeam: b[22],
+    windowSeq: dv.getUint32(24, false),
+    clockSec,
+    clockFormatted: `${Math.floor(clockSec / 60)}:${String(clockSec % 60).padStart(2, '0')}`,
+    minute: Math.floor(clockSec / 60),
+    halfStoppageSec: dv.getUint16(30, false),
+    halfStoppageMin: Math.ceil(dv.getUint16(30, false) / 60),
+    scoreHome: b[32],
+    scoreAway: b[33],
+    pensHome: b[34],
+    pensAway: b[35],
+    reg90Recorded: b[23] !== 0,
+    reg90ScoreHome: b[66],
+    reg90ScoreAway: b[67],
+    marketStateEpoch: dv.getUint16(122, false),
+    possTeam: b[36],
+    carrierSlot: b[37],
+    lastPasserSlot: b[38],
+    setPieceKind: b[39],
+    transitionCounterSteps: b[40],
+    coolingBreaksDone: b[41],
+    ballX_m: Number((dv.getInt16(42, false) / 10).toFixed(1)),
+    ballY_m: Number((dv.getInt16(44, false) / 10).toFixed(1)),
+    ballZ_cm: dv.getInt16(46, false),
+    momentumHomePct: Math.round(dv.getUint16(48, false) / 100),
+    momentumAwayPct: Math.round(dv.getUint16(50, false) / 100),
+    env: {
+      weatherId,
+      weather: WEATHER_SPECS[weatherId] || WEATHER_SPECS[0],
+      requiresCoolingBreak: b[53] !== 0,
+      airDensityPct: Number((dv.getUint16(54, false) / 100).toFixed(1)),
+      turfSkidPct: Number((dv.getUint16(56, false) / 100).toFixed(1)),
+      groundDragPct: Number((dv.getUint16(58, false) / 100).toFixed(1)),
+      staminaDrainPct: Number((dv.getUint16(60, false) / 100).toFixed(1)),
+      aerobicRecovPct: Number((dv.getUint16(62, false) / 100).toFixed(1)),
+    },
+    referee: {
+      strictnessPct: Math.round(dv.getUint16(68, false) / 100),
+      cardBiasPct: Math.round(dv.getUint16(70, false) / 100),
+      advantagePct: Math.round(dv.getUint16(72, false) / 100),
+      varRigorPct: Math.round(dv.getUint16(74, false) / 100),
+    },
+    tacticsHome: decodeTacticsSlice(b, 76),
+    tacticsAway: decodeTacticsSlice(b, 92),
+    subsUsedHome: b[108],
+    subsUsedAway: b[109],
+    subWindowsHome: b[110],
+    subWindowsAway: b[111],
+    benchUsedHomeMask: dv.getUint32(112, false),
+    benchUsedAwayMask: dv.getUint32(116, false),
+    eventCount: dv.getUint16(120, false),
+    statsHome,
+    statsAway,
+    lineupHome,
+    lineupAway,
+    vrfChainRoot: bytesToHex(b.slice(880, 912)),
+    pendingVrfReq: bytesToHex(b.slice(912, 944)),
+  };
+}
+
+export function decodeMatchHighlightsHex(hex) {
+  const b = unwrapAbiBytes(hex);
+  const out = [];
+  for (let off = 0; off + 16 <= b.length; off += 16) {
+    const dv = new DataView(b.buffer, b.byteOffset + off, 16);
+    const kind = b[off + 2];
+    const spec = HIGHLIGHT_TYPES[kind] || { code: `EVT_${kind}`, icon: '•', label: 'Match Event', tone: 'info' };
+    out.push({
+      seq: out.length + 1,
+      minute: b[off],
+      sec: b[off + 1],
+      clock: `${b[off]}'${String(b[off + 1]).padStart(2, '0')}"`,
+      kind,
+      code: spec.code,
+      icon: spec.icon,
+      label: spec.label,
+      tone: spec.tone,
+      team: b[off + 3],
+      primaryPlayer: b[off + 4],
+      secondaryPlayer: b[off + 5],
+      x_m: Number((dv.getInt16(6, false) / 10).toFixed(1)),
+      y_m: Number((dv.getInt16(8, false) / 10).toFixed(1)),
+      xg: Number((b[off + 10] / 100).toFixed(2)),
+      scoreHome: b[off + 11],
+      scoreAway: b[off + 12],
+    });
+  }
+  return out;
+}
+
+export function decodeNationRosterHex(hex) {
+  const b = unwrapAbiBytes(hex);
+  if (b.length < 632) return null;
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const players = [];
+  for (let i = 0; i < 18; i++) {
+    const off = 56 + i * 32;
+    const primaryPosMask = (b[off + 24] << 8) | b[off + 25];
+    const prefRole = b[off + 26];
+    const roleSpec = ROLE_SPECS[prefRole] || ROLE_SPECS[10];
+    players.push({
+      squadIdx: i,
+      isStarterDefault: i < 11,
+      name: readFixedUtf8(b, off, 24),
+      primaryPosMask,
+      posLabel: formatPositionMask(primaryPosMask),
+      prefRole,
+      prefRoleCode: roleSpec.code,
+      prefRoleName: roleSpec.name,
+      baseOvr: b[off + 27],
+      heightCm: b[off + 28],
+      weightKg: b[off + 29],
+      age: b[off + 30],
+      foot: b[off + 31],
+      footLabel: formatFootLabel(b[off + 31]),
+    });
+  }
+  const groupIdx = b[1];
+  return {
+    id: b[0],
+    groupIdx,
+    groupLetter: String.fromCharCode(65 + (groupIdx % 12)),
+    fifaElo: dv.getUint16(2, false),
+    code: readFixedUtf8(b, 4, 4),
+    name: readFixedUtf8(b, 8, 24),
+    coachName: readFixedUtf8(b, 32, 24),
+    players,
+  };
+}
+
+export const LWC_MARKET_LEGS = Object.freeze({
+  HOME_WIN_90: 'HOME_WIN_90',
+  AWAY_WIN_90: 'AWAY_WIN_90',
+  OVER_25_90: 'OVER_25_90',
+});
+
+/**
+ * Canonical deterministic `bytes32` `EventOracle` / `BettingExchange` market ID for a `LexiWorldCup` match:
+ * `keccak256("SLX_LWC_MKT_V1:" || lwc_addr_20B || match_id_u64_be || ":" || leg_ascii)`
+ */
+export function computeWorldCupMarketEventId(lwcAddr, matchId, leg = LWC_MARKET_LEGS.HOME_WIN_90) {
+  const addrBytes = hexToBytes(String(lwcAddr || '').toLowerCase()).slice(-20);
+  const idBuf = new Uint8Array(8);
+  let x = BigInt(matchId);
+  for (let i = 7; i >= 0; i--) {
+    idBuf[i] = Number(x & 0xffn);
+    x >>= 8n;
+  }
+  const pre = concatBytes(
+    utf8ToBytes('SLX_LWC_MKT_V1:'),
+    addrBytes,
+    idBuf,
+    utf8ToBytes(`:${leg}`)
+  );
+  return keccak256Hex(pre).toLowerCase();
+}
+
+export function formatSoccerOddsFromBps(probBps) {
+  const p = Number(probBps || 0);
+  if (p <= 0) {
+    return { probPct: '0.0%', netReturnStr: 'SETTLED NO', decimalStr: '—', clampedPriceBps: 100 };
+  }
+  if (p >= 10000) {
+    return { probPct: '100.0%', netReturnStr: 'SETTLED YES', decimalStr: '1.00x', clampedPriceBps: 9900 };
+  }
+  const clamped = Math.max(100, Math.min(9900, p));
+  const netRet = (10000 - clamped) / clamped;
+  const decOdds = 10000 / clamped;
+  return {
+    probPct: `${(p / 100).toFixed(1)}%`,
+    netReturnStr: `+$${netRet.toFixed(2)}/$1`,
+    decimalStr: `${decOdds.toFixed(2)}x`,
+    clampedPriceBps: clamped,
+  };
+}
+
+export function decodeLiveMatchOddsHex(hex) {
+  const b = unwrapAbiBytes(hex);
+  if (b.length < 48) return null;
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const pHomeWin90Bps = dv.getUint16(16, false);
+  const pDraw90Bps = dv.getUint16(18, false);
+  const pAwayWin90Bps = dv.getUint16(20, false);
+  const pHomeAdvanceBps = dv.getUint16(22, false);
+  const pAwayAdvanceBps = dv.getUint16(24, false);
+  const pOver25Bps = dv.getUint16(26, false);
+  const pBttsYesBps = dv.getUint16(28, false);
+  return {
+    matchId: Number(dv.getBigUint64(0, false)),
+    windowSeq: dv.getUint32(8, false),
+    clockSec: dv.getUint16(12, false),
+    marketStateEpoch: dv.getUint16(14, false),
+    pHomeWin90Bps,
+    pDraw90Bps,
+    pAwayWin90Bps,
+    pHomeAdvanceBps,
+    pAwayAdvanceBps,
+    pOver25Bps,
+    pBttsYesBps,
+    pNextGoalHomeBps: dv.getUint16(30, false),
+    pNextGoalNoneBps: dv.getUint16(32, false),
+    pNextGoalAwayBps: dv.getUint16(34, false),
+    remXgHome: Number((dv.getUint16(36, false) / 1000).toFixed(2)),
+    remXgAway: Number((dv.getUint16(38, false) / 1000).toFixed(2)),
+    effStrengthHomePct: Number((dv.getUint16(40, false) / 100).toFixed(1)),
+    effStrengthAwayPct: Number((dv.getUint16(42, false) / 100).toFixed(1)),
+    isDangerState: b[44] !== 0,
+    phase: b[45],
+    homeWinQuote: formatSoccerOddsFromBps(pHomeWin90Bps),
+    drawQuote: formatSoccerOddsFromBps(pDraw90Bps),
+    awayWinQuote: formatSoccerOddsFromBps(pAwayWin90Bps),
+    over25Quote: formatSoccerOddsFromBps(pOver25Bps),
+    under25Quote: formatSoccerOddsFromBps(10000 - pOver25Bps),
+    bttsYesQuote: formatSoccerOddsFromBps(pBttsYesBps),
+  };
+}
+
+export function decodeMatchOddsHistoryHex(hex) {
+  const b = unwrapAbiBytes(hex);
+  const ticks = [];
+  for (let off = 0; off + 12 <= b.length; off += 12) {
+    const dv = new DataView(b.buffer, b.byteOffset + off, 12);
+    const flags = b[off + 3];
+    ticks.push({
+      windowSeq: dv.getUint16(0, false),
+      minute: b[off + 2],
+      flags,
+      hadGoal: (flags & 1) !== 0,
+      hadRed: (flags & 2) !== 0,
+      hadPenalty: (flags & 4) !== 0,
+      isSettled: (flags & 8) !== 0,
+      pHomeWin90Bps: dv.getUint16(4, false),
+      pDraw90Bps: dv.getUint16(6, false),
+      pAwayWin90Bps: dv.getUint16(8, false),
+      pOver25Bps: dv.getUint16(10, false),
+    });
+  }
+  return ticks;
+}
+
+export function decodeGroupStandingsHex(hex) {
+  const b = unwrapAbiBytes(hex);
+  if (b.length < 480) return [];
+  const rows = [];
+  for (let t = 0; t < 48; t++) {
+    const off = t * 10;
+    const gf = b[off + 7];
+    const ga = b[off + 8];
+    rows.push({
+      teamId: b[off],
+      groupIdx: b[off + 1],
+      groupLetter: String.fromCharCode(65 + (b[off + 1] % 12)),
+      played: b[off + 2],
+      won: b[off + 3],
+      drawn: b[off + 4],
+      lost: b[off + 5],
+      gf,
+      ga,
+      gd: gf - ga,
+      pts: b[off + 9],
+    });
+  }
+  return rows;
+}
+
+export class LexiWorldCupClient {
+  constructor({ rpcUrlFn, contractAddr = '', vrfBeaconAddr = '' } = {}) {
+    this.rpcUrlFn = typeof rpcUrlFn === 'function' ? rpcUrlFn : () => rpcUrlFn || 'ws://192.168.50.93:8545';
+    this.contractAddr = String(contractAddr || '').toLowerCase();
+    this.vrfBeaconAddr = String(vrfBeaconAddr || '').toLowerCase();
+    this._rosterCache = new Map();
+    this._manifestLoaded = false;
+  }
+
+  get rpcUrl() {
+    return this.rpcUrlFn();
+  }
+
+  async ensureResolved() {
+    if (this.contractAddr && this.vrfBeaconAddr) {
+      return { contractAddr: this.contractAddr, vrfBeaconAddr: this.vrfBeaconAddr };
+    }
+    if (!this._manifestLoaded && typeof fetch === 'function') {
+      this._manifestLoaded = true;
+      try {
+        const res = await fetch('/contracts/subnet1-deployments.json', { cache: 'no-store' });
+        if (res.ok) {
+          const m = await res.json();
+          if (!this.contractAddr && m?.lexiWorldCup?.contractAddr) {
+            this.contractAddr = m.lexiWorldCup.contractAddr.toLowerCase();
+          }
+          if (!this.vrfBeaconAddr) {
+            this.vrfBeaconAddr = (
+              m?.lexiWorldCup?.vrfBeacon ||
+              m?.secretBallot?.vrfBeacon ||
+              ''
+            ).toLowerCase();
+          }
+        }
+      } catch (_) {}
+    }
+    return { contractAddr: this.contractAddr, vrfBeaconAddr: this.vrfBeaconAddr };
+  }
+
+  setContractAddress(addr) {
+    if (addr) {
+      this.contractAddr = String(addr).toLowerCase();
+    }
+  }
+
+  async getNationRoster(teamId) {
+    const id = Number(teamId) % 48;
+    if (this._rosterCache.has(id)) return this._rosterCache.get(id);
+    await this.ensureResolved();
+    if (!this.contractAddr) return null;
+    const hex = await slxNodeRpc(this.rpcUrl, 'eth_call', [
+      { to: this.contractAddr, data: LexiWorldCupAbi.getNationRoster(id) },
+      'latest',
+    ]);
+    const parsed = decodeNationRosterHex(hex);
+    if (parsed) this._rosterCache.set(id, parsed);
+    return parsed;
+  }
+
+  async loadAll48Rosters() {
+    await this.ensureResolved();
+    if (!this.contractAddr) return [];
+    const ids = Array.from({ length: 48 }, (_, i) => i);
+    const missing = ids.filter((id) => !this._rosterCache.has(id));
+    // Fetch in clean parallel batches of 12
+    for (let i = 0; i < missing.length; i += 12) {
+      const batch = missing.slice(i, i + 12);
+      await Promise.all(batch.map((id) => this.getNationRoster(id)));
+    }
+    return ids.map((id) => this._rosterCache.get(id)).filter(Boolean);
+  }
+
+  async fetchLiveBundle(requestedMatchId = 0) {
+    await this.ensureResolved();
+    if (!this.contractAddr) return null;
+
+    const [activeMsHex, weightsHash, standingsHex] = await Promise.all([
+      slxNodeRpc(this.rpcUrl, 'eth_call', [
+        { to: this.contractAddr, data: LexiWorldCupAbi.getMatchState(0) },
+        'latest',
+      ]),
+      slxNodeRpc(this.rpcUrl, 'eth_call', [
+        { to: this.contractAddr, data: LexiWorldCupAbi.lsmWeightsHash() },
+        'latest',
+      ]).catch(() => '0x'),
+      slxNodeRpc(this.rpcUrl, 'eth_call', [
+        { to: this.contractAddr, data: LexiWorldCupAbi.getGroupStandings() },
+        'latest',
+      ]).catch(() => '0x'),
+    ]);
+
+    const latestMatch = decodeMatchStateHex(activeMsHex);
+    const latestMatchId = latestMatch?.matchId || 0;
+    const targetId = requestedMatchId > 0 ? requestedMatchId : latestMatchId;
+
+    let match = latestMatch;
+    if (targetId > 0 && targetId !== latestMatchId) {
+      const targetHex = await slxNodeRpc(this.rpcUrl, 'eth_call', [
+        { to: this.contractAddr, data: LexiWorldCupAbi.getMatchState(targetId) },
+        'latest',
+      ]);
+      const parsedTarget = decodeMatchStateHex(targetHex);
+      if (parsedTarget) match = parsedTarget;
+    }
+
+    let highlights = [];
+    let liveOdds = null;
+    let oddsHistory = [];
+    let homeRoster = null;
+    let awayRoster = null;
+    if (match && match.matchId > 0) {
+      const [hlHex, oddsHex, histHex, hRos, aRos] = await Promise.all([
+        slxNodeRpc(this.rpcUrl, 'eth_call', [
+          { to: this.contractAddr, data: LexiWorldCupAbi.getMatchHighlights(match.matchId) },
+          'latest',
+        ]).catch(() => '0x'),
+        slxNodeRpc(this.rpcUrl, 'eth_call', [
+          { to: this.contractAddr, data: LexiWorldCupAbi.getLiveMatchOdds(match.matchId) },
+          'latest',
+        ]).catch(() => '0x'),
+        slxNodeRpc(this.rpcUrl, 'eth_call', [
+          { to: this.contractAddr, data: LexiWorldCupAbi.getMatchOddsHistory(match.matchId) },
+          'latest',
+        ]).catch(() => '0x'),
+        this.getNationRoster(match.homeTeam),
+        this.getNationRoster(match.awayTeam),
+      ]);
+      highlights = decodeMatchHighlightsHex(hlHex);
+      liveOdds = decodeLiveMatchOddsHex(oddsHex);
+      oddsHistory = decodeMatchOddsHistoryHex(histHex);
+      homeRoster = hRos;
+      awayRoster = aRos;
+    }
+
+    return {
+      contractAddr: this.contractAddr,
+      vrfBeaconAddr: this.vrfBeaconAddr,
+      lsmWeightsHash: weightsHash || '0x',
+      latestMatchId,
+      match,
+      liveOdds,
+      oddsHistory,
+      highlights,
+      homeRoster,
+      awayRoster,
+      standings: decodeGroupStandingsHex(standingsHex),
+    };
+  }
+
+  async _sendWriteTx(wallet, calldata) {
+    await this.ensureResolved();
+    if (!this.contractAddr) throw new Error('LexiWorldCup contract address not resolved');
+    const myPriv = wallet?.keypair?.privateKey || wallet?.privateKey;
+    if (!myPriv) throw new Error('Wallet keypair not initialized');
+    const myEoa = computeAddress(myPriv).toLowerCase();
+    const nonce = BigInt(await slxNodeRpc(this.rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
+    const extraTargets = [this.contractAddr, this.vrfBeaconAddr]
+      .filter(Boolean)
+      .map((a) => a.toLowerCase());
+
+    const signed = signOrderedLexiconTx({
+      privateKey: myPriv,
+      nonce,
+      to: this.contractAddr,
+      data: calldata,
+      gasLimit: 5_500_000n,
+      extraTargets,
+    });
+    const txHash = await slxNodeRpc(this.rpcUrl, 'eth_sendRawTransaction', [signed.raw]);
+    const rcpt = await slxWaitForReceipt((m, p) => slxNodeRpc(this.rpcUrl, m, p), txHash, {
+      timeoutMs: 45_000,
+      fallbackPollMs: 350,
+    });
+    if (!rcpt || rcpt.status !== '0x1') {
+      throw new Error(`LexiWorldCup transaction reverted (${txHash})`);
+    }
+    return rcpt;
+  }
+
+  async startExhibitionMatch(wallet, { homeTeam, awayTeam, venueId, isKnockout = false }) {
+    return this._sendWriteTx(
+      wallet,
+      LexiWorldCupAbi.startExhibitionMatch(homeTeam, awayTeam, venueId, isKnockout)
+    );
+  }
+
+  async startCustomLineupMatch(wallet, { homeTeam, awayTeam, venueId, isKnockout = false, homeXi, awayXi }) {
+    return this._sendWriteTx(
+      wallet,
+      LexiWorldCupAbi.startCustomLineupMatch(homeTeam, awayTeam, venueId, isKnockout, homeXi, awayXi)
+    );
+  }
+
+  async startWorldCupSeason(wallet) {
+    return this._sendWriteTx(wallet, LexiWorldCupAbi.startWorldCupSeason());
+  }
+}

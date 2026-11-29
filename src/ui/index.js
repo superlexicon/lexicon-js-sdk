@@ -3579,6 +3579,15 @@ export const SLX_PLATFORM_APPS = [
     group: 'Institutional & Social HFS',
   },
   {
+    id: 'betting',
+    icon: '🎯',
+    label: 'EventCLOB — Betting Exchange',
+    shortLabel: 'Betting CLOB',
+    sub: 'Return-per-$1 Fiat CLOB & Bonded BFT Oracle',
+    href: '/betting.html',
+    group: 'Institutional & Social HFS',
+  },
+  {
     id: 'charter',
     icon: '🏛️',
     label: 'CorporateCharter',
@@ -3743,6 +3752,10 @@ const APP_ID_ALIASES = {
   ride_exchange: 'rides',
   transitdex: 'rides',
   uber: 'rides',
+  'betting-exchange': 'betting',
+  betting_exchange: 'betting',
+  'event-oracle': 'betting',
+  eventclob: 'betting',
 };
 
 /**

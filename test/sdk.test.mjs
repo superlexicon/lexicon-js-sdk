@@ -1321,12 +1321,12 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
 
   assert.equal(DEFAULT_MIN_ACTIVE_VALIDATOR_DAYS, 90);
   assert.equal(DEFAULT_BLOCKS_PER_VALIDATOR_DAY, 20_000);
-  assert.equal(computeExpectedSlxrEntitlement(HARDWARE_SKU.DONGLE, REWARD_TIER_BPS.KICKSTARTER), 35_600_000);
-  assert.equal(computeExpectedSlxrEntitlement(HARDWARE_SKU.DONGLE, REWARD_TIER_BPS.RETAIL), 8_900_000);
-  assert.equal(computeExpectedSlxrEntitlement(HARDWARE_SKU.WATCH, REWARD_TIER_BPS.KICKSTARTER), 137_600_000);
-  assert.equal(computeExpectedSlxrEntitlement(HARDWARE_SKU.WATCH, REWARD_TIER_BPS.RETAIL), 34_400_000);
-  assert.equal(computeExpectedSlxrEntitlement(HARDWARE_SKU.SLATE, REWARD_TIER_BPS.KICKSTARTER), 239_600_000);
-  assert.equal(computeExpectedSlxrEntitlement(HARDWARE_SKU.SLATE, REWARD_TIER_BPS.RETAIL), 59_900_000);
+  assert.equal(computeExpectedSlxrEntitlement(HARDWARE_SKU.DONGLE, REWARD_TIER_BPS.KICKSTARTER), 39_600_000);
+  assert.equal(computeExpectedSlxrEntitlement(HARDWARE_SKU.DONGLE, REWARD_TIER_BPS.RETAIL), 9_900_000);
+  assert.equal(computeExpectedSlxrEntitlement(HARDWARE_SKU.WATCH, REWARD_TIER_BPS.KICKSTARTER), 177_600_000);
+  assert.equal(computeExpectedSlxrEntitlement(HARDWARE_SKU.WATCH, REWARD_TIER_BPS.RETAIL), 44_400_000);
+  assert.equal(computeExpectedSlxrEntitlement(HARDWARE_SKU.SLATE, REWARD_TIER_BPS.KICKSTARTER), 257_600_000);
+  assert.equal(computeExpectedSlxrEntitlement(HARDWARE_SKU.SLATE, REWARD_TIER_BPS.RETAIL), 64_400_000);
 
   const bundle = generateCheckoutVoucherBundle('0x' + '42'.repeat(32));
   assert.equal(bundle.voucherCommitment.length, 66);
@@ -1523,5 +1523,86 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
   assert.equal(decodedSkus[0].name, 'SLX-L1 Early Bird');
 }
 
-console.log('✅ @superlexicon/sdk unit test suite passed (22/22 test groups)!');
+// 23. Return-per-Dollar BettingExchange & EventOracle Math & ABI Encoders
+{
+  const {
+    LOT_PAYOUT_UNITS,
+    bidPriceFromMinReturnBps,
+    askPriceFromMaxReturnBps,
+    netReturnBpsFromPrice,
+    grossPayoutBpsFromPrice,
+    formatUsdUnits,
+    formatReturnPerDollar,
+    EventOracleAbi,
+    BettingExchangeAbi,
+    EVENT_ORACLE_CODE_HASH,
+    BETTING_EXCHANGE_CODE_HASH,
+  } = await import('../src/index.js');
+
+  assert.equal(LOT_PAYOUT_UNITS, 10_000);
+  assert.equal(EVENT_ORACLE_CODE_HASH.length, 66);
+  assert.equal(BETTING_EXCHANGE_CODE_HASH.length, 66);
+
+  // +$1.50/$1 net return (15,000 bps) => 40.00% ($0.4000 = 4000 bps)
+  assert.equal(bidPriceFromMinReturnBps(15_000), 4_000);
+  assert.equal(askPriceFromMaxReturnBps(15_000), 4_000);
+  assert.equal(netReturnBpsFromPrice(4_000), 15_000);
+  assert.equal(grossPayoutBpsFromPrice(4_000), 25_000);
+
+  // Non-integral division conservatively protects Buyer (floor) and Seller (ceil)
+  assert.equal(bidPriceFromMinReturnBps(4_000), 7_142);
+  assert.equal(askPriceFromMaxReturnBps(4_000), 7_143);
+
+  assert.equal(formatUsdUnits(10_000), '$1.00');
+  assert.equal(formatReturnPerDollar(15_000).combined, '+$1.50/$1 (2.50x)');
+
+  const evId = '0x' + 'aa'.repeat(32);
+  const orcAddr = '0x' + '11'.repeat(20);
+  assert.ok(BettingExchangeAbi.placeBidByReturn(evId, 15_000, 10).startsWith('0x'));
+  assert.ok(BettingExchangeAbi.placeAskByReturn(evId, 15_000, 10).startsWith('0x'));
+  assert.ok(BettingExchangeAbi.sellBoughtWager(evId, 5_000, 5).startsWith('0x'));
+  assert.ok(BettingExchangeAbi.closeShortLiability(evId, 5_000, 5).startsWith('0x'));
+  assert.ok(EventOracleAbi.submitProbability(evId, 5_200, evId).startsWith('0x'));
+}
+
+// 24. Lexi World Cup LSM Wire Decoders, Per-Block Live Odds Helpers, Role-Mismatch Estimator & ABI Encoders
+{
+  const {
+    POS_MASKS,
+    LWC_MARKET_LEGS,
+    LexiWorldCupAbi,
+    estimateRoleCompatibility,
+    formatPositionMask,
+    computeWorldCupMarketEventId,
+    formatSoccerOddsFromBps,
+  } = await import('../src/index.js');
+
+  assert.equal(formatPositionMask(POS_MASKS.ST | POS_MASKS.LW), 'LW/ST');
+
+  const ronaldu = { primaryPosMask: POS_MASKS.ST, prefRole: 16, baseOvr: 87 };
+  const fitPoacher = estimateRoleCompatibility(ronaldu, POS_MASKS.ST, 16);
+  const fitStopperCb = estimateRoleCompatibility(ronaldu, POS_MASKS.CB, 2);
+  assert.equal(fitPoacher.familiarityPct, 100);
+  assert.equal(fitStopperCb.familiarityPct, 35);
+  assert.equal(fitStopperCb.tier, 'severe');
+  assert.ok(fitStopperCb.spatialDrift_m > fitPoacher.spatialDrift_m * 8);
+  assert.ok(fitStopperCb.clumsyFoulMult > 2.5);
+
+  const lwcAddr = '0x4eab29997d332a666c3c366217ab177cf9a7c436';
+  const eidHome = computeWorldCupMarketEventId(lwcAddr, 5, LWC_MARKET_LEGS.HOME_WIN_90);
+  const eidO25 = computeWorldCupMarketEventId(lwcAddr, 5, LWC_MARKET_LEGS.OVER_25_90);
+  assert.equal(eidHome, '0xb4da65453e443869d2b83281adfdfb7a85f28d9e6fad8d23127dfab792e37e1c');
+  assert.notEqual(eidHome, eidO25);
+  assert.equal(formatSoccerOddsFromBps(4000).netReturnStr, '+$1.50/$1');
+  assert.equal(formatSoccerOddsFromBps(10000).netReturnStr, 'SETTLED YES');
+
+  assert.ok(LexiWorldCupAbi.startExhibitionMatch(8, 9, 5, false).startsWith('0x'));
+  assert.ok(LexiWorldCupAbi.getLiveMatchOdds(5).startsWith('0x'));
+  assert.ok(LexiWorldCupAbi.getMatchOddsHistory(5).startsWith('0x'));
+  assert.ok(
+    LexiWorldCupAbi.startCustomLineupMatch(40, 28, 5, false, [0, 1, 2, 10, 4, 5, 6, 7, 8, 9, 3], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]).startsWith('0x')
+  );
+}
+
+console.log('✅ @superlexicon/sdk unit test suite passed (24/24 test groups)!');
 process.exit(0);

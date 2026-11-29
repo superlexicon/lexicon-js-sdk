@@ -37,6 +37,8 @@
     "./webrtc": "./src/webrtc.js",
     "./webrtc-call": "./src/webrtc-call.js",
     "./ride-exchange": "./src/ride-exchange.js",
+    "./betting-exchange": "./src/betting-exchange.js",
+    "./lexi-world-cup": "./src/lexi-world-cup.js",
     "./hfs-deployers": "./src/hfs-deployers.js",
     "./inst-suite": "./src/inst-suite.js",
     "./ifrs-valuation": "./src/ifrs-valuation.js",

@@ -1588,6 +1588,22 @@ export const HFS_TYPES = {
     modalTitle: 'Deploy & Register New Metro Ride Service Futures Exchange',
     placeholder: 'e.g. Singapore Metro Ride Exchange',
   },
+  BETTING_EXCHANGE: {
+    typeName: 'BETTING_EXCHANGE',
+    icon: '🎯',
+    shortLabel: 'Betting CLOB',
+    deployBtnText: '+ New Betting Exchange',
+    modalTitle: 'Deploy & Register New Return-per-Dollar Betting Exchange + Bonded Oracle',
+    placeholder: 'e.g. Global Macro & Event Return-per-Dollar CLOB',
+  },
+  EVENT_ORACLE: {
+    typeName: 'EVENT_ORACLE',
+    icon: '🔮',
+    shortLabel: 'Event Oracle',
+    deployBtnText: '+ New Oracle Panel',
+    modalTitle: 'Deploy & Register New Bonded M-of-N Event Oracle HFS',
+    placeholder: 'e.g. Subnet 1 Institutional BFT Event Oracle',
+  },
   QUANTUM_LOTTERY: {
     typeName: 'QUANTUM_LOTTERY',
     icon: '🎰',

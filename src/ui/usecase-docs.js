@@ -37,6 +37,10 @@ const DOC_APP_ALIASES = {
   ride_exchange: 'rides',
   transitdex: 'rides',
   uber: 'rides',
+  'betting-exchange': 'betting',
+  betting_exchange: 'betting',
+  'event-oracle': 'betting',
+  eventclob: 'betting',
   'jones-in-the-blockchain': 'jones',
   jones_blockchain: 'jones',
   'fast-lane': 'jones',
@@ -1369,6 +1373,118 @@ export const USECASE_DESCRIPTIONS = {
     },
   },
 
+  betting: {
+    id: 'betting',
+    icon: '🎯',
+    title: 'EventCLOB — Return-per-$1 Betting Exchange & Bonded BFT Oracle',
+    href: '/betting.html',
+    tagline:
+      'Discrete-Time MEV-Proof Central Limit Order Book where BOTH Buyers (Return-per-$1 Bids) and Sellers (Liability Asks) prefund 100% in Fiat on Placement, Exit Positions Early, and Settle via a Mandatory Bonded M-of-N Event Oracle.',
+    featurePills: [
+      { label: 'Return-per-$1 Bids & Asks', tone: 'emerald' },
+      { label: '100% Fiat Prefunding on Placement', tone: 'cyan' },
+      { label: 'Early Exit (Sell Wager / Exit Liability)', tone: 'amber' },
+      { label: 'Mandatory HfsRegistry + BFT Oracle Gate', tone: 'violet' },
+      { label: 'Byzantine-Median Moving Probability', tone: 'sky' },
+      { label: 'Zero-MEV Single Clearing Price', tone: 'indigo' },
+    ],
+    tabs: {
+      codification: `
+        <div class="slx-ucd-hero">
+          <div class="slx-ucd-hero-title">🎯 Return-per-Dollar Fiat-Cleared Event CLOB + Mandatory Bonded Oracle</div>
+          <p>
+            Unlike equity DEXes that swap base shares against quote fiat across two ledgers, an <strong>Event Betting Exchange</strong> clears <strong>both sides in fiat</strong> (<code>USD-BET</code> <code>AssetLedger</code>):
+            <strong>Buyers</strong> place Bids specifying the minimum <em>return per dollar invested</em> they demand if the event occurs (debiting their wagered amount into DEX escrow immediately), while <strong>Sellers</strong> place Asks specifying the maximum <em>return per dollar</em> they are willing to pay should the event occur (debiting their full maximum dollar liability into DEX escrow immediately).
+          </p>
+        </div>
+        <table class="slx-ucd-table">
+          <thead>
+            <tr>
+              <th>Exchange Pillar</th>
+              <th>Mechanism in <code>betting_exchange.wasm</code> + <code>event_oracle.wasm</code></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Mandatory Secure Oracle Gate</strong></td>
+              <td><code>listEventMarket</code> rejects any event unless <code>oracleAddr</code> matches an approved <code>HFS_TYPE_EVENT_ORACLE</code> WASM <code>code_hash</code> in <code>HfsRegistry</code> AND has <code>&ge; 3</code> bonded <code>Identity</code> reporters under strict majority quorum (<code>quorum_m * 2 &gt; N</code>).</td>
+            </tr>
+            <tr>
+              <td><strong>100% Fiat Prefunding</strong></td>
+              <td>Each <code>$1.00</code> Payout Lot (<code>10,000</code> units) locks Buyer stake <code>P*</code> + Seller liability <code>(10,000 - P*) = 10,000</code> in <code>escrowIdentity</code>, eliminating counterparty credit default.</td>
+            </tr>
+            <tr>
+              <td><strong>Secondary Trading &amp; Early Exit</strong></td>
+              <td>Before the outcome occurs, prior Buyers can sell their bought wagers (<code>$0</code> extra cash, receiving <code>P*</code> cash on match) and prior Sellers can close out of their liability (<code>$0</code> extra cash, receiving <code>10,000 - P*</code> cash on match).</td>
+            </tr>
+            <tr>
+              <td><strong>Live Moving Probability &amp; Settlement</strong></td>
+              <td>Oracle reporters continuously publish probability updates aggregated via <strong>Byzantine-resilient statistical median</strong>, moving fair return-per-$1 live; on final quorum outcome, 100% of the escrowed pot pays out to Buyers (<code>YES</code>) or Sellers (<code>NO</code>).</td>
+            </tr>
+          </tbody>
+        </table>
+      `,
+      subroutines: `
+        <table class="slx-ucd-table">
+          <thead><tr><th>Subroutine</th><th>Role</th></tr></thead>
+          <tbody>
+            <tr><td><code>betting_exchange.wasm</code> (<code>58.5 KB</code>)</td><td>Multi-event static-arena AVL CLOB, Return-per-$1 &harr; Price-bps duality, Last-Look cancel guard, position netting, and auto-push settlement.</td></tr>
+            <tr><td><code>event_oracle.wasm</code> (<code>32.7 KB</code>)</td><td>Bonded M-of-N Identity reporter committees, median live probability feed, 32-point history ring buffer, quorum resolution, and rogue-voter slashing.</td></tr>
+            <tr><td><code>asset_ledger.wasm</code> (<code>USD-BET</code> / <code>USD-ORCL</code>)</td><td>Atomic fiat prefunding, price-improvement refunds, secondary-exit payouts, and oracle reporter collateral custody.</td></tr>
+          </tbody>
+        </table>
+      `,
+      verification: `
+        <div class="slx-ucd-card">
+          <h4>✅ Exact Algebraic Escrow Conservation</h4>
+          <p>Across every combination of opening Bids, opening Asks, secondary Buyer exits, and secondary Seller liability exits at single clearing price <code>P*</code>, <code>LockedEscrow == RestingOrderEscrow + OpenPairs &times; $1.00</code> holds to the single atomic ledger unit with zero rounding dust.</p>
+        </div>
+      `,
+    },
+  },
+
+  'lexi-world-cup': {
+    id: 'lexi-world-cup',
+    icon: '⚽',
+    title: 'Lexi World Cup — Pure On-Chain Stochastic Large Soccer Model (LSM)',
+    href: '/lexi-world-cup.html',
+    tagline:
+      'MEV-Proof 1-Block Threshold-ECVRF Soccer Match & World Cup Simulation Engine in #![no_std] Fixed-Point WASM: 48 Phonetic 2026 Squads, 7 Exact Error PDFs, Coach Game Theory, and Role-Mismatch Physics.',
+    featurePills: [
+      { label: '60 Match-Seconds / Block VRF', tone: 'emerald' },
+      { label: 'Quantized Q16.16 LSM + 7 PDFs', tone: 'cyan' },
+      { label: '48 World Cup Squads (864 Players)', tone: 'amber' },
+      { label: 'Coach Matchup Game Theory', tone: 'violet' },
+      { label: '4-Channel Role-Mismatch Physics', tone: 'sky' },
+      { label: '0.05% Block Gas Footprint', tone: 'indigo' },
+    ],
+    tabs: {
+      codification: `
+        <div class="slx-ucd-hero">
+          <div class="slx-ucd-hero-title">⚽ Fair, Transparent &amp; Unpredictable On-Chain Soccer Physics</div>
+          <p>
+            Every 1-block <code>60</code>-match-second window is driven autonomously by Subnet 1's 4-validator <strong>Chaum-Pedersen DLEQ + Lagrange Threshold ECVRF</strong> (<code>vrf-beacon</code>), feeding <code>lexi_world_cup.wasm</code>'s zero-float <code>Q16.16</code> <strong>Large Soccer Model (LSM)</strong> across 7 domain-specific inverse-CDF stochastic distributions (<code>Gumbel-Max</code>, <code>Student-t</code>, <code>Log-Normal</code>, <code>Shifted Ex-Gaussian</code>, <code>Bounded Beta</code>, <code>Weibull</code>, and <code>Ordered Logistic</code>).
+          </p>
+        </div>
+      `,
+      subroutines: `
+        <table class="slx-ucd-table">
+          <thead><tr><th>Subroutine</th><th>Role</th></tr></thead>
+          <tbody>
+            <tr><td><code>lexi_world_cup.wasm</code> (<code>92.2 KB</code>)</td><td>48 phonetic World Cup squads, 16 venues, 19 roles, 8 formations, Coach AI, 3-pool stamina, IFAB referee/VAR, Extra Time &amp; Penalty Shootout.</td></tr>
+            <tr><td><code>vrf_beacon.wasm</code></td><td>Unbiasable validator-quorum Threshold ECVRF randomness daisy-chained synchronously inside <code>onVrfFulfilled</code> at 1 window per block.</td></tr>
+          </tbody>
+        </table>
+      `,
+      verification: `
+        <div class="slx-ucd-card">
+          <h4>✅ Calibrated to FIFA World Cup Technical Study Group Benchmarks</h4>
+          <p>Verified across 400+ full matches (~2.87 goals/match, 24% draws, 24.6 shots/match, 85% pass completion) while consuming only ~2.27M gas (~0.051% of Subnet 1's 4.4B block gas limit) per block.</p>
+        </div>
+      `,
+    },
+  },
+
   jones: {
     id: 'jones',
     icon: '⚡',
@@ -2311,6 +2427,46 @@ export const USECASE_INSTRUCTIONS = {
       tips: `
         <div class="slx-ucd-callout">
           <strong>💡 Multi-Tab Broadcast Tree Tip:</strong> Choose <strong>🌳 Fanout K=2 (Multi-Hop Test)</strong> when going live, then open 3 viewer tabs: Viewers 1 &amp; 2 connect at <code>Tier 1</code>, and Viewer 3 automatically connects at <code>Tier 2</code> relayed <em>through</em> Viewer 1 with zero cloud servers!
+        </div>
+      `,
+    },
+  },
+  betting: {
+    id: 'betting',
+    icon: '🎯',
+    title: 'EventCLOB Betting Exchange — Quickstart Guide',
+    tagline:
+      'Place prefunded Return-per-$1 Bids & Liability Asks, exit bought wagers or liabilities early as Oracle probabilities move, and collect 100% escrowed pot payouts.',
+    tabs: {
+      quickstart: `
+        <div class="slx-ucd-steps">
+          <div class="slx-ucd-step"><span>STEP 1</span><h4>Claim Demo <code>USD-BET</code> Bankroll</h4><p>Click <strong>💧 +$500 Demo Bankroll</strong> in the top bar to fund your verified <code>Identity</code> account from the unencumbered liquidity pool.</p></div>
+          <div class="slx-ucd-step"><span>STEP 2</span><h4>Place a Return-per-$1 Bid or Ask</h4><p>Choose an active Oracle-verified Event, select <strong>Back YES (Buyer Bid)</strong> or <strong>Lay Liability (Seller Ask)</strong>, enter your desired <strong>Return per $1</strong> (e.g. <code>+$1.50/$1</code>) and lots, and submit—your stake or max liability is prefunded into DEX escrow immediately.</p></div>
+          <div class="slx-ucd-step"><span>STEP 3</span><h4>Trade Out Early or Hold to Settlement</h4><p>As the <code>M-of-N</code> <strong>EventOracle</strong> updates event probabilities, click <strong>Sell Wager Early</strong> (on Longs) or <strong>Exit Liability</strong> (on Shorts) to realize cash PnL immediately, or hold until final Oracle settlement!</p></div>
+        </div>
+      `,
+      controls: `
+        <div class="slx-ucd-card">
+          <h4>🎛️ Key Controls</h4>
+          <ul>
+            <li><strong>Return / $1 vs. Implied Prob % Mode:</strong> Toggle input mode anytime—both compile to exact monotonic integer price levels on the same CLOB!</li>
+            <li><strong>Click Any Depth Level:</strong> Click any row in the Bid or Ask ladder to auto-fill its exact Return-per-$1 / crossing price into the order ticket.</li>
+            <li><strong>Oracle Panel Inspector:</strong> Inspect every bonded reporter Identity, staked collateral, individual probability reading, and quorum outcome vote.</li>
+          </ul>
+        </div>
+      `,
+      reference: `
+        <table class="slx-ucd-table">
+          <thead><tr><th>Side</th><th>Prefunded Escrow on Placement</th><th>Payout if Event Occurs (YES)</th><th>Payout if Event Does NOT Occur (NO)</th></tr></thead>
+          <tbody>
+            <tr><td><strong>Buyer (Bid)</strong></td><td><code>Lots &times; P</code> (Wagered Stake)</td><td><strong><code>Lots &times; $1.00</code> (Full Pot)</strong></td><td><code>$0.00</code></td></tr>
+            <tr><td><strong>Seller (Ask)</strong></td><td><code>Lots &times; ($1.00 - P)</code> (Max Liability)</td><td><code>$0.00</code></td><td><strong><code>Lots &times; $1.00</code> (Full Pot)</strong></td></tr>
+          </tbody>
+        </table>
+      `,
+      tips: `
+        <div class="slx-ucd-callout">
+          <strong>💡 Zero Additional Cash on Early Exit:</strong> Selling an existing bought wager (<code>LONG</code>) or closing an existing offered liability (<code>SHORT</code>) requires <strong>$0.00</strong> extra fiat from your wallet because your open position is already 100% collateralized in DEX Escrow!
         </div>
       `,
     },

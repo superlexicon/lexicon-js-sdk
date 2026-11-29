@@ -31,3 +31,5 @@ export * from './app-store.js';
 export * from './charter-social.js';
 export * from './webrtc-call.js';
 export * from './ride-exchange.js';
+export * from './betting-exchange.js';
+export * from './lexi-world-cup.js';
