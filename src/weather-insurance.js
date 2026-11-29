@@ -1120,12 +1120,19 @@ export class WeatherInsuranceClient {
 
   async resolveAddress() {
     if (this.exchangeAddr && this.exchangeAddr !== ZERO_ADDR) return this.exchangeAddr;
-    const { manifest } = await SlxHfsCache.hydrateWithManifest();
-    const fromManifest = String(manifest?.weatherInsurance?.contractAddr || '').toLowerCase();
-    if (fromManifest && fromManifest !== ZERO_ADDR) {
-      this.exchangeAddr = fromManifest;
+    const mountedDefault = String(globalThis?.__SLX_MOUNTED_APP__?.defaultHfsAddr || '').toLowerCase();
+    if (mountedDefault && mountedDefault !== ZERO_ADDR) {
+      this.exchangeAddr = mountedDefault;
       return this.exchangeAddr;
     }
+    try {
+      const { manifest } = await SlxHfsCache.hydrateWithManifest();
+      const fromManifest = String(manifest?.weatherInsurance?.contractAddr || '').toLowerCase();
+      if (fromManifest && fromManifest !== ZERO_ADDR) {
+        this.exchangeAddr = fromManifest;
+        return this.exchangeAddr;
+      }
+    } catch (_) {}
     const found = await fetchRegisteredHfsByType(HFS_TYPE_WEATHER_INSURANCE, { rpcUrl: this.rpcUrlFn() });
     if (found.length > 0) {
       const active = found.filter((x) => x.status === 1);
