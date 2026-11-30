@@ -17,9 +17,9 @@ import { fetchOnChainSubnets, SUBNET1_SUBNET_REGISTRY_ADDRESS } from './subnet-r
 
 export const PUBLIC_SUBNET1_WSS_RPC_NODES = [
   'wss://node1.superlexicon.com/rpc',
-  'wss://node3.superlexicon.com/rpc',
   'wss://node4.superlexicon.com/rpc',
   'wss://node2.superlexicon.com/rpc',
+  'wss://node3.superlexicon.com/rpc',
   'wss://node5.superlexicon.com/rpc',
 ];
 export const PUBLIC_SUBNET1_WSS_RPC = PUBLIC_SUBNET1_WSS_RPC_NODES[0];
@@ -94,7 +94,7 @@ export const SlxSubnetManager = {
         ? window.location.hostname
         : `${lanPrefix}.91`;
     const localHostRpc =
-      host === 'localhost' || host === '127.0.0.1'
+      host === 'localhost' || host === '127.0.0.1' || host === `${lanPrefix}.93`
         ? `ws://${lanPrefix}.91:8545`
         : `ws://${host}:8545`;
 
@@ -183,19 +183,22 @@ export const SlxSubnetManager = {
           : [
               ...(s1Meta?.public_ws_url ? [_httpToWs(s1Meta.public_ws_url)] : []),
               'wss://node1.superlexicon.com',
-              'wss://node3.superlexicon.com',
               'wss://node4.superlexicon.com',
               'wss://node2.superlexicon.com',
+              'wss://node3.superlexicon.com',
             ]
         : s1OnChain?.lanWsUrls?.length
-          ? [...s1OnChain.lanWsUrls.map(_httpToWs), `ws://${host}:8566`, `ws://${host}:8546`]
+          ? [
+              ...s1OnChain.lanWsUrls.map(_httpToWs),
+              `ws://${lanPrefix}.91:8546`,
+              `ws://${lanPrefix}.94:8546`,
+              `ws://${lanPrefix}.92:8556`,
+            ]
           : [
-              `ws://${lanPrefix}.91:8566`,
-              `ws://${lanPrefix}.93:8566`,
-              `ws://${lanPrefix}.94:8566`,
-              `ws://${lanPrefix}.92:8566`,
-              `ws://${host}:8566`,
-              `ws://${host}:8546`,
+              `ws://${lanPrefix}.91:8546`,
+              `ws://${lanPrefix}.94:8546`,
+              `ws://${lanPrefix}.92:8556`,
+              `ws://${lanPrefix}.93:8546`,
             ],
       validatorNodes:
         s1OnChain?.validatorNodes?.length
@@ -734,7 +737,7 @@ export const SlxSubnetManager = {
         ? window.location.hostname
         : `${lanPrefix}.91`;
     const localSeedRpc =
-      host === 'localhost' || host === '127.0.0.1'
+      host === 'localhost' || host === '127.0.0.1' || host === `${lanPrefix}.93`
         ? `ws://${lanPrefix}.91:8545`
         : `ws://${host}:8545`;
     const seedRpc = seedRpcOverride
@@ -903,7 +906,7 @@ export function getDefaultNodeWsUrl() {
     if (window.location.protocol === 'https:' || host.endsWith('superlexicon.com')) {
       return _preferredPublicWssRpc;
     }
-    if (host === 'localhost' || host === '127.0.0.1') {
+    if (host === 'localhost' || host === '127.0.0.1' || host === `${_getLanPrefix()}.93`) {
       return active?.rpcUrl || `ws://${_getLanPrefix()}.91:8545`;
     }
     return `ws://${window.location.hostname}:8545`;

@@ -13,9 +13,9 @@
 
 export const PUBLIC_PUBSUB_WS_NODES = [
   'wss://node1.superlexicon.com',
-  'wss://node3.superlexicon.com',
   'wss://node4.superlexicon.com',
   'wss://node2.superlexicon.com',
+  'wss://node3.superlexicon.com',
   'wss://node5.superlexicon.com',
 ];
 
@@ -28,7 +28,7 @@ export const PUBLIC_SUBNET2_PUBSUB_NODES = [
 let _preferredPublicPubSubNode = PUBLIC_PUBSUB_WS_NODES[0];
 let _preferredPublicSubnet2PubSubNode = PUBLIC_SUBNET2_PUBSUB_NODES[0];
 
-const HEADS_WATCHDOG_SILENCE_MS = 28_000;
+const HEADS_WATCHDOG_SILENCE_MS = 12_000;
 const MAX_DEDUP_KEYS = 4096;
 const MAX_SERVER_FILTER_FANOUT = 16;
 
@@ -57,6 +57,9 @@ export function toPubSubWsUrl(inputUrl) {
       const host = window.location.hostname.toLowerCase();
       if (window.location.protocol === 'https:' || host.endsWith('superlexicon.com')) {
         return PUBLIC_PUBSUB_WS_NODES[0];
+      }
+      if (host === 'localhost' || host === '127.0.0.1' || host === '192.168.50.93') {
+        return 'ws://192.168.50.91:8546';
       }
       return `ws://${window.location.hostname}:8546`;
     }
@@ -121,17 +124,14 @@ export function derivePubSubWsCandidates(rpcUrl, explicitPubSubUrls = null) {
         (Array.isArray(activeSubnet.lanRpcUrls) &&
           activeSubnet.lanRpcUrls.some((u) => String(u).toLowerCase() === rawRpcStr))));
 
-  if (activeMatchesRpc && activeSubnet && Array.isArray(activeSubnet.pubsubWsUrls)) {
-    for (const u of activeSubnet.pubsubWsUrls) pushUnique(u);
-  }
-
-  // Also include `+21` pub/sub port convention (`8545 -> 8566`, `18545 -> 18566`)
+  // Prioritize the exact PubSub socket of `rpcUrl` first (`:8545 -> :8546`, `:18545 -> :18566`)
+  let parsedRpcPort = NaN;
   try {
     const rawWs = String(rpcUrl || '').replace(/^http/, 'ws');
     const u = new URL(rawWs);
-    const p = Number(u.port);
-    if (Number.isFinite(p) && p % 100 === 45) {
-      u.port = String(p + 21);
+    parsedRpcPort = Number(u.port);
+    if (Number.isFinite(parsedRpcPort) && parsedRpcPort >= 18500 && parsedRpcPort % 100 === 45) {
+      u.port = String(parsedRpcPort + 21);
       pushUnique(u.toString().replace(/\/$/, ''));
     }
   } catch (_) {}
@@ -149,6 +149,24 @@ export function derivePubSubWsCandidates(rpcUrl, explicitPubSubUrls = null) {
   ) {
     pushUnique(_preferredPublicSubnet2PubSubNode);
   }
+  if (!(Number.isFinite(parsedRpcPort) && parsedRpcPort >= 18500 && parsedRpcPort % 100 === 45)) {
+    pushUnique(primary);
+  }
+
+  if (activeMatchesRpc && activeSubnet && Array.isArray(activeSubnet.pubsubWsUrls)) {
+    for (const u of activeSubnet.pubsubWsUrls) pushUnique(u);
+  }
+
+  // Also include `+21` pub/sub port fallback if not already added
+  try {
+    const rawWs = String(rpcUrl || '').replace(/^http/, 'ws');
+    const u = new URL(rawWs);
+    const p = Number(u.port);
+    if (Number.isFinite(p) && p % 100 === 45) {
+      u.port = String(p + 21);
+      pushUnique(u.toString().replace(/\/$/, ''));
+    }
+  } catch (_) {}
   pushUnique(primary);
 
   if (PUBLIC_SUBNET2_PUBSUB_NODES.includes(primary) || rpcLooksS2 || (activeMatchesRpc && activeSubnet?.key === 'subnet2')) {

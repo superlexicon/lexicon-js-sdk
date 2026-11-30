@@ -17,14 +17,14 @@ import {
   signOrderedLexiconTx,
 } from './crypto.js';
 import { encodeAbi, decodeAddrWord, ZERO_ADDR } from './abi.js';
-import { slxNodeRpc } from './rpc.js';
+import { slxNodeRpc, getDefaultNodeWsUrl } from './rpc.js';
 import { slxWaitForReceipt } from './events.js';
 import { fetchRegisteredHfsByType } from './identity.js';
 
 export const HFS_TYPE_LEXI_WORLD_CUP = 'LEXI_WORLD_CUP';
 export const HFS_TYPE_WORLD_CUP_PUSD_POOL = 'WORLD_CUP_PUSD_POOL';
 export const LEXI_WORLD_CUP_CODE_HASH =
-  '0x7042eb50b7941e9f8af2fcce32244ee8a6e7a262e675bb9c27c40d10a98984bf';
+  '0x764e7e8cfbf7021193daf53016499585adcfc20d72693287294c1e2abb50ea01';
 export const WORLD_CUP_PUSD_POOL_CODE_HASH =
   '0x8f7fe95188c1b5ed2e07219086f426ba66d883dc356260c83b071d49becc64fe';
 
@@ -1219,7 +1219,7 @@ export function computeWorldCupMarketEventId(lwcAddr, matchId, leg = LWC_MARKET_
 
 export class LexiWorldCupClient {
   constructor({ rpcUrlFn, contractAddr = '', vrfBeaconAddr = '', pusdPoolAddr = '', pusdLedgerAddr = '' } = {}) {
-    this.rpcUrlFn = typeof rpcUrlFn === 'function' ? rpcUrlFn : () => rpcUrlFn || 'ws://192.168.50.93:8545';
+    this.rpcUrlFn = typeof rpcUrlFn === 'function' ? rpcUrlFn : () => rpcUrlFn || getDefaultNodeWsUrl();
     this.contractAddr = String(contractAddr || '').toLowerCase();
     this.vrfBeaconAddr = String(vrfBeaconAddr || '').toLowerCase();
     this.pusdPoolAddr = String(pusdPoolAddr || '').toLowerCase();
