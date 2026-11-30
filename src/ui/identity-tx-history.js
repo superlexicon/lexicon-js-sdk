@@ -35,6 +35,9 @@ const TOPIC_IDENTITY_REGISTERED = keccak256Hex(
 const TOPIC_ORDER_PLACED = keccak256Hex(
   'OrderPlaced(uint64,address,uint8,uint64,uint64,uint64)'
 ).toLowerCase();
+const TOPIC_ORDER_FILLED = keccak256Hex(
+  'OrderFilled(uint64,address,uint8,uint64,uint64,uint64)'
+).toLowerCase();
 const TOPIC_ORDER_CANCELLED = keccak256Hex(
   'OrderCancelled(uint64,address,uint64)'
 ).toLowerCase();
@@ -43,6 +46,29 @@ const TOPIC_BLOCK_MATCHED = keccak256Hex(
 ).toLowerCase();
 const TOPIC_PRODUCT_PURCHASED =
   '0x336492c0694dc5511a4594acc0f3bb4c3860f2a671bcdfc67ca6966811494b59';
+
+export const USE_CASE_BLOTTER_LINKS = Object.freeze({
+  dex: {
+    href: '/dex.html#blotter',
+    label: '📈 All-DEX Orders & Fills ↗',
+  },
+  'lexi-world-cup': {
+    href: '/lexi-world-cup.html#blotter',
+    label: '⚽ All-Match Blotter ↗',
+  },
+  betting: {
+    href: '/betting.html#blotter',
+    label: '🎯 All-Event Blotter ↗',
+  },
+  'weather-insurance': {
+    href: '/weather-insurance.html#blotter',
+    label: '⛈️ All-Peril Blotter ↗',
+  },
+  charter: {
+    href: '/dex.html#blotter',
+    label: '🏛️ Subscriptions & Redemptions ↗',
+  },
+});
 
 export const USE_CASE_DEFS = Object.freeze({
   commerce: {
@@ -703,18 +729,26 @@ async function scanLogsIncrementallyForIdentity(
         batch.map(async ([lo, hi]) => {
           const fromBlock = '0x' + lo.toString(16);
           const toBlock = '0x' + hi.toString(16);
-          const [logsT1, logsT2, logsSelf] = await Promise.all([
+          const [logsT1, logsT2, logsT3, logsSelf] = await Promise.all([
             slxNodeRpc(rpcUrl, 'eth_getLogs', [{ fromBlock, toBlock, topics: [null, idTopic] }]).catch(
               () => []
             ),
             slxNodeRpc(rpcUrl, 'eth_getLogs', [
               { fromBlock, toBlock, topics: [null, null, idTopic] },
             ]).catch(() => []),
+            slxNodeRpc(rpcUrl, 'eth_getLogs', [
+              { fromBlock, toBlock, topics: [null, null, null, idTopic] },
+            ]).catch(() => []),
             slxNodeRpc(rpcUrl, 'eth_getLogs', [{ fromBlock, toBlock, address: myId }]).catch(
               () => []
             ),
           ]);
-          for (const lg of [...(logsT1 || []), ...(logsT2 || []), ...(logsSelf || [])]) {
+          for (const lg of [
+            ...(logsT1 || []),
+            ...(logsT2 || []),
+            ...(logsT3 || []),
+            ...(logsSelf || []),
+          ]) {
             if (lg?.transactionHash) {
               st.matchedTxHashes.add(String(lg.transactionHash).toLowerCase());
             }
@@ -899,9 +933,11 @@ export async function fetchUnifiedIdentityTxHistory({
 
       if (t0 === TOPIC_PRODUCT_PURCHASED) {
         eventHints.push('Storefront DvP Product Checkout');
-      } else if (t0 === TOPIC_ORDER_PLACED && t1Addr === cleanMyId) {
+      } else if (t0 === TOPIC_ORDER_PLACED && (t1Addr === cleanMyId || t2Addr === cleanMyId)) {
         eventHints.push('DEX Limit Order Placed');
-      } else if (t0 === TOPIC_ORDER_CANCELLED && t1Addr === cleanMyId) {
+      } else if (t0 === TOPIC_ORDER_FILLED && (t1Addr === cleanMyId || t2Addr === cleanMyId)) {
+        eventHints.push('DEX Limit Order Fulfilled @ Uniform P*');
+      } else if (t0 === TOPIC_ORDER_CANCELLED && (t1Addr === cleanMyId || t2Addr === cleanMyId)) {
         eventHints.push('DEX Limit Order Cancelled & Refunded');
       } else if (t0 === TOPIC_BLOCK_MATCHED) {
         eventHints.push('CLOB Order Matched & Settled');
@@ -1082,11 +1118,18 @@ export async function fetchUnifiedIdentityTxHistory({
     return b.items.length - a.items.length;
   });
 
+  const fiatItems = unifiedItems.filter((it) => it.netPusdUnits !== 0 || it.pending);
+  const fiatAppKeys = new Set(fiatItems.map((it) => it.appKey));
+
   return {
     items: unifiedItems,
+    fiatItems,
     groups,
     totalCount: unifiedItems.length,
+    fiatCount: fiatItems.length,
+    nonFiatCount: Math.max(0, unifiedItems.length - fiatItems.length),
     activeUseCaseCount: groups.length,
+    fiatUseCaseCount: fiatAppKeys.size,
     totalInflowUnits,
     totalOutflowUnits,
     lowestScannedBlock: scanState.lowestScannedBlock || 1,
@@ -1097,11 +1140,29 @@ export async function fetchUnifiedIdentityTxHistory({
 export function renderTxHistoryByUseCaseHtml({
   txSummary,
   selectedAppFilter = 'all',
+  fiatOnly = true,
   showRawTechDetails = false,
   loading = false,
 } = {}) {
-  const items = txSummary?.items || [];
-  const groups = txSummary?.groups || [];
+  const allItems = txSummary?.items || [];
+  const rawGroups = txSummary?.groups || [];
+  const nonFiatCount =
+    txSummary?.nonFiatCount ??
+    allItems.filter((it) => it.netPusdUnits === 0 && !it.pending).length;
+
+  const groups = fiatOnly
+    ? rawGroups
+        .map((g) => {
+          const fItems = g.items.filter((it) => it.netPusdUnits !== 0 || it.pending);
+          return fItems.length ? { ...g, items: fItems } : null;
+        })
+        .filter(Boolean)
+    : rawGroups;
+
+  const items = fiatOnly
+    ? allItems.filter((it) => it.netPusdUnits !== 0 || it.pending)
+    : allItems;
+
   const activeFilter =
     selectedAppFilter !== 'all' && groups.some((g) => g.appKey === selectedAppFilter)
       ? selectedAppFilter
@@ -1114,12 +1175,12 @@ export function renderTxHistoryByUseCaseHtml({
     <div class="slx-panel-box" style="border-color:rgba(168,85,247,0.42);">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:0.55rem;flex-wrap:wrap;">
         <div>
-          <strong style="color:#e9d5ff;font-size:0.84rem;">📜 On-Chain Transaction &amp; Settlement History by Use Case / App (${items.length})</strong>
+          <strong style="color:#e9d5ff;font-size:0.84rem;">💵 PaperUSD (<code>PUSD</code>) Fiat Transaction History by Use Case (${items.length})</strong>
           <div style="font-size:0.7rem;color:#94a3b8;margin-top:2px;">
-            Unified ledger of your signed HFS calls, Storefront DvP checkouts, DEX/Event/World Cup orders, and automated oracle/escrow settlements grouped by application.
+            Fiat cashflow ledger of <code>PUSD</code> faucet credits, Storefront DvP checkouts, protocol escrow locks/releases, and settled payouts. For full non-fiat Orders, Fulfilments, Subscriptions &amp; Redemptions across all DEXes or all soccer matches, open each app's Blotter below.
           </div>
         </div>
-        <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:0.55rem;flex-wrap:wrap;">
           ${
             (txSummary?.lowestScannedBlock || 1) > 1
               ? `<button type="button" class="slx-mini-btn" id="slxBtnScanOlderTxBlocks" ${loading ? 'disabled' : ''} title="Scan earlier Subnet 1 block history">
@@ -1127,6 +1188,10 @@ export function renderTxHistoryByUseCaseHtml({
                  </button>`
               : ''
           }
+          <label style="font-size:0.68rem;color:#cbd5e1;display:inline-flex;align-items:center;gap:4px;cursor:pointer;user-select:none;">
+            <input type="checkbox" id="slxTxIncludeNonFiatChk" ${!fiatOnly ? 'checked' : ''} />
+            Include non-fiat (0 PUSD) calls${nonFiatCount > 0 ? ` (${nonFiatCount})` : ''}
+          </label>
           <label style="font-size:0.68rem;color:#94a3b8;display:inline-flex;align-items:center;gap:4px;cursor:pointer;user-select:none;">
             <input type="checkbox" id="slxTxShowRawChk" ${showRawTechDetails ? 'checked' : ''} />
             Show ABI selectors &amp; nonces
@@ -1139,8 +1204,8 @@ export function renderTxHistoryByUseCaseHtml({
           ? `
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:0.42rem;margin-top:0.5rem;">
           <div style="padding:0.42rem 0.58rem;border-radius:0.48rem;background:rgba(15,23,42,0.68);border:1px solid rgba(148,163,184,0.22);">
-            <div style="font-size:0.63rem;color:#94a3b8;font-family:monospace;">ACTIVE USE CASES</div>
-            <div style="font-size:0.88rem;font-weight:800;color:#f8fafc;font-family:monospace;margin-top:1px;">${groups.length} App${groups.length === 1 ? '' : 's'} • ${items.length} Tx${items.length === 1 ? '' : 's'}</div>
+            <div style="font-size:0.63rem;color:#94a3b8;font-family:monospace;">${fiatOnly ? 'FIAT-ACTIVE USE CASES' : 'ACTIVE USE CASES'}</div>
+            <div style="font-size:0.88rem;font-weight:800;color:#f8fafc;font-family:monospace;margin-top:1px;">${groups.length} App${groups.length === 1 ? '' : 's'} • ${items.length} ${fiatOnly ? 'Fiat ' : ''}Tx${items.length === 1 ? '' : 's'}</div>
           </div>
           <div style="padding:0.42rem 0.58rem;border-radius:0.48rem;background:rgba(16,185,129,0.1);border:1px solid rgba(52,211,153,0.3);">
             <div style="font-size:0.63rem;color:#6ee7b7;font-family:monospace;">GROSS PUSD CREDITS / PAYOUTS</div>
@@ -1170,20 +1235,37 @@ export function renderTxHistoryByUseCaseHtml({
           : ''
       }
 
+      <div style="display:flex;flex-direction:column;gap:0.42rem;margin-top:0.5rem;padding:0.45rem 0.6rem;border-radius:0.5rem;background:rgba(14,165,233,0.08);border:1px solid rgba(56,189,248,0.28);">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.45rem;flex-wrap:wrap;">
+          <span style="font-size:0.69rem;color:#bae6fd;font-family:monospace;">
+            📊 <strong>Full Cross-Market / Cross-Match Domain Blotters</strong> (Orders • Fulfilments • Subscriptions • Redemptions):
+          </span>
+          <div style="display:flex;gap:0.32rem;flex-wrap:wrap;">
+            <a href="/dex.html#blotter" class="slx-mini-btn sky" style="text-decoration:none;font-size:0.64rem;padding:0.13rem 0.44rem;">📈 All 16 DEXes Blotter ↗</a>
+            <a href="/lexi-world-cup.html#blotter" class="slx-mini-btn" style="text-decoration:none;font-size:0.64rem;padding:0.13rem 0.44rem;">⚽ All Soccer Matches Blotter ↗</a>
+            <a href="/betting.html#blotter" class="slx-mini-btn" style="text-decoration:none;font-size:0.64rem;padding:0.13rem 0.44rem;">🎯 Event Exchange Blotter ↗</a>
+            <a href="/weather-insurance.html#blotter" class="slx-mini-btn" style="text-decoration:none;font-size:0.64rem;padding:0.13rem 0.44rem;">⛈️ WeatherShield Blotter ↗</a>
+          </div>
+        </div>
+      </div>
+
       <div style="display:flex;flex-direction:column;gap:0.6rem;margin-top:0.55rem;">
         ${
           !items.length
             ? `<div style="padding:0.65rem;border-radius:0.5rem;background:rgba(15,23,42,0.5);border:1px dashed rgba(148,163,184,0.28);color:#94a3b8;font-size:0.74rem;">
                 ${
                   loading
-                    ? '⏳ Scanning Subnet 1 on-chain receipts &amp; use-case logs for your Identity HFS…'
-                    : 'No transactions recorded yet for this Identity on Subnet 1. Claim PaperUSD from the Faucet or transact in any SuperLexicon app to see per-app history here.'
+                    ? '⏳ Scanning Subnet 1 on-chain receipts &amp; PaperUSD cashflows for your Identity HFS…'
+                    : fiatOnly && nonFiatCount > 0
+                      ? `0 Fiat (<code>PUSD</code>) cashflow transactions found (${nonFiatCount} non-fiat contract call${nonFiatCount === 1 ? '' : 's'} hidden — check <strong>Include non-fiat (0 PUSD) calls</strong> above or open an app Blotter).`
+                      : 'No Fiat (PUSD) transactions recorded yet for this Identity on Subnet 1. Claim PaperUSD from the Faucet or transact in any SuperLexicon app to see per-app fiat history here.'
                 }
                </div>`
             : visibleGroups
                 .map((g) => {
                   const netColor =
                     g.netUnits > 0 ? '#6ee7b7' : g.netUnits < 0 ? '#fcd34d' : '#94a3b8';
+                  const blotterLnk = USE_CASE_BLOTTER_LINKS[g.appKey] || null;
                   return `
               <div style="border-radius:0.58rem;border:1px solid ${g.useCase.border};background:rgba(15,23,42,0.62);overflow:hidden;">
                 <div style="padding:0.48rem 0.65rem;background:${g.useCase.bg};border-bottom:1px solid rgba(148,163,184,0.16);display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
@@ -1191,7 +1273,7 @@ export function renderTxHistoryByUseCaseHtml({
                     <span style="font-size:1rem;">${g.useCase.icon}</span>
                     <strong style="font-size:0.81rem;color:#f8fafc;">${esc(g.useCase.title)}</strong>
                     <span style="padding:0.1rem 0.44rem;border-radius:999px;background:rgba(15,23,42,0.65);border:1px solid rgba(148,163,184,0.3);color:#cbd5e1;font-family:monospace;font-size:0.65rem;font-weight:700;">
-                      ${g.items.length} Tx${g.items.length === 1 ? '' : 's'}
+                      ${g.items.length} ${fiatOnly ? 'Fiat ' : ''}Tx${g.items.length === 1 ? '' : 's'}
                     </span>
                     ${
                       g.inflowUnits > 0 || g.outflowUnits > 0
@@ -1201,9 +1283,16 @@ export function renderTxHistoryByUseCaseHtml({
                         : ''
                     }
                   </div>
-                  <a href="${esc(g.useCase.appHref)}" class="slx-mini-btn" style="text-decoration:none;font-size:0.66rem;padding:0.16rem 0.48rem;">
-                    ${g.useCase.icon} Open ${esc(g.useCase.shortTitle)} ↗
-                  </a>
+                  <div style="display:flex;gap:0.32rem;align-items:center;flex-wrap:wrap;">
+                    ${
+                      blotterLnk
+                        ? `<a href="${esc(blotterLnk.href)}" class="slx-mini-btn sky" style="text-decoration:none;font-size:0.65rem;padding:0.16rem 0.46rem;">${esc(blotterLnk.label)}</a>`
+                        : ''
+                    }
+                    <a href="${esc(g.useCase.appHref)}" class="slx-mini-btn" style="text-decoration:none;font-size:0.66rem;padding:0.16rem 0.48rem;">
+                      ${g.useCase.icon} Open ${esc(g.useCase.shortTitle)} ↗
+                    </a>
+                  </div>
                 </div>
 
                 <div style="display:flex;flex-direction:column;divide-y:1px solid rgba(148,163,184,0.12);max-height:280px;overflow-y:auto;">

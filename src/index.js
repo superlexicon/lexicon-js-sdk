@@ -34,3 +34,4 @@ export * from './ride-exchange.js';
 export * from './betting-exchange.js';
 export * from './lexi-world-cup.js';
 export * from './weather-insurance.js';
+export * from './domain-history.js';

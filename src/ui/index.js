@@ -802,9 +802,14 @@ export function mountSlxWalletHeader({
       wallet.txHistory.length,
       holdingsCtrl.state.txSummary?.totalCount || 0
     );
+    const shownModalTxCount = holdingsCtrl.state.loadedForIdentity
+      ? holdingsCtrl.state.fiatOnlyTxHistory
+        ? holdingsCtrl.state.txSummary?.fiatCount || 0
+        : holdingsCtrl.state.txSummary?.totalCount || 0
+      : totalUnifiedTxCount;
     const txBadgeEl = wrap.querySelector('#slxTxCountBadge');
     if (txBadgeEl) {
-      txBadgeEl.textContent = `${totalUnifiedTxCount} Tx${totalUnifiedTxCount === 1 ? '' : 's'}`;
+      txBadgeEl.textContent = `${shownModalTxCount} Tx${shownModalTxCount === 1 ? '' : 's'}`;
     }
 
     if (!modal.classList.contains('is-open')) return;
@@ -847,7 +852,7 @@ export function mountSlxWalletHeader({
             🛡️ HFS Whitelist &amp; Spam${wlSpam.length ? ` (${wlSpam.length}⚠️)` : wlValid.length ? ` (${wlValid.length})` : ''}
           </button>
           <button type="button" class="slx-tab-btn ${activeTab === 'txs' ? 'active' : ''}" data-slx-tab="txs">
-            📜 Activity by App (${totalUnifiedTxCount})
+            💵 Fiat Tx History (${shownModalTxCount})
           </button>
         </div>
 

@@ -1908,5 +1908,299 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
   assert.equal(normalizePaperFiatSymbol('GSX-GOLD'), 'GSX-GOLD');
 }
 
-console.log('✅ @superlexicon/sdk unit test suite passed (26/26 test groups)!');
+// 27. Wallet Fiat (`PUSD`) Tx History Filtering & Cross-Market / Cross-Match Domain Lifecycle Blotter Codecs
+{
+  const {
+    USE_CASE_DEFS,
+    renderTxHistoryByUseCaseHtml,
+  } = await import('../src/ui/identity-tx-history.js');
+  const {
+    DOMAIN_LIFECYCLE_STAGES,
+    DOMAIN_LIFECYCLE_TOPICS,
+    decodeDexOrderPlacedLog,
+    decodeDexOrderFilledLog,
+    decodeDexOrderCancelledLog,
+    decodeWorldCupPoolPlacedLog,
+    decodeWorldCupPoolSettledLog,
+    decodeBetExchangeOrderPlacedLog,
+    decodeBetExchangeOrderCancelledLog,
+    decodeBetExchangePayoutLog,
+    decodeWeatherIndemnityLog,
+    renderDomainLifecycleBlotterHtml,
+  } = await import('../src/domain-history.js');
+
+  // Verify Wallet Popup `fiatOnly = true` hides 0-PUSD non-fiat calls by default and surfaces Blotter links
+  const mockFiatItem = {
+    txHash: '0x' + '11'.repeat(32),
+    appKey: 'dex',
+    useCase: USE_CASE_DEFS.dex,
+    sublabel: 'NVDAX-EQ / PUSD',
+    actionTitle: 'Placed Resting Limit Bid',
+    blockNumber: 400,
+    txIndex: 0,
+    statusOk: true,
+    pending: false,
+    netPusdUnits: -51_500_000, // -5,150.00 PUSD
+    shareBadges: [],
+    isCounterpartySettlement: false,
+  };
+  const mockZeroFiatItem = {
+    txHash: '0x' + '22'.repeat(32),
+    appKey: 'identity-faucet',
+    useCase: USE_CASE_DEFS['identity-faucet'],
+    sublabel: 'Subnet 1 IdentityRegistry',
+    actionTitle: 'Sealed Identity in Subnet 1 IdentityRegistry',
+    blockNumber: 398,
+    txIndex: 0,
+    statusOk: true,
+    pending: false,
+    netPusdUnits: 0,
+    shareBadges: [{ positive: true, text: '+100 NVDAX-EQ' }],
+    isCounterpartySettlement: false,
+  };
+  const mockSummary = {
+    items: [mockFiatItem, mockZeroFiatItem],
+    groups: [
+      {
+        appKey: 'dex',
+        useCase: USE_CASE_DEFS.dex,
+        items: [mockFiatItem],
+        inflowUnits: 0,
+        outflowUnits: 51_500_000,
+        netUnits: -51_500_000,
+        latestBlock: 400,
+      },
+      {
+        appKey: 'identity-faucet',
+        useCase: USE_CASE_DEFS['identity-faucet'],
+        items: [mockZeroFiatItem],
+        inflowUnits: 0,
+        outflowUnits: 0,
+        netUnits: 0,
+        latestBlock: 398,
+      },
+    ],
+    totalCount: 2,
+    fiatCount: 1,
+    nonFiatCount: 1,
+    totalInflowUnits: 0,
+    totalOutflowUnits: 51_500_000,
+  };
+
+  const fiatHtml = renderTxHistoryByUseCaseHtml({ txSummary: mockSummary, fiatOnly: true });
+  assert.ok(fiatHtml.includes('Placed Resting Limit Bid'));
+  assert.ok(!fiatHtml.includes('Sealed Identity in Subnet 1 IdentityRegistry'));
+  assert.ok(fiatHtml.includes('/dex.html#blotter'));
+  assert.ok(fiatHtml.includes('/lexi-world-cup.html#blotter'));
+
+  const allHtml = renderTxHistoryByUseCaseHtml({ txSummary: mockSummary, fiatOnly: false });
+  assert.ok(allHtml.includes('Sealed Identity in Subnet 1 IdentityRegistry'));
+
+  // Verify exact byte decoders for DexClob, WorldCupPaperPool, BettingExchange & WeatherInsurance
+  const traderTopic = '0x000000000000000000000000e3dbf7920ca5806fbe98523513af9dbff744a100';
+  const u64Topic = (n) => '0x' + BigInt(n).toString(16).padStart(64, '0');
+
+  // DexClob OrderPlaced (32B) & OrderFilled (32B) & OrderCancelled (8B)
+  const dexOrdData = new Uint8Array(32);
+  dexOrdData[0] = 1; // BID
+  new DataView(dexOrdData.buffer).setBigUint64(8, 105n, false); // price = 105
+  new DataView(dexOrdData.buffer).setBigUint64(16, 40n, false); // qty = 40
+  new DataView(dexOrdData.buffer).setBigUint64(24, 512n, false); // block = 512
+  const decDexPl = decodeDexOrderPlacedLog({
+    address: '0x1111111111111111111111111111111111111111',
+    topics: [DOMAIN_LIFECYCLE_TOPICS.DEX_ORDER_PLACED, u64Topic(77), traderTopic],
+    data: bytesToHex(dexOrdData),
+    blockNumber: '0x200',
+    logIndex: '0x1',
+    transactionHash: '0x' + 'ab'.repeat(32),
+  });
+  assert.equal(decDexPl.orderId, 77);
+  assert.equal(decDexPl.trader, '0xe3dbf7920ca5806fbe98523513af9dbff744a100');
+  assert.equal(decDexPl.side, 1);
+  assert.equal(decDexPl.price, 105);
+  assert.equal(decDexPl.origQty, 40);
+
+  const dexFillData = new Uint8Array(32);
+  dexFillData[0] = 1;
+  new DataView(dexFillData.buffer).setBigUint64(8, 102n, false); // clearingPrice = 102
+  new DataView(dexFillData.buffer).setBigUint64(16, 25n, false); // fillQty = 25
+  new DataView(dexFillData.buffer).setBigUint64(24, 15n, false); // remAfter = 15
+  const decDexFl = decodeDexOrderFilledLog({
+    address: '0x1111111111111111111111111111111111111111',
+    topics: [DOMAIN_LIFECYCLE_TOPICS.DEX_ORDER_FILLED, u64Topic(77), traderTopic],
+    data: bytesToHex(dexFillData),
+    blockNumber: '0x201',
+    logIndex: '0x2',
+    transactionHash: '0x' + 'cd'.repeat(32),
+  });
+  assert.equal(decDexFl.clearingPrice, 102);
+  assert.equal(decDexFl.fillQty, 25);
+  assert.equal(decDexFl.remAfter, 15);
+
+  const dexCnData = new Uint8Array(8);
+  new DataView(dexCnData.buffer).setBigUint64(0, 15n, false);
+  const decDexCn = decodeDexOrderCancelledLog({
+    address: '0x1111111111111111111111111111111111111111',
+    topics: [DOMAIN_LIFECYCLE_TOPICS.DEX_ORDER_CANCELLED, u64Topic(77), traderTopic],
+    data: bytesToHex(dexCnData),
+    blockNumber: '0x202',
+    logIndex: '0x0',
+    transactionHash: '0x' + 'ef'.repeat(32),
+  });
+  assert.equal(decDexCn.refundQty, 15);
+
+  // WorldCupPaperPool PaperAllocationPlaced (40B) & PaperAllocationSettled (24B)
+  const wcPlData = new Uint8Array(40);
+  const wcDv = new DataView(wcPlData.buffer);
+  wcDv.setBigUint64(0, 14n, false); // matchId = 14
+  wcPlData[15] = 1; // HOME_WIN_90
+  wcDv.setBigUint64(16, 4000n, false); // 40.00%
+  wcDv.setBigUint64(24, 1_000_000n, false); // 100.00 PUSD
+  wcDv.setBigUint64(32, 2_500_000n, false); // 250.00 PUSD
+  const decWcPl = decodeWorldCupPoolPlacedLog({
+    address: '0x2222222222222222222222222222222222222222',
+    topics: [DOMAIN_LIFECYCLE_TOPICS.WC_POOL_ALLOC_PLACED, u64Topic(9), traderTopic],
+    data: bytesToHex(wcPlData),
+    blockNumber: '0x210',
+    logIndex: '0x0',
+    transactionHash: '0x' + '33'.repeat(32),
+  });
+  assert.equal(decWcPl.ticketId, 9);
+  assert.equal(decWcPl.matchId, 14);
+  assert.equal(decWcPl.marketCode, 1);
+  assert.equal(decWcPl.amountUnits, 1_000_000);
+  assert.equal(decWcPl.projectedPayoutUnits, 2_500_000);
+
+  const wcStData = new Uint8Array(24);
+  new DataView(wcStData.buffer).setBigUint64(0, 14n, false);
+  wcStData[15] = 4; // CASHED_OUT
+  new DataView(wcStData.buffer).setBigUint64(16, 1_350_000n, false);
+  const decWcSt = decodeWorldCupPoolSettledLog({
+    address: '0x2222222222222222222222222222222222222222',
+    topics: [DOMAIN_LIFECYCLE_TOPICS.WC_POOL_ALLOC_SETTLED, u64Topic(9), traderTopic],
+    data: bytesToHex(wcStData),
+    blockNumber: '0x215',
+    logIndex: '0x1',
+    transactionHash: '0x' + '44'.repeat(32),
+  });
+  assert.equal(decWcSt.status, 4);
+  assert.equal(decWcSt.payoutUnits, 1_350_000);
+
+  // BettingExchange OrderPlaced (40B), OrderCancelled (16B), Payout (16B) & Weather Indemnity (16B)
+  const evId = '0x' + '77'.repeat(32);
+  const bxOrdData = new Uint8Array(40);
+  bxOrdData[0] = 2; // Counter NO Ask
+  const bxDv = new DataView(bxOrdData.buffer);
+  bxDv.setBigUint64(8, 4000n, false);
+  bxDv.setBigUint64(16, 50n, false);
+  bxDv.setBigUint64(24, 0n, false);
+  bxDv.setBigUint64(32, 300_000n, false);
+  const decBxOrd = decodeBetExchangeOrderPlacedLog({
+    address: '0x3333333333333333333333333333333333333333',
+    topics: [DOMAIN_LIFECYCLE_TOPICS.BX_ORDER_PLACED, evId, u64Topic(12), traderTopic],
+    data: bytesToHex(bxOrdData),
+    blockNumber: '0x220',
+    logIndex: '0x0',
+    transactionHash: '0x' + '55'.repeat(32),
+  });
+  assert.equal(decBxOrd.orderId, 12);
+  assert.equal(decBxOrd.side, 2);
+  assert.equal(decBxOrd.origLots, 50);
+  assert.equal(decBxOrd.escrowedUnits, 300_000);
+
+  const bxCnData = new Uint8Array(16);
+  new DataView(bxCnData.buffer).setBigUint64(0, 50n, false);
+  new DataView(bxCnData.buffer).setBigUint64(8, 300_000n, false);
+  const decBxCn = decodeBetExchangeOrderCancelledLog({
+    address: '0x3333333333333333333333333333333333333333',
+    topics: [DOMAIN_LIFECYCLE_TOPICS.BX_ORDER_CANCELLED, evId, u64Topic(12), traderTopic],
+    data: bytesToHex(bxCnData),
+    blockNumber: '0x221',
+    logIndex: '0x0',
+    transactionHash: '0x' + '66'.repeat(32),
+  });
+  assert.equal(decBxCn.refundLots, 50);
+  assert.equal(decBxCn.refundFiatUnits, 300_000);
+
+  const bxPayData = new Uint8Array(16);
+  bxPayData[0] = 1; // YES
+  new DataView(bxPayData.buffer).setBigUint64(8, 500_000n, false);
+  const decBxPay = decodeBetExchangePayoutLog({
+    address: '0x3333333333333333333333333333333333333333',
+    topics: [DOMAIN_LIFECYCLE_TOPICS.BX_PAYOUT_CLAIMED, evId, traderTopic],
+    data: bytesToHex(bxPayData),
+    blockNumber: '0x222',
+    logIndex: '0x0',
+    transactionHash: '0x' + '77'.repeat(32),
+  });
+  assert.equal(decBxPay.finalOutcome, 1);
+  assert.equal(decBxPay.payoutUnits, 500_000);
+
+  const wxIndData = new Uint8Array(16);
+  new DataView(wxIndData.buffer).setBigUint64(0, 7500n, false);
+  new DataView(wxIndData.buffer).setBigUint64(8, 1_875_000n, false);
+  const decWxInd = decodeWeatherIndemnityLog({
+    address: '0x4444444444444444444444444444444444444444',
+    topics: [DOMAIN_LIFECYCLE_TOPICS.WX_INDEMNITY_PAID, evId, traderTopic],
+    data: bytesToHex(wxIndData),
+    blockNumber: '0x223',
+    logIndex: '0x0',
+    transactionHash: '0x' + '88'.repeat(32),
+  });
+  assert.equal(decWxInd.settledPayoutBps, 7500);
+  assert.equal(decWxInd.payoutUnits, 1_875_000);
+
+  // Verify shared institutional blotter HTML rendering & stage filtering
+  const renderedBlotter = renderDomainLifecycleBlotterHtml({
+    blotter: {
+      items: [
+        {
+          id: '1',
+          stage: DOMAIN_LIFECYCLE_STAGES.ORDER,
+          scopeKey: 'dex:1',
+          scopeLabel: 'NVDAX-EQ / PUSD',
+          scopeShortLabel: 'NVDAX-EQ',
+          title: 'Order #1 • BUY NVDAX-EQ',
+          subtitle: 'Resting',
+          qtyText: '50 NVDAX-EQ',
+          priceText: '104 PUSD',
+          pusdDeltaText: '-5,200 PUSD Escrow',
+          statusBadge: 'RESTING',
+          statusTone: 'cyan',
+          blockNumber: 500,
+          txHash: '0x' + '99'.repeat(32),
+          actions: [{ label: '✕ Cancel', tone: 'rose', attrs: { 'data-blotter-cancel-oid': '1' } }],
+        },
+        {
+          id: '2',
+          stage: DOMAIN_LIFECYCLE_STAGES.FULFILMENT,
+          scopeKey: 'dex:2',
+          scopeLabel: 'BRENT-OIL / PUSD',
+          scopeShortLabel: 'BRENT-OIL',
+          title: 'Order #4 Fulfilled • Bought BRENT-OIL',
+          subtitle: 'Uniform P* = 82 PUSD',
+          qtyText: '+20 BRENT-OIL',
+          priceText: 'P* 82 PUSD',
+          pusdDeltaText: 'Settled 1,640 PUSD',
+          statusBadge: 'FILLED @ P*',
+          statusTone: 'emerald',
+          blockNumber: 502,
+          txHash: '0x' + 'aa'.repeat(32),
+          actions: [],
+        },
+      ],
+      scopes: [
+        { key: 'dex:2', label: 'BRENT-OIL', count: 1 },
+        { key: 'dex:1', label: 'NVDAX-EQ', count: 1 },
+      ],
+      lowestScannedBlock: 1,
+    },
+    myIdentityAddr: '0xe3dbf7920ca5806fbe98523513af9dbff744a100',
+    selectedStage: 'fulfilment',
+  });
+  assert.ok(renderedBlotter.includes('Order #4 Fulfilled'));
+  assert.ok(!renderedBlotter.includes('Order #1 • BUY NVDAX-EQ'));
+}
+
+console.log('✅ @superlexicon/sdk unit test suite passed (27/27 test groups)!');
 process.exit(0);
