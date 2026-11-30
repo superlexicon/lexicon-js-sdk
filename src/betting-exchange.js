@@ -36,7 +36,7 @@ export const EVENT_ORACLE_CODE_HASH =
   '0x26ba0e487f9de99e4fac87b7ecf37a3decada296e973e14bd8e8ad04057ca453';
 
 export const BETTING_EXCHANGE_CODE_HASH =
-  '0x56a668ab705abccd66de8c4ca9142b6c2645946fdf841d294c29aa478242c2c3';
+  '0x6152ae4f67529df38b5884c3699f540b42603540639a3165b4f242c931662442';
 
 export const LOT_PAYOUT_UNITS = 10_000; // $1.00 per contract lot (4 ledger decimals)
 export const PRICE_MIN_BPS = 100; // 1.00% ($0.0100)
@@ -535,17 +535,21 @@ export class BettingExchangeClient {
 
   async resolveAddress() {
     if (this.exchangeAddr && this.exchangeAddr !== ZERO_ADDR) return this.exchangeAddr;
+    try {
+      const found = await fetchRegisteredHfsByType('BETTING_EXCHANGE', { rpcUrl: this.rpcUrlFn() });
+      if (found.length > 0) {
+        const active = found.filter((x) => x.status === 1);
+        const chosen = active.length > 0 ? active[active.length - 1] : found[found.length - 1];
+        if (chosen?.primaryAddr && chosen.primaryAddr !== ZERO_ADDR) {
+          this.exchangeAddr = chosen.primaryAddr.toLowerCase();
+          return this.exchangeAddr;
+        }
+      }
+    } catch (_) {}
     const { manifest } = await SlxHfsCache.hydrateWithManifest();
     const fromManifest = String(manifest?.bettingExchange?.contractAddr || '').toLowerCase();
     if (fromManifest && fromManifest !== ZERO_ADDR) {
       this.exchangeAddr = fromManifest;
-      return this.exchangeAddr;
-    }
-    const found = await fetchRegisteredHfsByType('BETTING_EXCHANGE', { rpcUrl: this.rpcUrlFn() });
-    if (found.length > 0) {
-      const active = found.filter((x) => x.status === 1);
-      const chosen = active.length > 0 ? active[active.length - 1] : found[found.length - 1];
-      this.exchangeAddr = chosen.primaryAddr.toLowerCase();
       return this.exchangeAddr;
     }
     return '';

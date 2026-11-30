@@ -1570,13 +1570,18 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
   const {
     POS_MASKS,
     LWC_MARKET_LEGS,
+    LEXI_WORLD_CUP_CODE_HASH,
+    LEXI_WORLD_CUP_TOPICS,
     LexiWorldCupAbi,
     estimateRoleCompatibility,
     formatPositionMask,
     computeWorldCupMarketEventId,
     formatSoccerOddsFromBps,
+    decodeTournamentStateHex,
   } = await import('../src/index.js');
 
+  assert.equal(LEXI_WORLD_CUP_CODE_HASH.length, 66);
+  assert.equal(LEXI_WORLD_CUP_TOPICS.WorldCupCompleted.length, 66);
   assert.equal(formatPositionMask(POS_MASKS.ST | POS_MASKS.LW), 'LW/ST');
 
   const ronaldu = { primaryPosMask: POS_MASKS.ST, prefRole: 16, baseOvr: 87 };
@@ -1591,17 +1596,77 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
   const lwcAddr = '0x4eab29997d332a666c3c366217ab177cf9a7c436';
   const eidHome = computeWorldCupMarketEventId(lwcAddr, 5, LWC_MARKET_LEGS.HOME_WIN_90);
   const eidO25 = computeWorldCupMarketEventId(lwcAddr, 5, LWC_MARKET_LEGS.OVER_25_90);
+  const eidAdv = computeWorldCupMarketEventId(lwcAddr, 25, LWC_MARKET_LEGS.HOME_ADVANCE);
   assert.equal(eidHome, '0xb4da65453e443869d2b83281adfdfb7a85f28d9e6fad8d23127dfab792e37e1c');
   assert.notEqual(eidHome, eidO25);
+  assert.notEqual(eidHome, eidAdv);
   assert.equal(formatSoccerOddsFromBps(4000).netReturnStr, '+$1.50/$1');
   assert.equal(formatSoccerOddsFromBps(10000).netReturnStr, 'SETTLED YES');
 
   assert.ok(LexiWorldCupAbi.startExhibitionMatch(8, 9, 5, false).startsWith('0x'));
+  assert.ok(LexiWorldCupAbi.stepTournamentIfIdle().startsWith('0x'));
+  assert.ok(LexiWorldCupAbi.getTournamentState().startsWith('0x'));
+  assert.ok(LexiWorldCupAbi.vrfBeacon().startsWith('0x'));
   assert.ok(LexiWorldCupAbi.getLiveMatchOdds(5).startsWith('0x'));
   assert.ok(LexiWorldCupAbi.getMatchOddsHistory(5).startsWith('0x'));
   assert.ok(
     LexiWorldCupAbi.startCustomLineupMatch(40, 28, 5, false, [0, 1, 2, 10, 4, 5, 6, 7, 8, 9, 3], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]).startsWith('0x')
   );
+
+  // Verify 848-byte TournamentState wire payload decoding (Season #2, QF2 live = Fixture 25, Match #26/31)
+  const abiTourn = new Uint8Array(64 + 864);
+  const tdv = new DataView(abiTourn.buffer);
+  tdv.setUint32(28, 32, false); // ABI offset = 32
+  tdv.setUint32(60, 848, false); // ABI bytes len = 848
+  const tb = abiTourn.subarray(64, 64 + 848);
+  const bdv = new DataView(tb.buffer, tb.byteOffset, tb.byteLength);
+  bdv.setBigUint64(0, 2n, false); // seasonId = 2
+  bdv.setBigUint64(8, 1n, false); // completedSeasons = 1
+  bdv.setBigUint64(16, 57n, false); // activeMatchId = 57
+  tb[24] = 25; // currentFixtureIdx = 25 (Match 26/31)
+  tb[25] = 4; // Quarter-Final
+  tb[26] = 1; // hasQueuedCustom = true
+  tb[27] = 8; // lastChampionTeam (ARG)
+  tb[28] = 16; // lastRunnerUpTeam (FRA)
+  tb[29] = 1; // champCount = 1
+  for (let i = 0; i < 16; i++) {
+    const off = 32 + i * 12;
+    tb[off] = i;
+    tb[off + 1] = Math.floor(i / 4);
+    tb[off + 2] = i % 4;
+    tb[off + 3] = 3;
+    tb[off + 9] = 9 - (i % 4) * 3;
+    tb[off + 10] = (i % 4) + 1;
+    tb[off + 11] = i % 4 < 2 ? 1 : 0;
+  }
+  for (let f = 0; f < 31; f++) {
+    const off = 224 + f * 16;
+    tb[off] = f;
+    tb[off + 1] = f < 24 ? 1 : f < 28 ? 4 : f < 30 ? 5 : 7;
+    tb[off + 2] = f < 25 ? 2 : f === 25 ? 1 : 0;
+    tb[off + 4] = (f * 2) % 16;
+    tb[off + 5] = (f * 2 + 1) % 16;
+    tb[off + 6] = f % 16;
+  }
+  bdv.setUint32(720, 1, false); // Champ history[0].seasonId = 1
+  bdv.setUint32(724, 31, false); // finalMatchId = 31
+  tb[728] = 8; // championTeam
+  tb[729] = 16; // runnerUpTeam
+  tb[732] = 3;
+  tb[733] = 2;
+
+  const decTourn = decodeTournamentStateHex(bytesToHex(abiTourn));
+  assert.equal(decTourn.seasonId, 2);
+  assert.equal(decTourn.completedSeasons, 1);
+  assert.equal(decTourn.activeMatchId, 57);
+  assert.equal(decTourn.currentMatchNumber, 26);
+  assert.equal(decTourn.currentStageLabel, 'Quarter-Final');
+  assert.equal(decTourn.hasQueuedCustom, true);
+  assert.equal(decTourn.quarterFinals.length, 4);
+  assert.equal(decTourn.semiFinals.length, 2);
+  assert.equal(decTourn.finalMatch.stageLabel, 'World Cup Final');
+  assert.equal(decTourn.champions.length, 1);
+  assert.equal(decTourn.champions[0].championTeam, 8);
 }
 
 // 25. WeatherShield Parametric Insurance, Natural Disasters & Regime-Prior Cat-Bond SDK Helpers

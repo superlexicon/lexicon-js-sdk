@@ -1450,24 +1450,24 @@ export const USECASE_DESCRIPTIONS = {
   'lexi-world-cup': {
     id: 'lexi-world-cup',
     icon: '⚽',
-    title: 'Lexi World Cup — Pure On-Chain Stochastic Large Soccer Model (LSM)',
+    title: 'Lexi World Cup v2.0 — Continuous Sequential Tournament & Live Betting',
     href: '/lexi-world-cup.html',
     tagline:
-      'MEV-Proof 1-Block Threshold-ECVRF Soccer Match & World Cup Simulation Engine in #![no_std] Fixed-Point WASM: 48 Phonetic 2026 Squads, 7 Exact Error PDFs, Coach Game Theory, and Role-Mismatch Physics.',
+      'Full 31-Match Sequential World Cup Simulation (Groups A–D → Quarter-Finals → Semi-Finals → World Cup Final → Instant Season Rollover) in #![no_std] Fixed-Point WASM with 0 Parallel Matches & Live EventCLOB Betting.',
     featurePills: [
-      { label: '60 Match-Seconds / Block VRF', tone: 'emerald' },
-      { label: 'Quantized Q16.16 LSM + 7 PDFs', tone: 'cyan' },
-      { label: '48 World Cup Squads (864 Players)', tone: 'amber' },
-      { label: 'Coach Matchup Game Theory', tone: 'violet' },
-      { label: '4-Channel Role-Mismatch Physics', tone: 'sky' },
-      { label: '0.05% Block Gas Footprint', tone: 'indigo' },
+      { label: '31 Sequential Matches / Cup (0 Parallel)', tone: 'emerald' },
+      { label: 'Groups A–D → QF → SF → Final → Auto-Next', tone: 'cyan' },
+      { label: '60 Match-Seconds / Block VRF', tone: 'amber' },
+      { label: 'Quantized Q16.16 LSM + 7 PDFs', tone: 'violet' },
+      { label: 'Live Dixon-Coles & Knockout CLOB', tone: 'sky' },
+      { label: '48 World Cup Squads (864 Players)', tone: 'indigo' },
     ],
     tabs: {
       codification: `
         <div class="slx-ucd-hero">
-          <div class="slx-ucd-hero-title">⚽ Fair, Transparent &amp; Unpredictable On-Chain Soccer Physics</div>
+          <div class="slx-ucd-hero-title">⚽ Perpetual Sequential World Cup Tournament &amp; 1-Block Live Betting</div>
           <p>
-            Every 1-block <code>60</code>-match-second window is driven autonomously by Subnet 1's 4-validator <strong>Chaum-Pedersen DLEQ + Lagrange Threshold ECVRF</strong> (<code>vrf-beacon</code>), feeding <code>lexi_world_cup.wasm</code>'s zero-float <code>Q16.16</code> <strong>Large Soccer Model (LSM)</strong> across 7 domain-specific inverse-CDF stochastic distributions (<code>Gumbel-Max</code>, <code>Student-t</code>, <code>Log-Normal</code>, <code>Shifted Ex-Gaussian</code>, <code>Bounded Beta</code>, <code>Weibull</code>, and <code>Ordered Logistic</code>).
+            <code>lexi_world_cup.wasm</code> v2.0 runs a complete, uninterrupted <strong>31-match sequential World Cup</strong>—drawing <code>16</code> nations from the <code>48</code>-nation ELO-stratified FIFA pool (Pots 1–4) via Threshold ECVRF into <strong>Groups A–D</strong> (<code>24</code> round-robin matches), advancing the Top 2 per group via official FIFA tiebreakers into the <strong>Quarter-Finals</strong> (<code>4</code> ties), <strong>Semi-Finals</strong> (<code>2</code> ties), and the <strong>World Cup Final</strong> (<code>1</code> tie). Matches execute <strong>strictly one at a time (never in parallel)</strong>, and on the exact block the Final finishes, the Champion is archived and <strong>Season S+1</strong> draws &amp; kicks off immediately!
           </p>
         </div>
       `,
@@ -1475,15 +1475,16 @@ export const USECASE_DESCRIPTIONS = {
         <table class="slx-ucd-table">
           <thead><tr><th>Subroutine</th><th>Role</th></tr></thead>
           <tbody>
-            <tr><td><code>lexi_world_cup.wasm</code> (<code>92.2 KB</code>)</td><td>48 phonetic World Cup squads, 16 venues, 19 roles, 8 formations, Coach AI, 3-pool stamina, IFAB referee/VAR, Extra Time &amp; Penalty Shootout.</td></tr>
-            <tr><td><code>vrf_beacon.wasm</code></td><td>Unbiasable validator-quorum Threshold ECVRF randomness daisy-chained synchronously inside <code>onVrfFulfilled</code> at 1 window per block.</td></tr>
+            <tr><td><code>lexi_world_cup.wasm</code> (<code>107.3 KB</code>)</td><td>Full 31-match sequential tournament engine, 1-slot sequential sandbox queue, 48 phonetic squads, Coach AI, 3-pool stamina, Extra Time &amp; ABAB Penalties, and per-block Dixon-Coles odds.</td></tr>
+            <tr><td><code>vrf_beacon.wasm</code></td><td>Unbiasable 4-validator Chaum-Pedersen DLEQ + Lagrange Threshold ECVRF stepping 60 match-seconds per block and auto-chaining matches &amp; seasons inside <code>onVrfFulfilled</code>.</td></tr>
+            <tr><td><code>betting_exchange.wasm</code> + <code>event_oracle.wasm</code></td><td>100% fiat-prefunded Return-per-$1 CLOB &amp; 5-reporter BFT median oracle quoting <code>HOME_WIN_90</code>, <code>AWAY_WIN_90</code>, <code>OVER_25_90</code>, and knockout <code>HOME_ADVANCE</code> (open through ET &amp; Penalties).</td></tr>
           </tbody>
         </table>
       `,
       verification: `
         <div class="slx-ucd-card">
-          <h4>✅ Calibrated to FIFA World Cup Technical Study Group Benchmarks</h4>
-          <p>Verified across 400+ full matches (~2.87 goals/match, 24% draws, 24.6 shots/match, 85% pass completion) while consuming only ~2.27M gas (~0.051% of Subnet 1's 4.4B block gas limit) per block.</p>
+          <h4>✅ Calibrated to FIFA World Cup Benchmarks &amp; Verified Across Multi-Season Rollovers</h4>
+          <p>Verified across full 31-match sequential World Cup seasons (Groups → QF → SF → Final → automatic Season S+1 draw) with strict <code>&lt;= 1</code> active match per block, ~2.87 goals/match, and continuous 65,000-market EventCLOB settlement.</p>
         </div>
       `,
     },
