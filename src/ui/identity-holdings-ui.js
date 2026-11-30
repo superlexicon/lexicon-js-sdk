@@ -439,6 +439,8 @@ export function createIdentityHoldingsTabController({
     };
   }
 
+  let refreshSeq = 0;
+
   async function refresh({ force = false } = {}) {
     await hydrateFaucetManifestState().catch(() => {});
     const rpcUrlForVerify = getRpcUrl();
@@ -450,6 +452,8 @@ export function createIdentityHoldingsTabController({
     }
     const myId = String(idRec?.identityAddr || '').toLowerCase();
     if (!myId || myId === ZERO_ADDR) {
+      refreshSeq += 1;
+      state.loading = false;
       state.loadedForIdentity = '';
       state.availablePusdUnits = 0;
       state.escrowedPusdUnits = 0;
@@ -469,6 +473,7 @@ export function createIdentityHoldingsTabController({
       return;
     }
 
+    const mySeq = ++refreshSeq;
     state.loading = true;
     requestRender();
 
@@ -696,6 +701,8 @@ export function createIdentityHoldingsTabController({
           };
         })
       );
+
+      if (mySeq !== refreshSeq) return;
 
       // Compute Available Wallet PUSD (scaled to 4 decimals = 10,000 units per PUSD)
       const canonEntry = evaluatedLedgers.find((x) => x.isCanonicalPusd);
@@ -1008,6 +1015,8 @@ export function createIdentityHoldingsTabController({
         return (b.hasActive ? 1 : 0) - (a.hasActive ? 1 : 0);
       });
 
+      if (mySeq !== refreshSeq) return;
+
       state.escrowedPusdUnits = totalEscrowedPusdUnits;
       state.fiatHoldings = fiatHoldings;
       state.equityHoldings = equityHoldings;
@@ -1016,8 +1025,10 @@ export function createIdentityHoldingsTabController({
       state.lastLoadedAt = Date.now();
     } catch (_) {
     } finally {
-      state.loading = false;
-      requestRender();
+      if (mySeq === refreshSeq) {
+        state.loading = false;
+        requestRender();
+      }
     }
   }
 
@@ -1453,8 +1464,8 @@ export function createIdentityHoldingsTabController({
             );
           }
 
-          setStatus('✓ Credited +25,000.00 PUSD to your canonical PaperUSD wallet (immediately live across Storefront, DEX, Event Exchange, World Cup, Rides & WeatherShield)!');
           await refresh({ force: true });
+          setStatus('✓ Credited +25,000.00 PUSD to your canonical PaperUSD wallet (immediately live across Storefront, DEX, Event Exchange, World Cup, Rides & WeatherShield)!');
           window.dispatchEvent(new CustomEvent('slx:pusd-updated'));
         } catch (err) {
           setStatus(`⚠ ${err.message || err}`);
