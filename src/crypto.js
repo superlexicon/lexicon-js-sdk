@@ -557,7 +557,9 @@ export function signOrderedLexiconTx({
 
   let best = null;
   let valid = 0;
-  for (let salt = 0n; salt < BigInt(maxSalt); salt++) {
+  const hardCap = BigInt(maxSalt) < 16384n ? 16384n : BigInt(maxSalt);
+  for (let salt = 0n; salt < hardCap; salt++) {
+    if (salt >= BigInt(maxSalt) && valid > 0) break;
     const tryGas = baseGas + salt;
     const raw = signLexiconTxSingle({
       privateKey,

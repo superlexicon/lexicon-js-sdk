@@ -573,6 +573,9 @@ export class RideExchangeClient {
     let myBalanceCents = 0;
     let escrowPoolBalanceCents = 0;
     if (overview?.quoteLedger && overview.quoteLedger !== ZERO_ADDR) {
+      const qLow = overview.quoteLedger.toLowerCase();
+      if (!this._quoteUnitsPerCentCache) this._quoteUnitsPerCentCache = new Map();
+      let unitsPerCent = this._quoteUnitsPerCentCache.get(qLow);
       const balCalls = [
         slxNodeRpc(rpc, 'eth_call', [
           { to: overview.quoteLedger, data: encodeAbi('balanceOf(address)', [['address', overview.escrowIdentity]]) },
@@ -587,9 +590,19 @@ export class RideExchangeClient {
           ])
         );
       }
+      if (!unitsPerCent) {
+        const decHex = await slxNodeRpc(rpc, 'eth_call', [
+          { to: overview.quoteLedger, data: encodeAbi('decimals()', []) },
+          'latest',
+        ]).catch(() => '0x2');
+        const dec = Math.max(0, Math.min(9, decodeUintWord(decHex)));
+        unitsPerCent = dec >= 2 ? 10 ** (dec - 2) : 1;
+        this._quoteUnitsPerCentCache.set(qLow, unitsPerCent);
+      }
       const [escBalHex, myBalHex] = await Promise.all(balCalls);
-      escrowPoolBalanceCents = decodeUintWord(escBalHex);
-      if (myBalHex) myBalanceCents = decodeUintWord(myBalHex);
+      const parseBig = (hx) => BigInt('0x' + (String(hx || '0x0').replace(/^0x/i, '').slice(0, 64) || '0'));
+      escrowPoolBalanceCents = Math.floor(Number(parseBig(escBalHex)) / unitsPerCent);
+      if (myBalHex) myBalanceCents = Math.floor(Number(parseBig(myBalHex)) / unitsPerCent);
     }
 
     return {

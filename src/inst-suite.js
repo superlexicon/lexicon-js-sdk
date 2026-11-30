@@ -1049,7 +1049,13 @@ export function shortAddr(a) {
 }
 
 export function fmtNum(n) {
-  return Number(n || 0).toLocaleString('en-US');
+  const v = Number(n || 0);
+  if (!Number.isFinite(v)) return '0';
+  const isInt = Math.abs(v - Math.round(v)) < 1e-6;
+  return v.toLocaleString(
+    'en-US',
+    isInt ? { maximumFractionDigits: 0 } : { minimumFractionDigits: 2, maximumFractionDigits: 2 }
+  );
 }
 
 export function escapeHtml(s) {
@@ -1149,6 +1155,7 @@ export class SlxInstSession {
     this.myIdentityVerified = false;
     this.myIdentityVerifiedEoa = '';
     this._verifiedBindingCache = new Map();
+    this._ledgerDecimalsCache = new Map();
     this._bootUrlRefreshed = false;
     this.autoCompleteBootLoader = autoCompleteBootLoader !== false;
     this.onRefresh = onRefresh ? createSingleFlightRefresh(onRefresh) : null;
@@ -1902,19 +1909,54 @@ export class SlxInstSession {
     return this.myIdentityAddr;
   }
 
+  async getLedgerDecimals(ledgerAddr) {
+    if (!ledgerAddr || ledgerAddr === ZERO_ADDR) return 0;
+    const low = String(ledgerAddr).toLowerCase();
+    if (this._ledgerDecimalsCache.has(low)) {
+      return this._ledgerDecimalsCache.get(low);
+    }
+    const canon = String(this.manifest?.canonicalPusdLedger || '').toLowerCase();
+    if (canon && low === canon && Number.isFinite(Number(this.manifest?.canonicalPusdDecimals))) {
+      const d = Number(this.manifest.canonicalPusdDecimals);
+      this._ledgerDecimalsCache.set(low, d);
+      return d;
+    }
+    try {
+      const hex = await this.ethCall(low, encodeAbi('decimals()', []));
+      const d = Math.max(0, Math.min(9, decodeUintWord(hex)));
+      this._ledgerDecimalsCache.set(low, d);
+      return d;
+    } catch (_) {
+      this._ledgerDecimalsCache.set(low, 0);
+      return 0;
+    }
+  }
+
+  async getLedgerUnitScale(ledgerAddr) {
+    const d = await this.getLedgerDecimals(ledgerAddr);
+    return d > 0 ? 10 ** d : 1;
+  }
+
   async getLedgerBalance(ledgerAddr, identityAddr) {
     if (!ledgerAddr || !identityAddr) return 0;
-    const hex = await this.ethCall(
-      ledgerAddr,
-      encodeAbi('balanceOf(address)', [['address', identityAddr]])
-    );
-    return decodeUintWord(hex);
+    const [hex, scale] = await Promise.all([
+      this.ethCall(
+        ledgerAddr,
+        encodeAbi('balanceOf(address)', [['address', identityAddr]])
+      ),
+      this.getLedgerUnitScale(ledgerAddr),
+    ]);
+    const clean = String(hex || '0x0').replace(/^0x/i, '').slice(0, 64) || '0';
+    const raw = BigInt('0x' + clean);
+    return scale > 1 ? Number(raw) / scale : Number(raw);
   }
 
   async requestFiatTopUp(amount = 25000, onStatus, symbolLabel = '') {
     const qSym = normalizePaperFiatSymbol(symbolLabel || this.activeHfsEntry?.meta?.quoteSymbol || 'PUSD');
     const myId = await this.ensureMyIdentity(onStatus);
     await this.wallet.awaitRegistrySeal?.(myId);
+    const scale = await this.getLedgerUnitScale(this.inst.fiatLedger);
+    const atomicAmount = BigInt(Math.round(Number(amount) * scale));
     if (onStatus) onStatus(`Crediting +${fmtNum(amount)} ${qSym} from Subnet 1 PaperUSD Reserve…`);
     await this.sendRawSigned({
       privateKey: this.inst.faucetPriv,
@@ -1922,11 +1964,11 @@ export class SlxInstSession {
       dataHex: encodeAbi('transferBankBalance(address,address,uint64)', [
         ['address', this.inst.fiatLedger],
         ['address', myId],
-        ['uint64', amount],
+        ['uint64', atomicAmount],
       ]),
       label: `faucetTopUp(+${amount} ${qSym})`,
       contractLabel: `AssetLedger(${qSym})`,
-      extraTargets: [myId],
+      extraTargets: [this.inst.faucetIdentity, this.inst.fiatLedger, myId, this.inst.registry].filter(Boolean),
     });
     return myId;
   }

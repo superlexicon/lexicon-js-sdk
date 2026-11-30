@@ -1383,11 +1383,15 @@ export function mountSlxWalletHeader({
   return { refresh: renderModal };
 }
 
-const _registeredDeployers = new Map();
+var _registeredDeployers;
+function _getRegisteredDeployers() {
+  if (!_registeredDeployers) _registeredDeployers = new Map();
+  return _registeredDeployers;
+}
 
 export function registerHfsTypeDeployer(typeName, deployerFn) {
   if (typeName && typeof deployerFn === 'function') {
-    _registeredDeployers.set(String(typeName), deployerFn);
+    _getRegisteredDeployers().set(String(typeName), deployerFn);
   }
 }
 
@@ -1416,7 +1420,7 @@ export function mountHfsRegistryDropdown({
     placeholder: '',
   };
 
-  const defaultDeployer = customDeployFn || _registeredDeployers.get(typeName) || null;
+  const defaultDeployer = customDeployFn || _getRegisteredDeployers().get(typeName) || null;
 
   const bar = document.createElement('div');
   bar.className = 'slx-hfs-selector-bar';

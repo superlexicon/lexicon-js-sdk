@@ -238,34 +238,63 @@ export async function deployNewDexMarketHfs({
       .slice(0, 12) || 'SLX-MKT';
   const qSym = String(quoteSymbol || 'PUSD').trim().toUpperCase() || 'PUSD';
 
-  if (onStatus) onStatus(`Block 1/3: Instantiating ${ticker} AssetLedgers & dex_clob.wasm…`);
-  const n0 = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
-  const sFiat = signOrderedTx({ privateKey: myPriv, nonce: n0, to: null, data: chLedger, gasLimit: 1_400_000n });
-  const sShare = signOrderedTx({
-    privateKey: myPriv,
-    nonce: n0 + 1n,
-    to: null,
-    data: chLedger,
-    gasLimit: 1_400_000n,
-    lowerBoundHashHex: sFiat.txHash,
-  });
-  const sDex = signOrderedTx({
-    privateKey: myPriv,
-    nonce: n0 + 2n,
-    to: null,
-    data: chDex,
-    gasLimit: 1_400_000n,
-    lowerBoundHashHex: sShare.txHash,
-  });
+  const useCanonicalPusd = Boolean(inst.fiatLedger && inst.keeperPriv && inst.keeperIdentity);
 
-  const rcpts1 = await waitReceipts(rpcUrl, [
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [sFiat.raw]),
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [sShare.raw]),
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [sDex.raw]),
-  ]);
-  const newFiat = rcpts1[0].contractAddress;
-  const newShare = rcpts1[1].contractAddress;
-  const newDex = rcpts1[2].contractAddress;
+  if (onStatus) onStatus(`Block 1/3: Instantiating ${ticker} AssetLedger & dex_clob.wasm…`);
+  const n0 = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
+  let newFiat = '';
+  let newShare = '';
+  let newDex = '';
+  if (useCanonicalPusd) {
+    newFiat = inst.fiatLedger.toLowerCase();
+    const sShare = signOrderedTx({
+      privateKey: myPriv,
+      nonce: n0,
+      to: null,
+      data: chLedger,
+      gasLimit: 1_400_000n,
+    });
+    const sDex = signOrderedTx({
+      privateKey: myPriv,
+      nonce: n0 + 1n,
+      to: null,
+      data: chDex,
+      gasLimit: 1_400_000n,
+      lowerBoundHashHex: sShare.txHash,
+    });
+    const rcpts1 = await waitReceipts(rpcUrl, [
+      await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [sShare.raw]),
+      await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [sDex.raw]),
+    ]);
+    newShare = rcpts1[0].contractAddress;
+    newDex = rcpts1[1].contractAddress;
+  } else {
+    const sFiat = signOrderedTx({ privateKey: myPriv, nonce: n0, to: null, data: chLedger, gasLimit: 1_400_000n });
+    const sShare = signOrderedTx({
+      privateKey: myPriv,
+      nonce: n0 + 1n,
+      to: null,
+      data: chLedger,
+      gasLimit: 1_400_000n,
+      lowerBoundHashHex: sFiat.txHash,
+    });
+    const sDex = signOrderedTx({
+      privateKey: myPriv,
+      nonce: n0 + 2n,
+      to: null,
+      data: chDex,
+      gasLimit: 1_400_000n,
+      lowerBoundHashHex: sShare.txHash,
+    });
+    const rcpts1 = await waitReceipts(rpcUrl, [
+      await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [sFiat.raw]),
+      await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [sShare.raw]),
+      await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [sDex.raw]),
+    ]);
+    newFiat = rcpts1[0].contractAddress;
+    newShare = rcpts1[1].contractAddress;
+    newDex = rcpts1[2].contractAddress;
+  }
 
   const u64BE = (v) => {
     const b = new Uint8Array(8);
@@ -322,64 +351,105 @@ export async function deployNewDexMarketHfs({
 
   if (onStatus) onStatus(`Block 2/3: Initializing ${ticker} / ${qSym} Ledgers & DEX CLOB…`);
   const n1 = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
-  const b2a = signOrderedTx({
-    privateKey: myPriv,
-    nonce: n1,
-    to: idRec.identityAddr,
-    data: execWrap(
-      newFiat,
-      encodeSimpleAbi('initialize(address,string,uint64,bytes,bytes)', [
-        ['address', inst.registry],
-        ['string', qSym],
-        ['uint64', 0],
-        ['bytes', fiatAllocs],
-        ['bytes', perms],
-      ])
-    ),
-    gasLimit: 1_600_000n,
-    extraTargets: targets,
-  });
-  const b2b = signOrderedTx({
-    privateKey: myPriv,
-    nonce: n1 + 1n,
-    to: idRec.identityAddr,
-    data: execWrap(
-      newShare,
-      encodeSimpleAbi('initialize(address,string,uint64,bytes,bytes)', [
-        ['address', inst.registry],
-        ['string', ticker],
-        ['uint64', 0],
-        ['bytes', shareAllocs],
-        ['bytes', perms],
-      ])
-    ),
-    gasLimit: 1_600_000n,
-    extraTargets: targets,
-    lowerBoundHashHex: b2a.txHash,
-  });
-  const b2c = signOrderedTx({
-    privateKey: myPriv,
-    nonce: n1 + 2n,
-    to: idRec.identityAddr,
-    data: execWrap(
-      newDex,
-      encodeSimpleAbi('initialize(address,address,address,address)', [
-        ['address', inst.registry],
-        ['address', newShare],
-        ['address', newFiat],
-        ['address', inst.dexEscrowIdentity],
-      ])
-    ),
-    gasLimit: 1_500_000n,
-    extraTargets: targets,
-    lowerBoundHashHex: b2b.txHash,
-  });
+  if (useCanonicalPusd) {
+    const b2b = signOrderedTx({
+      privateKey: myPriv,
+      nonce: n1,
+      to: idRec.identityAddr,
+      data: execWrap(
+        newShare,
+        encodeSimpleAbi('initialize(address,string,uint64,bytes,bytes)', [
+          ['address', inst.registry],
+          ['string', ticker],
+          ['uint64', 0],
+          ['bytes', shareAllocs],
+          ['bytes', perms],
+        ])
+      ),
+      gasLimit: 1_600_000n,
+      extraTargets: targets,
+    });
+    const b2c = signOrderedTx({
+      privateKey: myPriv,
+      nonce: n1 + 1n,
+      to: idRec.identityAddr,
+      data: execWrap(
+        newDex,
+        encodeSimpleAbi('initialize(address,address,address,address)', [
+          ['address', inst.registry],
+          ['address', newShare],
+          ['address', newFiat],
+          ['address', inst.dexEscrowIdentity],
+        ])
+      ),
+      gasLimit: 1_500_000n,
+      extraTargets: targets,
+      lowerBoundHashHex: b2b.txHash,
+    });
+    await waitReceipts(rpcUrl, [
+      await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [b2b.raw]),
+      await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [b2c.raw]),
+    ]);
+  } else {
+    const b2a = signOrderedTx({
+      privateKey: myPriv,
+      nonce: n1,
+      to: idRec.identityAddr,
+      data: execWrap(
+        newFiat,
+        encodeSimpleAbi('initialize(address,string,uint64,bytes,bytes)', [
+          ['address', inst.registry],
+          ['string', qSym],
+          ['uint64', 0],
+          ['bytes', fiatAllocs],
+          ['bytes', perms],
+        ])
+      ),
+      gasLimit: 1_600_000n,
+      extraTargets: targets,
+    });
+    const b2b = signOrderedTx({
+      privateKey: myPriv,
+      nonce: n1 + 1n,
+      to: idRec.identityAddr,
+      data: execWrap(
+        newShare,
+        encodeSimpleAbi('initialize(address,string,uint64,bytes,bytes)', [
+          ['address', inst.registry],
+          ['string', ticker],
+          ['uint64', 0],
+          ['bytes', shareAllocs],
+          ['bytes', perms],
+        ])
+      ),
+      gasLimit: 1_600_000n,
+      extraTargets: targets,
+      lowerBoundHashHex: b2a.txHash,
+    });
+    const b2c = signOrderedTx({
+      privateKey: myPriv,
+      nonce: n1 + 2n,
+      to: idRec.identityAddr,
+      data: execWrap(
+        newDex,
+        encodeSimpleAbi('initialize(address,address,address,address)', [
+          ['address', inst.registry],
+          ['address', newShare],
+          ['address', newFiat],
+          ['address', inst.dexEscrowIdentity],
+        ])
+      ),
+      gasLimit: 1_500_000n,
+      extraTargets: targets,
+      lowerBoundHashHex: b2b.txHash,
+    });
 
-  await waitReceipts(rpcUrl, [
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [b2a.raw]),
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [b2b.raw]),
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [b2c.raw]),
-  ]);
+    await waitReceipts(rpcUrl, [
+      await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [b2a.raw]),
+      await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [b2b.raw]),
+      await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [b2c.raw]),
+    ]);
+  }
 
   if (onStatus) onStatus(`Block 3/3: Attaching settlement ledgers & registering in HfsRegistry…`);
   const meta = {
@@ -393,46 +463,92 @@ export async function deployNewDexMarketHfs({
     dexEscrowIdentity: inst.dexEscrowIdentity,
   };
   const n2 = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
-  const b3a = signOrderedTx({
-    privateKey: myPriv,
-    nonce: n2,
-    to: idRec.identityAddr,
-    data: encodeSimpleAbi('setAttachedDex(address,address,address)', [
-      ['address', newFiat],
-      ['address', newDex],
-      ['address', ZERO],
-    ]),
-    gasLimit: 1_100_000n,
-    extraTargets: targets,
-  });
-  const b3b = signOrderedTx({
-    privateKey: myPriv,
-    nonce: n2 + 1n,
-    to: idRec.identityAddr,
-    data: encodeSimpleAbi('setAttachedDex(address,address,address)', [
-      ['address', newShare],
-      ['address', newDex],
-      ['address', ZERO],
-    ]),
-    gasLimit: 1_100_000n,
-    extraTargets: targets,
-    lowerBoundHashHex: b3a.txHash,
-  });
-  const b3c = signOrderedTx({
-    privateKey: myPriv,
-    nonce: n2 + 2n,
-    to: reg,
-    data: HfsRegistryAbi.registerInstance('DEX_CLOB', newDex, idRec.identityAddr, label, meta),
-    gasLimit: 1_100_000n,
-    extraTargets: targets,
-    lowerBoundHashHex: b3b.txHash,
-  });
+  if (useCanonicalPusd) {
+    const keeperEoa = computeAddress(inst.keeperPriv);
+    const kn = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [keeperEoa, 'latest']));
+    const b3Auth = signOrderedTx({
+      privateKey: inst.keeperPriv,
+      nonce: kn,
+      to: inst.keeperIdentity,
+      data: execWrap(
+        newFiat,
+        encodeSimpleAbi('setAuthorizedClearer(address,bool,address)', [
+          ['address', newDex],
+          ['bool', true],
+          ['address', ZERO],
+        ])
+      ),
+      gasLimit: 1_500_000n,
+      extraTargets: [inst.keeperIdentity, newFiat, newDex, inst.registry],
+    });
+    const b3b = signOrderedTx({
+      privateKey: myPriv,
+      nonce: n2,
+      to: idRec.identityAddr,
+      data: encodeSimpleAbi('setAttachedDex(address,address,address)', [
+        ['address', newShare],
+        ['address', newDex],
+        ['address', ZERO],
+      ]),
+      gasLimit: 1_100_000n,
+      extraTargets: targets,
+    });
+    const b3c = signOrderedTx({
+      privateKey: myPriv,
+      nonce: n2 + 1n,
+      to: reg,
+      data: HfsRegistryAbi.registerInstance('DEX_CLOB', newDex, idRec.identityAddr, label, meta),
+      gasLimit: 1_500_000n,
+      extraTargets: targets,
+      lowerBoundHashHex: b3b.txHash,
+    });
+    await waitReceipts(rpcUrl, [
+      await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [b3Auth.raw]),
+      await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [b3b.raw]),
+      await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [b3c.raw]),
+    ]);
+  } else {
+    const b3a = signOrderedTx({
+      privateKey: myPriv,
+      nonce: n2,
+      to: idRec.identityAddr,
+      data: encodeSimpleAbi('setAttachedDex(address,address,address)', [
+        ['address', newFiat],
+        ['address', newDex],
+        ['address', ZERO],
+      ]),
+      gasLimit: 1_100_000n,
+      extraTargets: targets,
+    });
+    const b3b = signOrderedTx({
+      privateKey: myPriv,
+      nonce: n2 + 1n,
+      to: idRec.identityAddr,
+      data: encodeSimpleAbi('setAttachedDex(address,address,address)', [
+        ['address', newShare],
+        ['address', newDex],
+        ['address', ZERO],
+      ]),
+      gasLimit: 1_100_000n,
+      extraTargets: targets,
+      lowerBoundHashHex: b3a.txHash,
+    });
+    const b3c = signOrderedTx({
+      privateKey: myPriv,
+      nonce: n2 + 2n,
+      to: reg,
+      data: HfsRegistryAbi.registerInstance('DEX_CLOB', newDex, idRec.identityAddr, label, meta),
+      gasLimit: 1_100_000n,
+      extraTargets: targets,
+      lowerBoundHashHex: b3b.txHash,
+    });
 
-  await waitReceipts(rpcUrl, [
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [b3a.raw]),
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [b3b.raw]),
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [b3c.raw]),
-  ]);
+    await waitReceipts(rpcUrl, [
+      await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [b3a.raw]),
+      await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [b3b.raw]),
+      await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [b3c.raw]),
+    ]);
+  }
 
   await wallet
     .setHfsAssociation({

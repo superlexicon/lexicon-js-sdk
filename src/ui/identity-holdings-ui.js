@@ -1,20 +1,22 @@
 /**
  * @superlexicon/sdk/ui/identity-holdings-ui
  *
- * Identity-Centric Smart Contract Associations & Multi-Asset Holdings Controller
+ * Identity-Centric Smart Contract Associations, Canonical PaperUSD (`PUSD`) Wallet
+ * & Escrowed PUSD Breakdown Controller
  * (`💼 Holdings & Contracts` tab + compact Identity landing summary inside `mountSlxWalletHeader`).
  *
  * Queries live on-chain balances, equity stakes, governance roles, and active protocol escrows
  * from the perspective of the user's deployed `Identity` HFS across:
- *  1. 💵 Fiat, PaperUSD (`PUSD`) & Settlement Cash `AssetLedger`s
- *  2. 📈 Equity, Share Capital & `CorporateCharter` Directorships
- *  3. ⚡ Active Protocol Escrows, Forecasts, Parametric Policies & Service Positions
+ *  1. 💵 ONE Canonical PaperUSD (`PUSD`) Wallet Ledger (`Available Wallet PUSD`)
+ *  2. 🔒 Escrowed `PUSD` Locked in Active Orders & Positions Across Smart Contracts
+ *  3. 📈 Equity, Share Capital & `CorporateCharter` Directorships
  */
 
-import { hexToBytes, computeAddress, signOrderedLexiconTx } from '../crypto.js';
+import { hexToBytes, bytesToHex, computeAddress, signOrderedLexiconTx } from '../crypto.js';
 import {
   ZERO_ADDR,
   shortHex,
+  readU64BE,
   encodeAbi,
   decodeUintWord,
   decodeAddrWord,
@@ -41,13 +43,41 @@ import {
 } from '../weather-insurance.js';
 import {
   BettingExchangeAbi,
-  BettingExchangeClient,
   decodeTraderPortfolioHex,
 } from '../betting-exchange.js';
 import {
   RideExchangeAbi,
   decodeActorStateHex,
+  decodeActiveBookSnapshotHex,
+  decodeFuturesSliceHex,
 } from '../ride-exchange.js';
+
+function decodeDexOrderHex(hex) {
+  if (!hex || hex === '0x') return null;
+  const b = hexToBytes(hex);
+  if (b.length < 256) return null;
+  return {
+    orderId: readU64BE(b, 24),
+    trader: bytesToHex(b.slice(44, 64)).toLowerCase(),
+    side: b[95], // 1 = BID, 2 = ASK
+    status: b[127], // 0 = PENDING, 1 = ACTIVE, 2 = FILLED, 3 = CANCELLED
+    price: readU64BE(b, 152),
+    origQty: readU64BE(b, 184),
+    remQty: readU64BE(b, 216),
+    blockNumber: readU64BE(b, 248),
+  };
+}
+
+function decodeBookDepthHex(hex) {
+  if (!hex || hex === '0x') return { pendingCount: 0, bidCount: 0, askCount: 0 };
+  const b = hexToBytes(hex);
+  if (b.length < 96) return { pendingCount: 0, bidCount: 0, askCount: 0 };
+  return {
+    pendingCount: readU64BE(b, 24),
+    bidCount: readU64BE(b, 56),
+    askCount: readU64BE(b, 88),
+  };
+}
 
 function esc(s) {
   return String(s ?? '')
@@ -57,15 +87,32 @@ function esc(s) {
     .replace(/"/g, '&quot;');
 }
 
+function parseUint256BigInt(hex) {
+  const clean = String(hex || '0x0').replace(/^0x/i, '').slice(0, 64) || '0';
+  try {
+    return BigInt('0x' + clean);
+  } catch (_) {
+    return 0n;
+  }
+}
+
 function formatUnitsWithDecimals(rawUnits, decimals = 2) {
   const d = Math.max(0, Math.min(8, Number(decimals ?? 2)));
   const scale = 10 ** d;
   const val = Number(rawUnits || 0) / (scale || 1);
-  const dispDec = d === 0 ? 0 : Math.min(d, 2);
+  const dispDec = d === 0 ? 0 : 2;
   return val.toLocaleString('en-US', {
     minimumFractionDigits: dispDec,
-    maximumFractionDigits: Math.max(dispDec, Math.min(d, 4)),
+    maximumFractionDigits: dispDec,
   });
+}
+
+function formatPusd4(atomicUnits) {
+  const val = Number(atomicUnits || 0) / PUSD_UNIT_SCALE;
+  return `${val.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })} PUSD`;
 }
 
 function isLikelyEquitySymbol(symbol = '', hintKind = '') {
@@ -77,6 +124,19 @@ function isLikelyEquitySymbol(symbol = '', hintKind = '') {
     up.endsWith('-ORD') ||
     up.endsWith('-SH') ||
     up.endsWith('-PREF') ||
+    up.endsWith('-FUT') ||
+    up.endsWith('-PRP') ||
+    up.endsWith('-BNK') ||
+    up.endsWith('-SEM') ||
+    up.endsWith('-AI') ||
+    up.endsWith('-GPU') ||
+    up.endsWith('-LEO') ||
+    up.endsWith('-BIO') ||
+    up.endsWith('-REIT') ||
+    up.endsWith('-GOLD') ||
+    up.endsWith('-LITH') ||
+    up.endsWith('-OIL') ||
+    up.endsWith('-10Y') ||
     up.includes('SHARE') ||
     up.includes('EQUITY')
   );
@@ -131,9 +191,11 @@ export function createIdentityHoldingsTabController({
     lastLoadedAt: 0,
     categoryFilter: 'all', // 'all' | 'fiat' | 'equity' | 'protocols'
     showZeroBalances: false,
+    canonicalPusdAddr: '',
+    canonicalPusdDecimals: 4,
+    availablePusdUnits: 0, // scaled to 4 decimals (1 PUSD = 10,000)
+    escrowedPusdUnits: 0,  // scaled to 4 decimals (1 PUSD = 10,000)
     pusdPoolAddr: '',
-    pusdLedgerAddr: '',
-    instFiatLedger: '',
     instFaucetIdentity: '',
     instFaucetPriv: '',
     instRegistry: '',
@@ -198,11 +260,129 @@ export function createIdentityHoldingsTabController({
     return rcpt;
   }
 
+  async function scanDexEscrowAndShareHoldings(rpcUrl, myId, regDexRows) {
+    const activeDexes = (regDexRows || []).filter((d) => d.status === 1 && d.primaryAddr);
+    let totalDexEscrowedUnits = 0;
+    let totalOpenBidOrders = 0;
+    let totalOpenAskOrders = 0;
+    const perMarketSummaries = [];
+
+    // Process 3 DEX markets at a time so we never exceed jsonrpsee's per-WebSocket in-flight RPC cap
+    for (let g = 0; g < activeDexes.length; g += 3) {
+      const group = activeDexes.slice(g, g + 3);
+      await Promise.all(
+        group.map(async (dRow) => {
+          const dexAddr = String(dRow.primaryAddr).toLowerCase();
+          const ticker = dRow.meta?.baseSymbol || 'TOKEN';
+          try {
+            const [depthHex, cntHex] = await Promise.all([
+              slxNodeRpc(rpcUrl, 'eth_call', [{ to: dexAddr, data: encodeAbi('bookDepth()', []) }, 'latest']).catch(() => '0x'),
+              slxNodeRpc(rpcUrl, 'eth_call', [{ to: dexAddr, data: encodeAbi('orderCount()', []) }, 'latest']).catch(() => '0x'),
+            ]);
+            const depth = decodeBookDepthHex(depthHex);
+            const totalOrders = decodeUintWord(cntHex);
+            const totalBids = depth.bidCount || 0;
+            const totalAsks = depth.askCount || 0;
+            const pendScan = depth.pendingCount > 0 ? Math.min(6, totalOrders) : 0;
+            if (totalBids === 0 && totalAsks === 0 && pendScan === 0) return;
+
+            // Sample both head (best prices) and tail (deep resting limit orders) when book > 16
+            const bidIdxs = [];
+            if (totalBids <= 16) {
+              for (let i = 0; i < totalBids; i++) bidIdxs.push(i);
+            } else {
+              for (let i = 0; i < 8; i++) bidIdxs.push(i);
+              for (let i = totalBids - 8; i < totalBids; i++) bidIdxs.push(i);
+            }
+            const askIdxs = [];
+            if (totalAsks <= 12) {
+              for (let i = 0; i < totalAsks; i++) askIdxs.push(i);
+            } else {
+              for (let i = 0; i < 6; i++) askIdxs.push(i);
+              for (let i = totalAsks - 6; i < totalAsks; i++) askIdxs.push(i);
+            }
+            const recentIds = [];
+            for (let id = totalOrders; id > Math.max(0, totalOrders - pendScan); id--) {
+              recentIds.push(id);
+            }
+
+            const [bids, asks, recents] = await Promise.all([
+              Promise.all(
+                bidIdxs.map((i) =>
+                  slxNodeRpc(rpcUrl, 'eth_call', [
+                    { to: dexAddr, data: encodeAbi('getOrderedBidAt(uint64)', [['uint64', i]]) },
+                    'latest',
+                  ])
+                    .then(decodeDexOrderHex)
+                    .catch(() => null)
+                )
+              ),
+              Promise.all(
+                askIdxs.map((i) =>
+                  slxNodeRpc(rpcUrl, 'eth_call', [
+                    { to: dexAddr, data: encodeAbi('getOrderedAskAt(uint64)', [['uint64', i]]) },
+                    'latest',
+                  ])
+                    .then(decodeDexOrderHex)
+                    .catch(() => null)
+                )
+              ),
+              Promise.all(
+                recentIds.map((id) =>
+                  slxNodeRpc(rpcUrl, 'eth_call', [
+                    { to: dexAddr, data: encodeAbi('getOrder(uint64)', [['uint64', id]]) },
+                    'latest',
+                  ])
+                    .then(decodeDexOrderHex)
+                    .catch(() => null)
+                )
+              ),
+            ]);
+
+            const seenOrderIds = new Set();
+            let mktBidEscrowWholePusd = 0;
+            let mktBids = 0;
+            let mktAsks = 0;
+            for (const ord of [...bids, ...asks, ...recents]) {
+              if (!ord || ord.trader !== myId || ord.remQty <= 0) continue;
+              if (ord.status !== 0 && ord.status !== 1) continue;
+              if (seenOrderIds.has(ord.orderId)) continue;
+              seenOrderIds.add(ord.orderId);
+              if (ord.side === 1) {
+                mktBids += 1;
+                mktBidEscrowWholePusd += ord.remQty * ord.price;
+              } else if (ord.side === 2) {
+                mktAsks += 1;
+              }
+            }
+            if (mktBids > 0 || mktAsks > 0) {
+              totalDexEscrowedUnits += mktBidEscrowWholePusd * PUSD_UNIT_SCALE;
+              totalOpenBidOrders += mktBids;
+              totalOpenAskOrders += mktAsks;
+              perMarketSummaries.push(
+                `${ticker}: ${mktBids ? `${mktBids} Bid (${mktBidEscrowWholePusd.toLocaleString()} PUSD)` : ''}${mktBids && mktAsks ? ' + ' : ''}${mktAsks ? `${mktAsks} Ask` : ''}`
+              );
+            }
+          } catch (_) {}
+        })
+      );
+    }
+
+    return {
+      totalDexEscrowedUnits,
+      totalOpenBidOrders,
+      totalOpenAskOrders,
+      perMarketSummaries,
+    };
+  }
+
   async function refresh({ force = false } = {}) {
     const idRec = wallet.getIdentityRecord();
     const myId = String(idRec?.identityAddr || '').toLowerCase();
     if (!myId || myId === ZERO_ADDR) {
       state.loadedForIdentity = '';
+      state.availablePusdUnits = 0;
+      state.escrowedPusdUnits = 0;
       state.fiatHoldings = [];
       state.equityHoldings = [];
       state.protocolHoldings = [];
@@ -213,7 +393,7 @@ export function createIdentityHoldingsTabController({
     if (
       !force &&
       state.loadedForIdentity === myId &&
-      Date.now() - state.lastLoadedAt < 3_500 &&
+      Date.now() - state.lastLoadedAt < 3_000 &&
       !state.loading
     ) {
       return;
@@ -230,43 +410,46 @@ export function createIdentityHoldingsTabController({
       const ifrsSec = manifest?.ifrsAccounting?.secondaryCompany || {};
 
       // Discover dynamic HFS instances + Identity whitelist in parallel
-      const [regAssetLedgers, regCharters, regPusdPools, assocRes] = await Promise.all([
+      const [regAssetLedgers, regCharters, regPusdPools, regDexClobs, assocRes] = await Promise.all([
         fetchRegisteredHfsByType('ASSET_LEDGER', { rpcUrl }).catch(() => []),
         fetchRegisteredHfsByType('CORPORATE_CHARTER', { rpcUrl }).catch(() => []),
         fetchRegisteredHfsByType(HFS_TYPE_WORLD_CUP_PUSD_POOL, { rpcUrl }).catch(() => []),
+        fetchRegisteredHfsByType('DEX_CLOB', { rpcUrl }).catch(() => []),
         fetchIdentityHfsAssociations(rpcUrl, myId, { manifest }).catch(() => ({ items: [] })),
       ]);
 
       const wlItems = (assocRes?.items || []).filter((x) => x.status === HFS_ASSOC_STATUS.WHITELISTED);
       state.whitelistedCount = wlItems.length;
 
-      // Resolve WorldCupPaperPool & PUSD Ledger
+      // Resolve Canonical PUSD Ledger & WorldCupPaperPool
       let pusdPoolAddr = String(manifest?.lexiWorldCup?.pusdPoolAddr || '').toLowerCase();
       if (!pusdPoolAddr && regPusdPools.length > 0) {
         const activePools = regPusdPools.filter((p) => p.status === 1);
         const chosenPool = activePools.length ? activePools[activePools.length - 1] : regPusdPools[regPusdPools.length - 1];
         pusdPoolAddr = String(chosenPool?.primaryAddr || '').toLowerCase();
       }
-      let pusdLedgerAddr = String(manifest?.lexiWorldCup?.pusdLedger || '').toLowerCase();
-      if (pusdPoolAddr && (!pusdLedgerAddr || pusdLedgerAddr === ZERO_ADDR)) {
-        const pLedHex = await slxNodeRpc(rpcUrl, 'eth_call', [
-          { to: pusdPoolAddr, data: WorldCupPaperPoolAbi.pusdLedger() },
-          'latest',
-        ]).catch(() => '0x');
-        const decodedLed = decodeAddrWord(pLedHex);
-        if (decodedLed && decodedLed !== ZERO_ADDR) {
-          pusdLedgerAddr = decodedLed.toLowerCase();
-        }
-      }
+
+      const activeRegPusd = regAssetLedgers.find(
+        (al) => al.status === 1 && (al.meta?.canonicalPusd || String(al.meta?.symbol || '').toUpperCase() === 'PUSD')
+      );
+      const canonicalPusdAddr = String(
+        manifest?.canonicalPusdLedger ||
+          activeRegPusd?.primaryAddr ||
+          inst.fiatLedger ||
+          manifest?.lexiWorldCup?.pusdLedger ||
+          ''
+      ).toLowerCase();
+
+      state.canonicalPusdAddr = canonicalPusdAddr;
       state.pusdPoolAddr = pusdPoolAddr;
-      state.pusdLedgerAddr = pusdLedgerAddr;
-      state.instFiatLedger = String(inst.fiatLedger || '').toLowerCase();
       state.instFaucetIdentity = String(inst.faucetIdentity || '').toLowerCase();
       state.instFaucetPriv = String(inst.faucetPriv || '');
       state.instRegistry = String(inst.registry || '').toLowerCase();
       state.instCorporateCharter = String(inst.corporateCharter || '').toLowerCase();
 
-      // Build deduplicated ledger descriptor map
+      // Build deduplicated ledger descriptor map:
+      //  - ONLY ONE Canonical PaperUSD (`PUSD`) cash ledger!
+      //  - Equity / Share / Commodity / Futures base asset ledgers under Equity!
       const ledgerMap = new Map();
       const addLedger = (addr, spec) => {
         const low = String(addr || '').toLowerCase();
@@ -279,115 +462,32 @@ export function createIdentityHoldingsTabController({
         }
       };
 
-      addLedger(inst.fiatLedger, {
-        label: 'Storefront, Spot DEX, Charter & IFRS Cash Ledger',
-        protocolName: 'E-Commerce, Spot DEX, CorporateCharter, IFRS & Sweeps',
-        kind: 'fiat',
-        fallbackSymbol: 'PUSD',
-        fallbackDecimals: 0,
-        appHref: '/commerce.html',
-        appLabel: '🛒 Storefront',
-        isPusd: true,
-        isUniversalFaucet: true,
-      });
-      if (pusdLedgerAddr) {
-        addLedger(pusdLedgerAddr, {
-          label: 'SuperLexicon World Cup Match Pool Ledger',
-          protocolName: 'SuperLexicon World Cup Live Match Desk',
+      if (canonicalPusdAddr) {
+        addLedger(canonicalPusdAddr, {
+          label: 'PaperUSD — Universal Subnet 1 Wallet Balance',
+          protocolName:
+            'Shared across Storefront • 16 DEX Markets • Event Exchange • World Cup • Rides • WeatherShield • IFRS • 4D Jackpot',
           kind: 'fiat',
           fallbackSymbol: 'PUSD',
-          fallbackDecimals: 4,
-          appHref: '/lexi-world-cup.html',
-          appLabel: '⚽ World Cup',
+          fallbackDecimals: manifest?.canonicalPusdDecimals ?? 4,
+          appHref: '/commerce.html',
+          appLabel: '🛒 Storefront',
           isPusd: true,
+          isCanonicalPusd: true,
           isUniversalFaucet: true,
         });
       }
-      addLedger(sec?.techDex?.fiatLedger, {
-        label: 'TechDEX Secondary CLOB Cash Ledger',
-        protocolName: 'TechDEX Secondary CLOB',
-        kind: 'fiat',
-        fallbackSymbol: 'PUSD',
-        fallbackDecimals: 0,
-        appHref: '/dex.html',
-        appLabel: '📈 Spot DEX',
-      });
-      addLedger(ifrsSec?.bankLedger, {
-        label: 'Bostun Dynamix Corporate Bank Cash Ledger',
-        protocolName: 'IFRS Corporate Banking',
-        kind: 'fiat',
-        fallbackSymbol: 'PUSD',
-        fallbackDecimals: 0,
-        appHref: '/accounting.html',
-        appLabel: '📒 IFRS Suite',
-      });
-      addLedger(manifest?.rideExchange?.quoteLedger, {
-        label: 'Singapore Metro Mobility Settlement Ledger',
-        protocolName: 'Metro Ride Exchange',
-        kind: 'fiat',
-        fallbackSymbol: 'PUSD',
-        fallbackDecimals: 2,
-        appHref: '/rides.html',
-        appLabel: '🚖 Rides',
-      });
-      addLedger(manifest?.weatherInsurance?.quoteLedger, {
-        label: 'WeatherShield Parametric Settlement Ledger',
-        protocolName: 'WeatherShield Insurance & Cat Bonds',
-        kind: 'fiat',
-        fallbackSymbol: 'PUSD',
-        fallbackDecimals: 4,
-        appHref: '/weather-insurance.html',
-        appLabel: '⛈️ WeatherShield',
-      });
-      addLedger(manifest?.weatherInsurance?.bondLedger, {
-        label: 'WeatherOracle Synoptic Reporter Bond Ledger',
-        protocolName: 'WMO Multi-Agency Weather Oracle',
-        kind: 'fiat',
-        fallbackSymbol: 'PUSD',
-        fallbackDecimals: 4,
-        appHref: '/weather-insurance.html',
-        appLabel: '🛰️ Oracle',
-      });
-      addLedger(manifest?.bettingExchange?.quoteLedger, {
-        label: 'Peer-to-Peer Event & World Cup Exchange Cash Ledger',
-        protocolName: 'Event Exchange & World Cup Match Exchange',
-        kind: 'fiat',
-        fallbackSymbol: 'PUSD',
-        fallbackDecimals: 4,
-        appHref: '/betting.html',
-        appLabel: '🎯 Event Exchange',
-        isPusd: true,
-        isUniversalFaucet: true,
-      });
-      addLedger(manifest?.bettingExchange?.bondLedger, {
-        label: 'EventOracle Bonded Quorum Ledger',
-        protocolName: 'Byzantine Event Oracle',
-        kind: 'fiat',
-        fallbackSymbol: 'PUSD',
-        fallbackDecimals: 4,
-        appHref: '/betting.html',
-        appLabel: '🔮 Oracle',
-      });
 
       // Canonical Equity Share Ledgers
       addLedger(inst.shareLedger, {
         label: inst.companyName || 'Nvidya Systems Pte. Ltd. Common Shares',
-        protocolName: 'CorporateCharter & Spot DEX',
+        protocolName: 'CorporateCharter Cap Table',
         kind: 'equity',
         fallbackSymbol: inst.shareTicker || 'NVDAX-EQ',
         fallbackDecimals: 0,
         charterAddr: String(inst.corporateCharter || '').toLowerCase(),
         appHref: '/charter.html',
         appLabel: '🏛️ Charter',
-      });
-      addLedger(sec?.techDex?.shareLedger, {
-        label: 'TechDEX Listed Equity Share Register',
-        protocolName: 'TechDEX Equity CLOB',
-        kind: 'equity',
-        fallbackSymbol: 'TSLAX-EQ',
-        fallbackDecimals: 0,
-        appHref: '/dex.html',
-        appLabel: '📈 Spot DEX',
       });
       addLedger(ifrsSec?.shareLedger, {
         label: ifrsSec?.name || 'Bostun Dynamix Common Shares',
@@ -399,6 +499,24 @@ export function createIdentityHoldingsTabController({
         appHref: '/charter.html',
         appLabel: '🏛️ Charter',
       });
+
+      // Dynamically registered DEX base asset ledgers (only shown when non-zero unless user checks Show Zero)
+      for (const dx of regDexClobs) {
+        if (dx.status !== 1) continue;
+        const shLed = String(dx.meta?.shareLedger || '').toLowerCase();
+        const bSym = String(dx.meta?.baseSymbol || '');
+        if (/^0x[0-9a-f]{40}$/.test(shLed) && shLed !== ZERO_ADDR && shLed !== canonicalPusdAddr) {
+          addLedger(shLed, {
+            label: dx.label || `${bSym} Listed DEX Asset`,
+            protocolName: 'Spot & Futures DEX Market',
+            kind: 'equity',
+            fallbackSymbol: bSym || 'ASSET',
+            fallbackDecimals: 0,
+            appHref: '/dex.html',
+            appLabel: '📈 Trade DEX',
+          });
+        }
+      }
 
       // Dynamically registered `CORPORATE_CHARTER`s and their Share Ledgers
       const charterLabelMap = new Map();
@@ -415,12 +533,12 @@ export function createIdentityHoldingsTabController({
           charterLabelMap.set(chAddr, ch.label || `CorporateCharter · ${shortHex(chAddr)}`);
         }
         const shLed = String(ch.meta?.sh || ch.meta?.shareLedger || '').toLowerCase();
-        if (/^0x[0-9a-f]{40}$/.test(shLed) && shLed !== ZERO_ADDR) {
+        if (/^0x[0-9a-f]{40}$/.test(shLed) && shLed !== ZERO_ADDR && shLed !== canonicalPusdAddr) {
           addLedger(shLed, {
             label: ch.label || 'Incorporated Equity Share Register',
             protocolName: 'CorporateCharter Cap Table',
             kind: 'equity',
-            fallbackSymbol: ch.meta?.ticker || 'SHARES',
+            fallbackSymbol: ch.meta?.sym || ch.meta?.ticker || 'SHARES',
             fallbackDecimals: 0,
             charterAddr: chAddr,
             appHref: '/charter.html',
@@ -429,37 +547,40 @@ export function createIdentityHoldingsTabController({
         }
       }
 
-      // Dynamically registered `ASSET_LEDGER`s in HfsRegistry + Identity Whitelisted `ASSET_LEDGER`s
+      // Include non-PUSD custom `ASSET_LEDGER`s or whitelisted custom tokens (never duplicate PUSD rows!)
       for (const al of regAssetLedgers) {
         if (al.status !== 1 || !al.primaryAddr) continue;
-        const symHint = String(al.meta?.symbol || '');
-        const isPusdMatch = symHint.toUpperCase() === 'PUSD' || String(al.label || '').includes('PUSD');
-        addLedger(al.primaryAddr, {
-          label: al.label || `AssetLedger · ${shortHex(al.primaryAddr)}`,
-          protocolName: al.meta?.app || (isPusdMatch ? 'SuperLexicon World Cup & Demo Apps' : 'HfsRegistry AssetLedger'),
+        const alLow = String(al.primaryAddr).toLowerCase();
+        if (alLow === canonicalPusdAddr) continue;
+        const symHint = String(al.meta?.symbol || '').toUpperCase();
+        if (symHint === 'PUSD') continue;
+        addLedger(alLow, {
+          label: al.label || `AssetLedger · ${shortHex(alLow)}`,
+          protocolName: al.meta?.app || 'HfsRegistry AssetLedger',
           kind: isLikelyEquitySymbol(symHint, al.meta?.kind) ? 'equity' : 'fiat',
           fallbackSymbol: symHint || 'UNIT',
-          fallbackDecimals: al.meta?.decimals ?? 2,
-          appHref: al.meta?.appHref || (isPusdMatch ? '/lexi-world-cup.html' : '/dex.html'),
-          appLabel: isPusdMatch ? '⚽ World Cup' : '↗ Open App',
-          isPusd: isPusdMatch,
+          fallbackDecimals: al.meta?.decimals ?? 0,
+          appHref: al.meta?.appHref || '/dex.html',
+          appLabel: '↗ Open App',
         });
       }
       for (const wl of wlItems) {
         if (wl.typeName === 'ASSET_LEDGER' && wl.hfsAddr) {
-          addLedger(wl.hfsAddr, {
-            label: wl.label || `Whitelisted AssetLedger · ${shortHex(wl.hfsAddr)}`,
+          const wlLow = String(wl.hfsAddr).toLowerCase();
+          if (wlLow === canonicalPusdAddr) continue;
+          addLedger(wlLow, {
+            label: wl.label || `Whitelisted AssetLedger · ${shortHex(wlLow)}`,
             protocolName: 'Whitelisted on Your Identity HFS',
-            kind: '',
+            kind: 'equity',
             fallbackSymbol: 'TOKEN',
-            fallbackDecimals: 2,
+            fallbackDecimals: 0,
             appHref: '/dex.html',
-            appLabel: '📈 Spot DEX',
+            appLabel: '📈 DEX',
           });
         }
       }
 
-      // Query balances + metadata for all discovered AssetLedgers in parallel!
+      // Query balances + metadata for all tracked AssetLedgers in parallel!
       const ledgerEntries = Array.from(ledgerMap.values());
       const evaluatedLedgers = await Promise.all(
         ledgerEntries.map(async (item) => {
@@ -474,12 +595,17 @@ export function createIdentityHoldingsTabController({
               'latest',
             ]).catch(() => '0x0'),
           ]);
-          const rawBal = decodeUintWord(balHex);
-          const totalSupply = decodeUintWord(supHex);
+          const rawBig = parseUint256BigInt(balHex);
+          const rawBal = Number(rawBig);
+          const totalSupply = Number(parseUint256BigInt(supHex));
           const rawSymbol = meta?.symbol || item.fallbackSymbol || 'UNIT';
-          const decimals = meta?.decimals ?? item.fallbackDecimals ?? 2;
+          const decimals = meta?.decimals ?? item.fallbackDecimals ?? 0;
           const charterAddr = item.charterAddr || meta?.charterAddr || '';
-          const finalKind = isLikelyEquitySymbol(rawSymbol, item.kind) ? 'equity' : 'fiat';
+          const finalKind = item.isCanonicalPusd
+            ? 'fiat'
+            : isLikelyEquitySymbol(rawSymbol, item.kind)
+              ? 'equity'
+              : item.kind || 'fiat';
           const symbol = finalKind === 'fiat' ? normalizePaperFiatSymbol(rawSymbol, 'PUSD') : rawSymbol;
           const ownershipPct =
             finalKind === 'equity' && totalSupply > 0 && rawBal > 0
@@ -496,12 +622,22 @@ export function createIdentityHoldingsTabController({
             totalSupply,
             ownershipPct,
             formattedBalance: `${formatUnitsWithDecimals(rawBal, decimals)} ${symbol}`,
-            isPusd: Boolean(item.isPusd || symbol.toUpperCase() === 'PUSD'),
+            isPusd: Boolean(item.isCanonicalPusd || symbol.toUpperCase() === 'PUSD'),
           };
         })
       );
 
-      // Query Directorship roles across known/registered CorporateCharters in parallel!
+      // Compute Available Wallet PUSD (scaled to 4 decimals = 10,000 units per PUSD)
+      const canonEntry = evaluatedLedgers.find((x) => x.isCanonicalPusd);
+      if (canonEntry) {
+        state.canonicalPusdDecimals = canonEntry.decimals;
+        const dScale = canonEntry.decimals >= 0 ? 10 ** canonEntry.decimals : PUSD_UNIT_SCALE;
+        state.availablePusdUnits = Math.round((canonEntry.rawBalance / dScale) * PUSD_UNIT_SCALE);
+      } else {
+        state.availablePusdUnits = 0;
+      }
+
+      // Query Directorship roles across CorporateCharters
       const charterAddrs = Array.from(charterLabelMap.keys());
       const charterRoleResults = await Promise.all(
         charterAddrs.map(async (chAddr) => {
@@ -525,9 +661,7 @@ export function createIdentityHoldingsTabController({
       );
 
       const roleByCharter = new Map();
-      for (const r of charterRoleResults) {
-        roleByCharter.set(r.charterAddr, r);
-      }
+      for (const r of charterRoleResults) roleByCharter.set(r.charterAddr, r);
 
       const fiatHoldings = [];
       const equityHoldings = [];
@@ -544,15 +678,15 @@ export function createIdentityHoldingsTabController({
             hasAssociation:
               led.rawBalance > 0 || Boolean(role?.isDirector) || Boolean(role?.isPendingDirector),
           });
-        } else {
+        } else if (led.isCanonicalPusd || led.rawBalance > 0) {
+          // Only show the ONE Canonical PUSD ledger (plus any non-zero custom fiat token if ever minted)
           fiatHoldings.push({
             ...led,
-            hasAssociation: led.rawBalance > 0,
+            hasAssociation: led.rawBalance > 0 || Boolean(led.isCanonicalPusd),
           });
         }
       }
 
-      // Add any CorporateCharter where user is Director/PendingDirector even if no share ledger matched
       for (const r of charterRoleResults) {
         if (coveredCharters.has(r.charterAddr)) continue;
         if (r.isDirector || r.isPendingDirector) {
@@ -577,23 +711,17 @@ export function createIdentityHoldingsTabController({
         }
       }
 
-      // Sort non-zero / associated first, keeping PUSD right at top of Fiat when equal!
-      fiatHoldings.sort((a, b) => {
-        if ((b.rawBalance > 0) !== (a.rawBalance > 0)) return b.rawBalance > 0 ? 1 : -1;
-        if (a.isPusd !== b.isPusd) return a.isPusd ? -1 : 1;
-        return b.rawBalance - a.rawBalance;
-      });
       equityHoldings.sort((a, b) => {
         if (b.hasAssociation !== a.hasAssociation) return b.hasAssociation ? 1 : -1;
         return b.rawBalance - a.rawBalance;
       });
 
-      // Query Active Protocol Positions & Escrows (World Cup PUSD Pool, WeatherShield, EventCLOB, RideExchange)
+      // Query Active Protocol Positions & Exact Escrowed PUSD Across Smart Contracts!
       const wxAddr = String(manifest?.weatherInsurance?.contractAddr || '').toLowerCase();
       const bxAddr = String(manifest?.bettingExchange?.contractAddr || '').toLowerCase();
       const rxAddr = String(manifest?.rideExchange?.contractAddr || '').toLowerCase();
 
-      const [wcAcctHex, wxPortHex, bxPortHex, rxActorHex] = await Promise.all([
+      const [wcAcctHex, wxPortHex, bxPortHex, rxActorHex, dexScan] = await Promise.all([
         pusdPoolAddr
           ? slxNodeRpc(rpcUrl, 'eth_call', [
               { to: pusdPoolAddr, data: WorldCupPaperPoolAbi.getAccountOverview(myId) },
@@ -618,42 +746,106 @@ export function createIdentityHoldingsTabController({
               'latest',
             ]).catch(() => '0x')
           : Promise.resolve('0x'),
+        scanDexEscrowAndShareHoldings(rpcUrl, myId, regDexClobs),
       ]);
 
       const protocolHoldings = [];
+      let totalEscrowedPusdUnits = 0;
 
+      // 1. Spot & Futures DEX Limit Order Escrow (across all 16 DEX markets!)
+      const dexPrimaryAddr = String(inst.dexClob || regDexClobs[0]?.primaryAddr || '').toLowerCase();
+      if (dexPrimaryAddr) {
+        const hasDex = dexScan.totalOpenBidOrders > 0 || dexScan.totalOpenAskOrders > 0;
+        totalEscrowedPusdUnits += dexScan.totalDexEscrowedUnits;
+        protocolHoldings.push({
+          id: 'dex-clob-suite',
+          icon: '📈',
+          label: 'Spot, Commodities & Futures DEX Orderbooks (16 Markets)',
+          addr: dexPrimaryAddr,
+          hasActive: hasDex,
+          escrowedPusdUnits: dexScan.totalDexEscrowedUnits,
+          headline: hasDex
+            ? `${dexScan.totalOpenBidOrders} Resting Bid(s) • ${dexScan.totalOpenAskOrders} Resting Ask(s)`
+            : '0 Open Limit Orders',
+          subline: hasDex
+            ? dexScan.perMarketSummaries.join(' • ')
+            : 'Escrows PUSD only while your limit BUY orders rest on the orderbook',
+          appHref: '/dex.html',
+          appLabel: '📈 Open DEX',
+        });
+      }
+
+      // 2. Peer-to-Peer Event & World Cup 2-Sided Exchange (`BettingExchange`)
+      if (bxAddr) {
+        const bxPort = decodeTraderPortfolioHex(bxPortHex);
+        const activePos = bxPort.positions.filter(
+          (p) => p.longLots + p.reservedLongLots + p.shortLots + p.reservedShortLots > 0 && !p.settledClaimed
+        );
+        const orderEscrowUnits = bxPort.openOrders.reduce((acc, o) => acc + (o.escrowedUnits || 0), 0);
+        const posEscrowUnits = activePos.reduce(
+          (acc, p) => acc + (p.longCostUnits || 0) + (p.shortLiabUnits || 0),
+          0
+        );
+        const bxEscrowUnits = orderEscrowUnits + posEscrowUnits;
+        totalEscrowedPusdUnits += bxEscrowUnits;
+        const hasBx = activePos.length > 0 || bxPort.openOrders.length > 0;
+        const detailParts = [];
+        if (bxPort.openOrders.length > 0) {
+          detailParts.push(`Orders: ${formatPusd4(orderEscrowUnits)}`);
+        }
+        if (activePos.length > 0) {
+          detailParts.push(`Active YES/NO Collateral: ${formatPusd4(posEscrowUnits)}`);
+        }
+        protocolHoldings.push({
+          id: 'event-exchange',
+          icon: '🎯',
+          label: 'Peer-to-Peer Event & World Cup 2-Sided Exchange',
+          addr: bxAddr,
+          hasActive: hasBx,
+          escrowedPusdUnits: bxEscrowUnits,
+          headline: hasBx
+            ? `${activePos.length} Active YES/NO Position(s) • ${bxPort.openOrders.length} Resting Order(s)`
+            : '0 Active Orders or Positions',
+          subline: detailParts.length
+            ? detailParts.join(' • ')
+            : 'Escrows PUSD in protocol custody for resting Support YES / Counter NO orders & open positions',
+          appHref: '/betting.html',
+          appLabel: '🎯 Event Exchange',
+        });
+      }
+
+      // 3. Lexi World Cup 7-Outcome Forecast Pool (`WorldCupPaperPool`)
       if (pusdPoolAddr) {
         const wcAcct = decodePaperAccountOverviewHex(wcAcctHex);
-        const hasActiveWc =
-          wcAcct.openTicketCount > 0 ||
-          wcAcct.claimableUnits > 0 ||
-          wcAcct.tickets.length > 0;
+        const wcEscrowUnits = (wcAcct.activeEscrowedUnits || 0) + (wcAcct.claimableUnits || 0);
+        totalEscrowedPusdUnits += wcEscrowUnits;
+        const hasActiveWc = wcAcct.openTicketCount > 0 || wcAcct.claimableUnits > 0;
         const summaryParts = [];
         if (wcAcct.openTicketCount > 0) {
-          summaryParts.push(
-            `${wcAcct.openTicketCount} Live Entry (${formatPusdUnits(wcAcct.liveMarkValueUnits)} mark)`
-          );
+          summaryParts.push(`${wcAcct.openTicketCount} Live Forecast Entry (${formatPusdUnits(wcAcct.liveMarkValueUnits)} mark)`);
         }
         if (wcAcct.claimableUnits > 0) {
-          summaryParts.push(`+${formatPusdUnits(wcAcct.claimableUnits)} Ready to Settle`);
-        }
-        if (!summaryParts.length && wcAcct.lifetimePaidOutUnits > 0) {
-          summaryParts.push(`Settled Payouts: ${formatPusdUnits(wcAcct.lifetimePaidOutUnits)}`);
+          summaryParts.push(`+${formatPusdUnits(wcAcct.claimableUnits)} Ready to Claim`);
         }
         protocolHoldings.push({
           id: 'world-cup-pusd',
           icon: '⚽',
-          label: 'SuperLexicon World Cup — PaperUSD (PUSD) Forecast Pool',
+          label: 'Lexi World Cup — 7-Outcome Match Forecast Pool',
           addr: pusdPoolAddr,
           hasActive: hasActiveWc,
-          headline: summaryParts.length ? summaryParts.join(' • ') : '0 Open Entries',
-          subline: `Liquid PUSD: ${formatPusdUnits(wcAcct.walletBalanceUnits)} • Total Allocated: ${formatPusdUnits(wcAcct.lifetimeAllocatedUnits)}`,
+          escrowedPusdUnits: wcEscrowUnits,
+          headline: summaryParts.length ? summaryParts.join(' • ') : '0 Open Pool Entries',
+          subline:
+            wcAcct.lifetimePaidOutUnits > 0
+              ? `Cumulative Settled Returns: ${formatPusdUnits(wcAcct.lifetimePaidOutUnits)}`
+              : 'Escrows PUSD in tournament pool until full-time settlement',
           claimablePusdUnits: wcAcct.claimableUnits,
           appHref: '/lexi-world-cup.html',
-          appLabel: '⚽ Open World Cup',
+          appLabel: '⚽ World Cup',
         });
       }
 
+      // 4. WeatherShield Parametric Insurance & Cat-Bond Exchange (`WeatherInsurance`)
       if (wxAddr) {
         const wxPort = decodeWeatherAccountPortfolioHex(wxPortHex);
         const activePolicies = wxPort.positions.filter(
@@ -661,6 +853,13 @@ export function createIdentityHoldingsTabController({
             p.insuredLots + p.reservedInsuredLots + p.underwrittenLots + p.reservedUnderwrittenLots > 0 &&
             !p.settledClaimed
         );
+        const wxOrderEscrow = wxPort.openOrders.reduce((acc, o) => acc + (o.escrowedUnits || 0), 0);
+        const wxPosEscrow = activePolicies.reduce(
+          (acc, p) => acc + (p.premiumPaidUnits || 0) + (p.reserveLockedUnits || 0),
+          0
+        );
+        const wxEscrowUnits = wxOrderEscrow + wxPosEscrow;
+        totalEscrowedPusdUnits += wxEscrowUnits;
         const hasWx = activePolicies.length > 0 || wxPort.openOrders.length > 0;
         protocolHoldings.push({
           id: 'weather-insurance',
@@ -668,66 +867,78 @@ export function createIdentityHoldingsTabController({
           label: 'WeatherShield Parametric Insurance & Catastrophe Pool',
           addr: wxAddr,
           hasActive: hasWx,
+          escrowedPusdUnits: wxEscrowUnits,
           headline: hasWx
             ? `${activePolicies.length} Active Policy Position(s) • ${wxPort.openOrders.length} Open Order(s)`
             : '0 Active Policies',
-          subline: `Escrow & Underwriting Collateral via PUSD (PaperUSD)`,
+          subline: hasWx
+            ? `Orders: ${formatPusd4(wxOrderEscrow)} • Policy Reserves: ${formatPusd4(wxPosEscrow)}`
+            : 'Statutory PUSD reserve escrow for parametric coverage & catastrophe bonds',
           appHref: '/weather-insurance.html',
           appLabel: '⛈️ WeatherShield',
         });
       }
 
-      if (bxAddr) {
-        const bxPort = decodeTraderPortfolioHex(bxPortHex);
-        const activePos = bxPort.positions.filter(
-          (p) => p.longLots + p.reservedLongLots + p.shortLots + p.reservedShortLots > 0 && !p.settledClaimed
-        );
-        const hasBx = activePos.length > 0 || bxPort.openOrders.length > 0;
-        protocolHoldings.push({
-          id: 'event-exchange',
-          icon: '🎯',
-          label: 'Peer-to-Peer Event & World Cup Match Exchange',
-          addr: bxAddr,
-          hasActive: hasBx,
-          headline: hasBx
-            ? `${activePos.length} Active YES/NO Position(s) • ${bxPort.openOrders.length} Resting Order(s)`
-            : '0 Active Positions',
-          subline: `Prefunded Escrow via PUSD (PaperUSD)`,
-          appHref: '/betting.html',
-          appLabel: '🎯 Event Exchange',
-        });
-      }
-
+      // 5. Singapore Metro Ride Service Futures Exchange (`RideExchange`)
       if (rxAddr) {
         const rx = decodeActorStateHex(rxActorHex);
+        let rxEscrowCents = 0;
+        if (rx.activeBidId > 0 || rx.activeRiderFuturesId > 0) {
+          const [bookHex, futHex] = await Promise.all([
+            rx.activeBidId > 0
+              ? slxNodeRpc(rpcUrl, 'eth_call', [{ to: rxAddr, data: RideExchangeAbi.getActiveBookSnapshot() }, 'latest']).catch(() => '0x')
+              : Promise.resolve('0x'),
+            rx.activeRiderFuturesId > 0
+              ? slxNodeRpc(rpcUrl, 'eth_call', [{ to: rxAddr, data: RideExchangeAbi.getFuturesSlice(0, 24) }, 'latest']).catch(() => '0x')
+              : Promise.resolve('0x'),
+          ]);
+          if (rx.activeBidId > 0) {
+            const bk = decodeActiveBookSnapshotHex(bookHex);
+            const myBid = bk.bids.find((b) => b.orderId === rx.activeBidId || b.riderIdentity === myId);
+            if (myBid) rxEscrowCents += myBid.escrowedCents || 0;
+          }
+          if (rx.activeRiderFuturesId > 0) {
+            const fs = decodeFuturesSliceHex(futHex);
+            const myFut = fs.items.find((f) => f.futuresId === rx.activeRiderFuturesId && f.status === 1);
+            if (myFut) rxEscrowCents += myFut.totalCents || 0;
+          }
+        }
+        const rxEscrowUnits = rxEscrowCents * 100; // 100 atomic units per cent (4 decimals)
+        totalEscrowedPusdUnits += rxEscrowUnits;
         const hasRx =
           rx.activeAskId > 0 ||
           rx.activeBidId > 0 ||
           rx.activeDriverFuturesId > 0 ||
-          rx.activeRiderFuturesId > 0 ||
-          rx.completedRides > 0;
+          rx.activeRiderFuturesId > 0;
         protocolHoldings.push({
           id: 'ride-exchange',
           icon: '🚖',
           label: 'Singapore Metro Ride Service Futures Exchange',
           addr: rxAddr,
           hasActive: hasRx,
+          escrowedPusdUnits: rxEscrowUnits,
           headline:
             rx.activeDriverFuturesId || rx.activeRiderFuturesId
               ? `Live Ride Contract #${rx.activeDriverFuturesId || rx.activeRiderFuturesId}`
               : rx.activeBidId || rx.activeAskId
-                ? `Active Quote #${rx.activeBidId || rx.activeAskId}`
+                ? `Active Ride Quote #${rx.activeBidId || rx.activeAskId}`
                 : rx.completedRides > 0
-                  ? `${rx.completedRides} Completed Ride(s)`
+                  ? `0 Active Rides (${rx.completedRides} Completed)`
                   : '0 Active Rides',
-          subline: `Mobility Settlement via PUSD (PaperUSD)`,
+          subline: 'Escrows PUSD rider fare until GPS/telemetry drop-off completion',
           appHref: '/rides.html',
           appLabel: '🚖 Rides',
         });
       }
 
-      protocolHoldings.sort((a, b) => (b.hasActive ? 1 : 0) - (a.hasActive ? 1 : 0));
+      protocolHoldings.sort((a, b) => {
+        if ((b.escrowedPusdUnits || 0) !== (a.escrowedPusdUnits || 0)) {
+          return (b.escrowedPusdUnits || 0) - (a.escrowedPusdUnits || 0);
+        }
+        return (b.hasActive ? 1 : 0) - (a.hasActive ? 1 : 0);
+      });
 
+      state.escrowedPusdUnits = totalEscrowedPusdUnits;
       state.fiatHoldings = fiatHoldings;
       state.equityHoldings = equityHoldings;
       state.protocolHoldings = protocolHoldings;
@@ -744,15 +955,19 @@ export function createIdentityHoldingsTabController({
     const idRec = wallet.getIdentityRecord();
     if (!idRec?.identityAddr) return '';
 
-    const nonZeroFiat = state.fiatHoldings.filter((x) => x.rawBalance > 0);
     const activeEquity = state.equityHoldings.filter((x) => x.hasAssociation);
     const activeProtos = state.protocolHoldings.filter((x) => x.hasActive);
 
     const chips = [];
-    for (const f of nonZeroFiat.slice(0, 4)) {
+    if (state.canonicalPusdAddr) {
       chips.push(
-        `<span style="padding:0.2rem 0.52rem;border-radius:999px;background:rgba(16,185,129,0.16);border:1px solid rgba(52,211,153,0.45);color:#a7f3d0;font-family:monospace;font-size:0.7rem;font-weight:700;">💵 ${esc(f.formattedBalance)}</span>`
+        `<span style="padding:0.2rem 0.55rem;border-radius:999px;background:rgba(16,185,129,0.18);border:1px solid rgba(52,211,153,0.5);color:#a7f3d0;font-family:monospace;font-size:0.71rem;font-weight:700;">💵 Available: ${esc(formatPusd4(state.availablePusdUnits))}</span>`
       );
+      if (state.escrowedPusdUnits > 0) {
+        chips.push(
+          `<span style="padding:0.2rem 0.55rem;border-radius:999px;background:rgba(245,158,11,0.18);border:1px solid rgba(251,191,36,0.5);color:#fde68a;font-family:monospace;font-size:0.71rem;font-weight:700;">🔒 Escrowed: ${esc(formatPusd4(state.escrowedPusdUnits))}</span>`
+        );
+      }
     }
     for (const e of activeEquity.slice(0, 3)) {
       const tag =
@@ -765,7 +980,7 @@ export function createIdentityHoldingsTabController({
     }
     for (const p of activeProtos.slice(0, 2)) {
       chips.push(
-        `<span style="padding:0.2rem 0.52rem;border-radius:999px;background:rgba(245,158,11,0.15);border:1px solid rgba(251,191,36,0.45);color:#fde68a;font-family:monospace;font-size:0.7rem;font-weight:700;">${p.icon} ${esc(p.headline)}</span>`
+        `<span style="padding:0.2rem 0.52rem;border-radius:999px;background:rgba(168,85,247,0.15);border:1px solid rgba(192,132,252,0.45);color:#e9d5ff;font-family:monospace;font-size:0.7rem;font-weight:700;">${p.icon} ${esc(p.headline)}</span>`
       );
     }
 
@@ -773,29 +988,29 @@ export function createIdentityHoldingsTabController({
       <div class="slx-panel-box" style="border-color:rgba(56,189,248,0.42);">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
           <div>
-            <strong style="color:#7dd3fc;font-size:0.82rem;">💼 Identity Balances &amp; Smart Contract Holdings</strong>
+            <strong style="color:#7dd3fc;font-size:0.82rem;">💼 Unified PaperUSD (<code>PUSD</code>) Wallet, Escrows &amp; Holdings</strong>
             <div style="font-size:0.69rem;color:#94a3b8;margin-top:1px;">
-              Live Fiat / PaperUSD (<code>PUSD</code>), Equity &amp; Protocol associations held by <code>${shortHex(idRec.identityAddr)}</code>
+              Single canonical <code>PUSD</code> balance + smart-contract escrows for Identity <code>${shortHex(idRec.identityAddr)}</code>
             </div>
           </div>
           <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
             ${
-              state.pusdPoolAddr || state.instFiatLedger
-                ? `<button type="button" class="slx-mini-btn emerald" data-hld-claim-pusd="1" ${state.busy ? 'disabled' : ''}>💧 +PUSD Faucet</button>`
+              state.canonicalPusdAddr
+                ? `<button type="button" class="slx-mini-btn emerald" data-hld-claim-pusd="1" ${state.busy ? 'disabled' : ''}>💧 +25,000 PUSD Faucet</button>`
                 : ''
             }
             <button type="button" class="slx-mini-btn sky" data-hld-open-tab="holdings">
-              💼 All Holdings &amp; Contracts →
+              💼 Wallet &amp; Escrows →
             </button>
           </div>
         </div>
         <div style="display:flex;gap:0.38rem;flex-wrap:wrap;margin-top:0.35rem;">
           ${
             state.loading && !chips.length
-              ? `<span style="font-size:0.71rem;color:#94a3b8;font-family:monospace;">⏳ Scanning PUSD, Equity &amp; Protocol smart contracts…</span>`
+              ? `<span style="font-size:0.71rem;color:#94a3b8;font-family:monospace;">⏳ Querying canonical PUSD ledger &amp; active smart-contract escrows…</span>`
               : chips.length
                 ? chips.join('')
-                : `<span style="font-size:0.71rem;color:#cbd5e1;">No funded balances yet on this Identity — click <strong>💧 +PUSD Faucet</strong> to fund Storefront, DEX &amp; World Cup PaperUSD in 1 click.</span>`
+                : `<span style="font-size:0.71rem;color:#cbd5e1;">Click <strong>💧 +25,000 PUSD Faucet</strong> to fund your single universal PaperUSD account across all SuperLexicon apps.</span>`
           }
         </div>
       </div>
@@ -809,7 +1024,7 @@ export function createIdentityHoldingsTabController({
         <div class="slx-panel-box">
           <strong style="color:#fde68a;font-size:0.83rem;">🪪 Deploy Your On-Chain Identity HFS First</strong>
           <div style="font-size:0.74rem;color:#cbd5e1;">
-            In SuperLexicon, all Fiat / PaperUSD (<code>PUSD</code>) cash ledgers, Corporate Equity share registers, and protocol escrows are held directly by your sovereign <code>identity.wasm</code> smart contract rather than a raw keypair.
+            In SuperLexicon, your universal PaperUSD (<code>PUSD</code>) cash account, Corporate Equity share registers, and protocol escrows belong directly to your sovereign <code>identity.wasm</code> smart contract.
           </div>
           <div>
             <button type="button" class="slx-mini-btn emerald" id="slxHldCreateIdentityBtn">🚀 Create On-Chain Identity Now</button>
@@ -818,21 +1033,16 @@ export function createIdentityHoldingsTabController({
       `;
     }
 
-    const nonZeroFiatCount = state.fiatHoldings.filter((x) => x.rawBalance > 0).length;
+    const totalPusdUnits = state.availablePusdUnits + state.escrowedPusdUnits;
     const activeEqCount = state.equityHoldings.filter((x) => x.hasAssociation).length;
     const activeProtoCount = state.protocolHoldings.filter((x) => x.hasActive).length;
-    const totalActiveCount = nonZeroFiatCount + activeEqCount + activeProtoCount;
+    const totalActiveCount = (state.availablePusdUnits > 0 ? 1 : 0) + activeEqCount + activeProtoCount;
 
-    // If user has 0 balances everywhere, show tracked ledgers automatically so they can discover & fund them!
-    const effectiveShowZero = state.showZeroBalances || totalActiveCount === 0;
-
-    const shownFiat = effectiveShowZero
-      ? state.fiatHoldings
-      : state.fiatHoldings.filter((x) => x.rawBalance > 0 || x.isPusd);
-    const shownEquity = effectiveShowZero
+    const shownFiat = state.fiatHoldings;
+    const shownEquity = state.showZeroBalances
       ? state.equityHoldings
       : state.equityHoldings.filter((x) => x.hasAssociation);
-    const shownProtocols = effectiveShowZero
+    const shownProtocols = state.showZeroBalances || activeProtoCount === 0
       ? state.protocolHoldings
       : state.protocolHoldings.filter((x) => x.hasActive);
 
@@ -844,54 +1054,64 @@ export function createIdentityHoldingsTabController({
       <div class="slx-panel-box">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
           <div>
-            <strong style="color:#7dd3fc;font-size:0.84rem;">💼 Identity-Centric Smart Contract Balances &amp; Associations</strong>
+            <strong style="color:#7dd3fc;font-size:0.84rem;">💼 Unified PaperUSD (<code>PUSD</code>) Wallet, Escrows &amp; Smart Contract Holdings</strong>
             <div style="font-size:0.7rem;color:#94a3b8;margin-top:2px;">
-              Perspective of Identity HFS <code>${idRec.identityAddr}</code> across Fiat/PaperUSD Ledgers, Corporate Equity &amp; Protocol Escrows.
+              Identity HFS <code>${idRec.identityAddr}</code> holds <strong>ONE single canonical <code>PUSD</code> account</strong> shared across all SuperLexicon apps; resting orders &amp; open positions lock <code>PUSD</code> in protocol escrow.
             </div>
           </div>
           <div style="display:flex;gap:0.35rem;align-items:center;flex-wrap:wrap;">
             ${
-              state.pusdPoolAddr || state.instFiatLedger
-                ? `<button type="button" class="slx-mini-btn emerald" data-hld-claim-pusd="1" ${state.busy ? 'disabled' : ''}>💧 +PUSD Demo Faucet (Storefront + DEX + World Cup)</button>`
+              state.canonicalPusdAddr
+                ? `<button type="button" class="slx-mini-btn emerald" data-hld-claim-pusd="1" ${state.busy ? 'disabled' : ''}>💧 +25,000 PUSD Universal Faucet</button>`
                 : ''
             }
             <button type="button" class="slx-mini-btn" id="slxBtnRefreshHoldings" ${state.loading ? 'disabled' : ''}>
-              ${state.loading ? '⏳ Querying…' : '↻ Refresh Balances'}
+              ${state.loading ? '⏳ Querying…' : '↻ Refresh'}
             </button>
           </div>
         </div>
 
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:0.45rem;margin-top:0.35rem;">
-          <div style="padding:0.48rem 0.62rem;border-radius:0.5rem;background:rgba(16,185,129,0.1);border:1px solid rgba(52,211,153,0.35);">
-            <div style="font-size:0.66rem;color:#94a3b8;font-family:monospace;">💵 FIAT &amp; PAPER CASH</div>
-            <div style="font-size:0.86rem;font-weight:700;color:#6ee7b7;font-family:monospace;margin-top:2px;">
-              ${nonZeroFiatCount} Funded / ${state.fiatHoldings.length} Ledgers
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:0.45rem;margin-top:0.4rem;">
+          <div style="padding:0.5rem 0.65rem;border-radius:0.5rem;background:rgba(16,185,129,0.11);border:1px solid rgba(52,211,153,0.4);">
+            <div style="font-size:0.65rem;color:#94a3b8;font-family:monospace;">💵 AVAILABLE WALLET PUSD</div>
+            <div style="font-size:0.9rem;font-weight:800;color:#6ee7b7;font-family:monospace;margin-top:2px;">
+              ${esc(formatPusd4(state.availablePusdUnits))}
             </div>
+            <div style="font-size:0.63rem;color:#94a3b8;margin-top:1px;">Liquid in <code>${shortHex(idRec.identityAddr)}</code></div>
           </div>
-          <div style="padding:0.48rem 0.62rem;border-radius:0.5rem;background:rgba(56,189,248,0.1);border:1px solid rgba(56,189,248,0.35);">
-            <div style="font-size:0.66rem;color:#94a3b8;font-family:monospace;">📈 EQUITY &amp; GOVERNANCE</div>
-            <div style="font-size:0.86rem;font-weight:700;color:#7dd3fc;font-family:monospace;margin-top:2px;">
-              ${activeEqCount} Active Stake${activeEqCount === 1 ? '' : 's'} / Role${activeEqCount === 1 ? '' : 's'}
+          <div style="padding:0.5rem 0.65rem;border-radius:0.5rem;background:rgba(245,158,11,0.11);border:1px solid rgba(251,191,36,0.4);">
+            <div style="font-size:0.65rem;color:#94a3b8;font-family:monospace;">🔒 ESCROWED IN CONTRACTS</div>
+            <div style="font-size:0.9rem;font-weight:800;color:#fcd34d;font-family:monospace;margin-top:2px;">
+              ${esc(formatPusd4(state.escrowedPusdUnits))}
             </div>
+            <div style="font-size:0.63rem;color:#94a3b8;margin-top:1px;">${activeProtoCount} Active Protocol Escrow${activeProtoCount === 1 ? '' : 's'}</div>
           </div>
-          <div style="padding:0.48rem 0.62rem;border-radius:0.5rem;background:rgba(245,158,11,0.1);border:1px solid rgba(251,191,36,0.35);">
-            <div style="font-size:0.66rem;color:#94a3b8;font-family:monospace;">⚡ PROTOCOL POSITIONS</div>
-            <div style="font-size:0.86rem;font-weight:700;color:#fcd34d;font-family:monospace;margin-top:2px;">
-              ${activeProtoCount} Active • ${state.whitelistedCount} Whitelisted HFS
+          <div style="padding:0.5rem 0.65rem;border-radius:0.5rem;background:rgba(56,189,248,0.11);border:1px solid rgba(56,189,248,0.4);">
+            <div style="font-size:0.65rem;color:#94a3b8;font-family:monospace;">Σ TOTAL IDENTITY PUSD</div>
+            <div style="font-size:0.9rem;font-weight:800;color:#7dd3fc;font-family:monospace;margin-top:2px;">
+              ${esc(formatPusd4(totalPusdUnits))}
             </div>
+            <div style="font-size:0.63rem;color:#94a3b8;margin-top:1px;">Available + Escrowed Collateral</div>
+          </div>
+          <div style="padding:0.5rem 0.65rem;border-radius:0.5rem;background:rgba(168,85,247,0.11);border:1px solid rgba(192,132,252,0.4);">
+            <div style="font-size:0.65rem;color:#94a3b8;font-family:monospace;">📈 EQUITY &amp; GOVERNANCE</div>
+            <div style="font-size:0.9rem;font-weight:800;color:#d8b4fe;font-family:monospace;margin-top:2px;">
+              ${activeEqCount} Active Stake${activeEqCount === 1 ? '' : 's'}
+            </div>
+            <div style="font-size:0.63rem;color:#94a3b8;margin-top:1px;">${state.whitelistedCount} Whitelisted HFS</div>
           </div>
         </div>
 
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;margin-top:0.35rem;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;margin-top:0.4rem;">
           <div style="display:flex;gap:0.32rem;flex-wrap:wrap;">
             <button type="button" class="slx-mini-btn ${state.categoryFilter === 'all' ? 'sky' : ''}" data-hld-cat="all">All (${totalActiveCount})</button>
-            <button type="button" class="slx-mini-btn ${state.categoryFilter === 'fiat' ? 'sky' : ''}" data-hld-cat="fiat">💵 Cash &amp; PUSD (${nonZeroFiatCount})</button>
-            <button type="button" class="slx-mini-btn ${state.categoryFilter === 'equity' ? 'sky' : ''}" data-hld-cat="equity">📈 Equity (${activeEqCount})</button>
-            <button type="button" class="slx-mini-btn ${state.categoryFilter === 'protocols' ? 'sky' : ''}" data-hld-cat="protocols">⚡ Protocols (${activeProtoCount})</button>
+            <button type="button" class="slx-mini-btn ${state.categoryFilter === 'fiat' ? 'sky' : ''}" data-hld-cat="fiat">💵 Canonical PUSD (${shownFiat.length})</button>
+            <button type="button" class="slx-mini-btn ${state.categoryFilter === 'protocols' ? 'sky' : ''}" data-hld-cat="protocols">🔒 Escrows &amp; Positions (${activeProtoCount})</button>
+            <button type="button" class="slx-mini-btn ${state.categoryFilter === 'equity' ? 'sky' : ''}" data-hld-cat="equity">📈 Equity &amp; Assets (${activeEqCount})</button>
           </div>
           <label style="font-size:0.69rem;color:#cbd5e1;display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-family:monospace;">
-            <input type="checkbox" id="slxChkShowZeroBalances" ${effectiveShowZero ? 'checked' : ''} />
-            Show zero-balance contracts
+            <input type="checkbox" id="slxChkShowZeroBalances" ${state.showZeroBalances ? 'checked' : ''} />
+            Show zero-balance assets &amp; idle protocols
           </label>
         </div>
       </div>
@@ -900,48 +1120,92 @@ export function createIdentityHoldingsTabController({
         showFiatSec
           ? `
         <div class="slx-panel-box">
-          <strong style="color:#6ee7b7;font-size:0.81rem;">💵 Fiat, PaperUSD (<code>PUSD</code>) &amp; Settlement Cash Ledgers (${shownFiat.length})</strong>
+          <strong style="color:#6ee7b7;font-size:0.81rem;">💵 Canonical PaperUSD (<code>PUSD</code>) Account (${shownFiat.length})</strong>
           <div style="display:flex;flex-direction:column;gap:0.38rem;">
             ${
               shownFiat.length
                 ? shownFiat
                     .map(
                       (item) => `
-                    <div class="slx-hfs-row ${item.rawBalance > 0 ? 'valid' : ''}">
+                    <div class="slx-hfs-row valid">
                       <div style="display:flex;flex-direction:column;gap:2px;">
                         <div style="display:flex;align-items:center;gap:0.42rem;flex-wrap:wrap;">
-                          <strong style="color:#f8fafc;">${item.isPusd ? '🧪' : '💵'} ${esc(item.symbol)} — ${esc(item.label)}</strong>
-                          ${
-                            item.isPusd
-                              ? `<span style="padding:0.1rem 0.42rem;border-radius:999px;background:rgba(56,189,248,0.18);border:1px solid rgba(56,189,248,0.45);color:#7dd3fc;font-family:monospace;font-size:0.63rem;">Demo Paper Ledger</span>`
-                              : ''
-                          }
+                          <strong style="color:#f8fafc;">💵 ${esc(item.symbol)} — ${esc(item.label)}</strong>
+                          <span style="padding:0.1rem 0.44rem;border-radius:999px;background:rgba(16,185,129,0.2);border:1px solid rgba(52,211,153,0.5);color:#6ee7b7;font-family:monospace;font-size:0.63rem;">Canonical Subnet 1 Ledger</span>
                         </div>
                         <div style="font-family:monospace;font-size:0.68rem;color:#94a3b8;">
-                          ${esc(item.protocolName)} • Ledger <code>${shortHex(item.addr)}</code>
+                          ${esc(item.protocolName)} • Ledger HFS <code>${item.addr}</code>
                         </div>
                       </div>
                       <div style="display:flex;align-items:center;gap:0.42rem;flex-wrap:wrap;">
-                        <strong style="font-family:monospace;font-size:0.84rem;color:${item.rawBalance > 0 ? '#6ee7b7' : '#64748b'};">
+                        <strong style="font-family:monospace;font-size:0.88rem;color:${item.rawBalance > 0 ? '#6ee7b7' : '#94a3b8'};">
                           ${esc(item.formattedBalance)}
                         </strong>
                         ${
-                          item.isUniversalFaucet && (state.pusdPoolAddr || state.instFiatLedger)
-                            ? `<button type="button" class="slx-mini-btn emerald" data-hld-claim-pusd="1" ${state.busy ? 'disabled' : ''}>💧 +PUSD</button>`
+                          item.isUniversalFaucet
+                            ? `<button type="button" class="slx-mini-btn emerald" data-hld-claim-pusd="1" ${state.busy ? 'disabled' : ''}>💧 +25,000 PUSD</button>`
                             : ''
                         }
                         <button type="button" class="slx-mini-btn" data-copy="${item.addr}">Copy</button>
-                        ${
-                          item.appHref
-                            ? `<a href="${esc(item.appHref)}" class="slx-mini-btn sky" style="text-decoration:none;">${esc(item.appLabel || 'Open ↗')}</a>`
-                            : ''
-                        }
                       </div>
                     </div>
                   `
                     )
                     .join('')
-                : `<div style="color:#94a3b8;font-size:0.73rem;">No non-zero cash balances yet. Toggle <em>Show zero-balance contracts</em> to view all settlement ledgers.</div>`
+                : `<div style="color:#94a3b8;font-size:0.73rem;">Canonical PaperUSD ledger not resolved yet.</div>`
+            }
+          </div>
+        </div>
+      `
+          : ''
+      }
+
+      ${
+        showProtoSec
+          ? `
+        <div class="slx-panel-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;flex-wrap:wrap;">
+            <strong style="color:#fcd34d;font-size:0.81rem;">🔒 Escrowed <code>PUSD</code> in Active Orders &amp; Protocol Positions (${shownProtocols.length})</strong>
+            <button type="button" class="slx-mini-btn" data-hld-open-tab="whitelist">
+              🛡️ Manage HFS Whitelist (${state.whitelistedCount}) →
+            </button>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:0.38rem;">
+            ${
+              shownProtocols.length
+                ? shownProtocols
+                    .map(
+                      (p) => `
+                    <div class="slx-hfs-row ${p.hasActive ? 'valid' : ''}">
+                      <div style="display:flex;flex-direction:column;gap:2px;">
+                        <div style="display:flex;align-items:center;gap:0.42rem;flex-wrap:wrap;">
+                          <strong style="color:#f8fafc;">${p.icon} ${esc(p.label)}</strong>
+                          ${
+                            (p.escrowedPusdUnits || 0) > 0
+                              ? `<span style="padding:0.12rem 0.46rem;border-radius:999px;background:rgba(245,158,11,0.22);border:1px solid rgba(251,191,36,0.55);color:#fde68a;font-family:monospace;font-size:0.65rem;font-weight:700;">🔒 Escrowed: ${esc(formatPusd4(p.escrowedPusdUnits))}</span>`
+                              : `<span style="padding:0.1rem 0.42rem;border-radius:999px;background:rgba(100,116,139,0.18);border:1px solid rgba(100,116,139,0.35);color:#94a3b8;font-family:monospace;font-size:0.63rem;">0.00 PUSD Escrowed</span>`
+                          }
+                        </div>
+                        <div style="font-family:monospace;font-size:0.68rem;color:#94a3b8;">
+                          ${esc(p.subline)} • Contract <code>${shortHex(p.addr)}</code>
+                        </div>
+                      </div>
+                      <div style="display:flex;align-items:center;gap:0.42rem;flex-wrap:wrap;">
+                        <strong style="font-family:monospace;font-size:0.77rem;color:${p.hasActive ? '#fcd34d' : '#64748b'};">
+                          ${esc(p.headline)}
+                        </strong>
+                        ${
+                          p.claimablePusdUnits > 0
+                            ? `<button type="button" class="slx-mini-btn emerald" id="slxBtnSettleWcHoldings" ${state.busy ? 'disabled' : ''}>💰 Claim +${esc(formatPusdUnits(p.claimablePusdUnits))}</button>`
+                            : ''
+                        }
+                        <a href="${esc(p.appHref)}" class="slx-mini-btn sky" style="text-decoration:none;">${esc(p.appLabel)} ↗</a>
+                      </div>
+                    </div>
+                  `
+                    )
+                    .join('')
+                : `<div style="color:#94a3b8;font-size:0.73rem;">0.00 PUSD currently locked in resting orders or protocol positions.</div>`
             }
           </div>
         </div>
@@ -953,7 +1217,7 @@ export function createIdentityHoldingsTabController({
         showEqSec
           ? `
         <div class="slx-panel-box">
-          <strong style="color:#7dd3fc;font-size:0.81rem;">📈 Corporate Equity, Share Capital &amp; Board Governance (${shownEquity.length})</strong>
+          <strong style="color:#7dd3fc;font-size:0.81rem;">📈 Corporate Equity, Listed Assets &amp; Board Governance (${shownEquity.length})</strong>
           <div style="display:flex;flex-direction:column;gap:0.38rem;">
             ${
               shownEquity.length
@@ -978,7 +1242,7 @@ export function createIdentityHoldingsTabController({
                           }
                         </div>
                         <div style="font-family:monospace;font-size:0.68rem;color:#94a3b8;">
-                          ${esc(item.protocolName)} • Share HFS <code>${shortHex(item.addr)}</code>${item.charterAddr && item.charterAddr !== item.addr ? ` • Charter <code>${shortHex(item.charterAddr)}</code>` : ''}
+                          ${esc(item.protocolName)} • Asset HFS <code>${shortHex(item.addr)}</code>${item.charterAddr && item.charterAddr !== item.addr ? ` • Charter <code>${shortHex(item.charterAddr)}</code>` : ''}
                         </div>
                       </div>
                       <div style="display:flex;align-items:center;gap:0.42rem;flex-wrap:wrap;">
@@ -988,7 +1252,7 @@ export function createIdentityHoldingsTabController({
                         <button type="button" class="slx-mini-btn" data-copy="${item.addr}">Copy</button>
                         ${
                           item.appHref
-                            ? `<a href="${esc(item.appHref)}" class="slx-mini-btn sky" style="text-decoration:none;">${esc(item.appLabel || 'Charter ↗')}</a>`
+                            ? `<a href="${esc(item.appHref)}" class="slx-mini-btn sky" style="text-decoration:none;">${esc(item.appLabel || 'Open ↗')}</a>`
                             : ''
                         }
                       </div>
@@ -996,53 +1260,7 @@ export function createIdentityHoldingsTabController({
                   `
                     )
                     .join('')
-                : `<div style="color:#94a3b8;font-size:0.73rem;">No equity shareholdings or directorships on this Identity yet. Acquire shares on <a href="/dex.html" style="color:#38bdf8;">Spot DEX</a> or incorporate on <a href="/charter.html" style="color:#38bdf8;">CorporateCharter</a>.</div>`
-            }
-          </div>
-        </div>
-      `
-          : ''
-      }
-
-      ${
-        showProtoSec
-          ? `
-        <div class="slx-panel-box">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;flex-wrap:wrap;">
-            <strong style="color:#fcd34d;font-size:0.81rem;">⚡ Active Protocol Positions, Escrows &amp; Subroutines (${shownProtocols.length})</strong>
-            <button type="button" class="slx-mini-btn" data-hld-open-tab="whitelist">
-              🛡️ Manage HFS Whitelist (${state.whitelistedCount}) →
-            </button>
-          </div>
-          <div style="display:flex;flex-direction:column;gap:0.38rem;">
-            ${
-              shownProtocols.length
-                ? shownProtocols
-                    .map(
-                      (p) => `
-                    <div class="slx-hfs-row ${p.hasActive ? 'valid' : ''}">
-                      <div style="display:flex;flex-direction:column;gap:2px;">
-                        <strong style="color:#f8fafc;">${p.icon} ${esc(p.label)}</strong>
-                        <div style="font-family:monospace;font-size:0.68rem;color:#94a3b8;">
-                          ${esc(p.subline)} • HFS <code>${shortHex(p.addr)}</code>
-                        </div>
-                      </div>
-                      <div style="display:flex;align-items:center;gap:0.42rem;flex-wrap:wrap;">
-                        <strong style="font-family:monospace;font-size:0.77rem;color:${p.hasActive ? '#fcd34d' : '#64748b'};">
-                          ${esc(p.headline)}
-                        </strong>
-                        ${
-                          p.claimablePusdUnits > 0
-                            ? `<button type="button" class="slx-mini-btn emerald" id="slxBtnSettleWcHoldings" ${state.busy ? 'disabled' : ''}>💰 Claim +${esc(formatPusdUnits(p.claimablePusdUnits))}</button>`
-                            : ''
-                        }
-                        <a href="${esc(p.appHref)}" class="slx-mini-btn sky" style="text-decoration:none;">${esc(p.appLabel)} ↗</a>
-                      </div>
-                    </div>
-                  `
-                    )
-                    .join('')
-                : `<div style="color:#94a3b8;font-size:0.73rem;">Zero active escrowed orders or open protocol positions right now. Toggle <em>Show zero-balance contracts</em> to browse all connected protocol pools.</div>`
+                : `<div style="color:#94a3b8;font-size:0.73rem;">No equity shareholdings or directorships on this Identity yet. Trade on <a href="/dex.html" style="color:#38bdf8;">Spot DEX</a> or incorporate on <a href="/charter.html" style="color:#38bdf8;">CorporateCharter</a>.</div>`
             }
           </div>
         </div>
@@ -1093,9 +1311,9 @@ export function createIdentityHoldingsTabController({
 
     modalEl.querySelectorAll('[data-hld-claim-pusd]').forEach((btn) => {
       btn.addEventListener('click', async () => {
-        if ((!state.pusdPoolAddr && !state.instFiatLedger) || state.busy) return;
+        if (!state.canonicalPusdAddr || state.busy) return;
         state.busy = true;
-        setStatus('⏳ Crediting PaperUSD (+25,000 PUSD Storefront/DEX/Charter + 1,000.00 PUSD World Cup) to your Identity HFS…');
+        setStatus('⏳ Crediting +25,000.00 PUSD to your single canonical PaperUSD account…');
         requestRender();
         try {
           const rpcUrl = getRpcUrl();
@@ -1110,64 +1328,52 @@ export function createIdentityHoldingsTabController({
           if (!myId || myId === ZERO_ADDR) throw new Error('Create your on-chain Identity HFS first.');
           await wallet.awaitRegistrySeal?.(myId);
 
-          const tasks = [];
-          if (state.instFiatLedger && state.instFaucetIdentity && state.instFaucetPriv) {
-            tasks.push(
-              (async () => {
-                const fEoa = computeAddress(state.instFaucetPriv).toLowerCase();
-                const fNonce = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [fEoa, 'latest']));
-                const fData = encodeAbi('transferBankBalance(address,address,uint64)', [
-                  ['address', state.instFiatLedger],
-                  ['address', myId],
-                  ['uint64', 25000],
-                ]);
-                const fTargets = Array.from(
-                  new Set(
-                    [
-                      state.instFaucetIdentity,
-                      state.instFiatLedger,
-                      myId,
-                      state.instRegistry,
-                      state.instCorporateCharter,
-                    ].filter(Boolean)
-                  )
-                );
-                const fSigned = signOrderedLexiconTx({
-                  privateKey: state.instFaucetPriv,
-                  nonce: fNonce,
-                  to: state.instFaucetIdentity,
-                  data: fData,
-                  gasLimit: 9_200_000n,
-                  extraTargets: fTargets,
-                });
-                const fHash = await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [fSigned.raw]);
-                const fRcpt = await slxWaitForReceipt((m, p) => slxNodeRpc(rpcUrl, m, p), fHash, {
-                  timeoutMs: 40_000,
-                  fallbackPollMs: 320,
-                });
-                if (!fRcpt || fRcpt.status !== '0x1') {
-                  throw new Error(`Storefront/DEX PUSD transfer reverted (${fHash})`);
-                }
-              })()
+          if (state.instFaucetIdentity && state.instFaucetPriv) {
+            const dec = Math.max(0, Math.min(9, Number(state.canonicalPusdDecimals ?? 4)));
+            const atomicGrant = 25_000n * 10n ** BigInt(dec);
+            const fEoa = computeAddress(state.instFaucetPriv).toLowerCase();
+            const fNonce = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [fEoa, 'latest']));
+            const fData = encodeAbi('transferBankBalance(address,address,uint64)', [
+              ['address', state.canonicalPusdAddr],
+              ['address', myId],
+              ['uint64', atomicGrant],
+            ]);
+            const fTargets = Array.from(
+              new Set(
+                [
+                  state.instFaucetIdentity,
+                  state.canonicalPusdAddr,
+                  myId,
+                  state.instRegistry,
+                ].filter(Boolean)
+              )
             );
-          }
-          if (state.pusdPoolAddr) {
+            const fSigned = signOrderedLexiconTx({
+              privateKey: state.instFaucetPriv,
+              nonce: fNonce,
+              to: state.instFaucetIdentity,
+              data: fData,
+              gasLimit: 6_500_000n,
+              extraTargets: fTargets,
+            });
+            const fHash = await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [fSigned.raw]);
+            const fRcpt = await slxWaitForReceipt((m, p) => slxNodeRpc(rpcUrl, m, p), fHash, {
+              timeoutMs: 40_000,
+              fallbackPollMs: 320,
+            });
+            if (!fRcpt || fRcpt.status !== '0x1') {
+              throw new Error(`Canonical PUSD faucet transfer reverted (${fHash})`);
+            }
+          } else if (state.pusdPoolAddr) {
             await sendIdentityExecTx(
               state.pusdPoolAddr,
               WorldCupPaperPoolAbi.claimPaperUsd(),
-              [state.pusdLedgerAddr, state.instRegistry],
+              [state.canonicalPusdAddr, state.instRegistry],
               'claimPaperUsd'
             );
           }
-          try {
-            const bx = new BettingExchangeClient({ rpcUrlFn: () => rpcUrl });
-            const bxCfg = await bx.ensureStaticConfig();
-            if (bxCfg?.addr) {
-              await bx.executeViaIdentity(wallet, bxCfg.addr, BettingExchangeAbi.claimDemoBankroll());
-            }
-          } catch (_) {}
-          await Promise.all(tasks);
-          setStatus('✓ Credited +25,000 PUSD (Storefront/DEX/Charter), +500.00 PUSD (Event & World Cup Exchange) & +1,000.00 PUSD (World Cup Pool)!');
+
+          setStatus('✓ Credited +25,000.00 PUSD to your canonical PaperUSD wallet (immediately live across Storefront, DEX, Event Exchange, World Cup, Rides & WeatherShield)!');
           await refresh({ force: true });
           window.dispatchEvent(new CustomEvent('slx:pusd-updated'));
         } catch (err) {
@@ -1188,7 +1394,7 @@ export function createIdentityHoldingsTabController({
         await sendIdentityExecTx(
           state.pusdPoolAddr,
           WorldCupPaperPoolAbi.settleMyTickets(),
-          [state.pusdLedgerAddr],
+          [state.canonicalPusdAddr],
           'settleMyTickets'
         );
         setStatus('✓ Settled World Cup PUSD returns into your Identity HFS!');

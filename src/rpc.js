@@ -903,6 +903,9 @@ export function getDefaultNodeWsUrl() {
     if (window.location.protocol === 'https:' || host.endsWith('superlexicon.com')) {
       return _preferredPublicWssRpc;
     }
+    if (host === 'localhost' || host === '127.0.0.1') {
+      return active?.rpcUrl || `ws://${_getLanPrefix()}.91:8545`;
+    }
     return `ws://${window.location.hostname}:8545`;
   }
   return _preferredPublicWssRpc;
