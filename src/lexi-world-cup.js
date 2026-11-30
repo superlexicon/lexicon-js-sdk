@@ -2,15 +2,15 @@
  * Lexi World Cup (`@superlexicon/sdk/lexi-world-cup`)
  *
  * Zero-dependency ABI encoders, binary wire decoders (`MatchState` 1,248B, `MatchHighlightEvent` 16B,
- * `NationRoster` 632B, `GroupStandings` 480B), canonical FIFA 2026 World Cup venue/role/formation
- * metadata, role-mismatch estimator, and `LexiWorldCupClient` for SuperLexicon Subnet 1.
+ * `NationRoster` 644B, `GroupStandings` 480B, `TournamentState` 1,008B), 2026 North American World Cup
+ * venue/role/formation metadata, role-mismatch estimator, live probabilistic match forecast & Brier
+ * skill telemetry decoders, and `LexiWorldCupClient` for SuperLexicon Subnet 1.
  */
 
 import {
   hexToBytes,
   bytesToHex,
   utf8ToBytes,
-  concatBytes,
   keccak256Hex,
   computeAddress,
   signOrderedLexiconTx,
@@ -22,7 +22,7 @@ import { fetchRegisteredHfsByType } from './identity.js';
 
 export const HFS_TYPE_LEXI_WORLD_CUP = 'LEXI_WORLD_CUP';
 export const LEXI_WORLD_CUP_CODE_HASH =
-  '0xd82aaf018a7df0c19c959f6e9f4da580228b36832afeed96a4a46f78b03b99af';
+  '0x7042eb50b7941e9f8af2fcce32244ee8a6e7a262e675bb9c27c40d10a98984bf';
 
 export const MATCH_PHASE = Object.freeze({
   UNINITIALIZED: 0,
@@ -196,7 +196,7 @@ export const HIGHLIGHT_TYPES = Object.freeze({
   13: { code: 'TACTICAL_SUB', icon: '🔄', label: 'Tactical Substitution', tone: 'info' },
   14: { code: 'COACH_TACTIC_SHIFT', icon: '📋', label: 'Coach Tactical Shift', tone: 'violet' },
   15: { code: 'VAR_OVERTURN', icon: '🖥️', label: 'VAR Review — Overturned', tone: 'violet' },
-  16: { code: 'COOLING_BREAK', icon: '💧', label: 'FIFA Hydration Break', tone: 'cyan' },
+  16: { code: 'COOLING_BREAK', icon: '💧', label: 'Official Hydration Break', tone: 'cyan' },
   17: { code: 'HALFTIME', icon: '⏱️', label: 'Half-Time Whistle', tone: 'info' },
   18: { code: 'FULLTIME', icon: '🏆', label: 'Full-Time Whistle', tone: 'emerald' },
   19: { code: 'SHOOTOUT_RESULT', icon: '🏆', label: 'Penalty Shootout Decided', tone: 'goal' },
@@ -249,14 +249,26 @@ export const LexiWorldCupAbi = Object.freeze({
   stepTournamentIfIdle() {
     return encodeAbi('stepTournamentIfIdle()', []);
   },
+  submitMatchForecast(matchId, outcomePick) {
+    return encodeAbi('submitMatchForecast(uint64,uint64)', [
+      ['uint64', BigInt(matchId)],
+      ['uint64', BigInt(outcomePick)],
+    ]);
+  },
   getMatchState(matchId = 0) {
     return encodeAbi('getMatchState(uint64)', [['uint64', BigInt(matchId)]]);
   },
-  getLiveMatchOdds(matchId = 0) {
-    return encodeAbi('getLiveMatchOdds(uint64)', [['uint64', BigInt(matchId)]]);
+  getLiveMatchForecast(matchId = 0) {
+    return encodeAbi('getLiveMatchForecast(uint64)', [['uint64', BigInt(matchId)]]);
   },
-  getMatchOddsHistory(matchId = 0) {
-    return encodeAbi('getMatchOddsHistory(uint64)', [['uint64', BigInt(matchId)]]);
+  getMatchForecastHistory(matchId = 0) {
+    return encodeAbi('getMatchForecastHistory(uint64)', [['uint64', BigInt(matchId)]]);
+  },
+  getMatchForecastTally(matchId = 0, forecasterAddr = ZERO_ADDR) {
+    return encodeAbi('getMatchForecastTally(uint64,address)', [
+      ['uint64', BigInt(matchId)],
+      ['address', forecasterAddr || ZERO_ADDR],
+    ]);
   },
   getMatchHighlights(matchId) {
     return encodeAbi('getMatchHighlights(uint64)', [['uint64', BigInt(matchId)]]);
@@ -521,7 +533,7 @@ export function decodeMatchStateHex(hex) {
     reg90Recorded: b[23] !== 0,
     reg90ScoreHome: b[66],
     reg90ScoreAway: b[67],
-    marketStateEpoch: dv.getUint16(122, false),
+    telemetryEpoch: dv.getUint16(122, false),
     possTeam: b[36],
     carrierSlot: b[37],
     lastPasserSlot: b[38],
@@ -652,7 +664,7 @@ export function decodeNationRosterHex(hex) {
     id: b[0],
     groupIdx,
     groupLetter: String.fromCharCode(65 + (groupIdx % 12)),
-    fifaElo: liveElo,
+    worldElo: liveElo,
     baseElo,
     liveElo,
     eloDelta: liveElo - baseElo,
@@ -699,7 +711,7 @@ export function decodeNationDynamicsHex(hex) {
 
 function applyDynamicsToRoster(roster, dynRow) {
   if (!roster || !dynRow) return roster;
-  roster.fifaElo = dynRow.liveElo;
+  roster.worldElo = dynRow.liveElo;
   roster.liveElo = dynRow.liveElo;
   roster.baseElo = dynRow.baseElo;
   roster.eloDelta = dynRow.eloDelta;
@@ -717,54 +729,21 @@ function applyDynamicsToRoster(roster, dynRow) {
   return roster;
 }
 
-export const LWC_MARKET_LEGS = Object.freeze({
-  HOME_WIN_90: 'HOME_WIN_90',
-  AWAY_WIN_90: 'AWAY_WIN_90',
-  OVER_25_90: 'OVER_25_90',
-  HOME_ADVANCE: 'HOME_ADVANCE',
+export const FORECAST_OUTCOMES = Object.freeze({
+  HOME_WIN_90: 1,
+  DRAW_90: 2,
+  AWAY_WIN_90: 3,
 });
 
-/**
- * Canonical deterministic `bytes32` `EventOracle` / `BettingExchange` market ID for a `LexiWorldCup` match:
- * `keccak256("SLX_LWC_MKT_V1:" || lwc_addr_20B || match_id_u64_be || ":" || leg_ascii)`
- */
-export function computeWorldCupMarketEventId(lwcAddr, matchId, leg = LWC_MARKET_LEGS.HOME_WIN_90) {
-  const addrBytes = hexToBytes(String(lwcAddr || '').toLowerCase()).slice(-20);
-  const idBuf = new Uint8Array(8);
-  let x = BigInt(matchId);
-  for (let i = 7; i >= 0; i--) {
-    idBuf[i] = Number(x & 0xffn);
-    x >>= 8n;
-  }
-  const pre = concatBytes(
-    utf8ToBytes('SLX_LWC_MKT_V1:'),
-    addrBytes,
-    idBuf,
-    utf8ToBytes(`:${leg}`)
-  );
-  return keccak256Hex(pre).toLowerCase();
-}
-
-export function formatSoccerOddsFromBps(probBps) {
-  const p = Number(probBps || 0);
-  if (p <= 0) {
-    return { probPct: '0.0%', netReturnStr: 'SETTLED NO', decimalStr: '—', clampedPriceBps: 100 };
-  }
-  if (p >= 10000) {
-    return { probPct: '100.0%', netReturnStr: 'SETTLED YES', decimalStr: '1.00x', clampedPriceBps: 9900 };
-  }
-  const clamped = Math.max(100, Math.min(9900, p));
-  const netRet = (10000 - clamped) / clamped;
-  const decOdds = 10000 / clamped;
+export function formatProbabilityBps(probBps) {
+  const p = Math.max(0, Math.min(10000, Number(probBps || 0)));
   return {
+    probBps: p,
     probPct: `${(p / 100).toFixed(1)}%`,
-    netReturnStr: `+$${netRet.toFixed(2)}/$1`,
-    decimalStr: `${decOdds.toFixed(2)}x`,
-    clampedPriceBps: clamped,
   };
 }
 
-export function decodeLiveMatchOddsHex(hex) {
+export function decodeLiveMatchForecastHex(hex) {
   const b = unwrapAbiBytes(hex);
   if (b.length < 48) return null;
   const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
@@ -779,7 +758,7 @@ export function decodeLiveMatchOddsHex(hex) {
     matchId: Number(dv.getBigUint64(0, false)),
     windowSeq: dv.getUint32(8, false),
     clockSec: dv.getUint16(12, false),
-    marketStateEpoch: dv.getUint16(14, false),
+    telemetryEpoch: dv.getUint16(14, false),
     pHomeWin90Bps,
     pDraw90Bps,
     pAwayWin90Bps,
@@ -796,18 +775,18 @@ export function decodeLiveMatchOddsHex(hex) {
     effStrengthAwayPct: Number((dv.getUint16(42, false) / 100).toFixed(1)),
     isDangerState: b[44] !== 0,
     phase: b[45],
-    homeWinQuote: formatSoccerOddsFromBps(pHomeWin90Bps),
-    drawQuote: formatSoccerOddsFromBps(pDraw90Bps),
-    awayWinQuote: formatSoccerOddsFromBps(pAwayWin90Bps),
-    homeAdvanceQuote: formatSoccerOddsFromBps(pHomeAdvanceBps),
-    awayAdvanceQuote: formatSoccerOddsFromBps(pAwayAdvanceBps),
-    over25Quote: formatSoccerOddsFromBps(pOver25Bps),
-    under25Quote: formatSoccerOddsFromBps(10000 - pOver25Bps),
-    bttsYesQuote: formatSoccerOddsFromBps(pBttsYesBps),
+    homeWinPct: formatProbabilityBps(pHomeWin90Bps).probPct,
+    drawPct: formatProbabilityBps(pDraw90Bps).probPct,
+    awayWinPct: formatProbabilityBps(pAwayWin90Bps).probPct,
+    homeAdvancePct: formatProbabilityBps(pHomeAdvanceBps).probPct,
+    awayAdvancePct: formatProbabilityBps(pAwayAdvanceBps).probPct,
+    over25Pct: formatProbabilityBps(pOver25Bps).probPct,
+    under25Pct: formatProbabilityBps(10000 - pOver25Bps).probPct,
+    bttsYesPct: formatProbabilityBps(pBttsYesBps).probPct,
   };
 }
 
-export function decodeMatchOddsHistoryHex(hex) {
+export function decodeMatchForecastHistoryHex(hex) {
   const b = unwrapAbiBytes(hex);
   const ticks = [];
   for (let off = 0; off + 12 <= b.length; off += 12) {
@@ -820,7 +799,7 @@ export function decodeMatchOddsHistoryHex(hex) {
       hadGoal: (flags & 1) !== 0,
       hadRed: (flags & 2) !== 0,
       hadPenalty: (flags & 4) !== 0,
-      isSettled: (flags & 8) !== 0,
+      isCompleted: (flags & 8) !== 0,
       pHomeWin90Bps: dv.getUint16(4, false),
       pDraw90Bps: dv.getUint16(6, false),
       pAwayWin90Bps: dv.getUint16(8, false),
@@ -828,6 +807,56 @@ export function decodeMatchOddsHistoryHex(hex) {
     });
   }
   return ticks;
+}
+
+export function decodeMatchForecastTallyHex(hex) {
+  const b = unwrapAbiBytes(hex);
+  if (b.length < 32) {
+    return {
+      homePicks: 0,
+      drawPicks: 0,
+      awayPicks: 0,
+      totalPicks: 0,
+      homeConsensusPct: 0,
+      drawConsensusPct: 0,
+      awayConsensusPct: 0,
+      myPick: 0,
+      myEvalState: 0,
+      mySnapProbPct: '—',
+      evaluatedCount: 0,
+      correctCalls: 0,
+      accuracyRatePct: '—',
+      meanBrierSkill: '—',
+    };
+  }
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const homePicks = dv.getUint32(0, false);
+  const drawPicks = dv.getUint32(4, false);
+  const awayPicks = dv.getUint32(8, false);
+  const totalPicks = homePicks + drawPicks + awayPicks;
+  const myPick = b[12];
+  const myEvalState = b[13];
+  const mySnapBps = dv.getUint16(14, false);
+  const evaluatedCount = dv.getUint32(16, false);
+  const correctCalls = dv.getUint32(20, false);
+  const brierSkillSum = dv.getUint32(24, false);
+
+  return {
+    homePicks,
+    drawPicks,
+    awayPicks,
+    totalPicks,
+    homeConsensusPct: totalPicks > 0 ? Math.round((homePicks * 100) / totalPicks) : 0,
+    drawConsensusPct: totalPicks > 0 ? Math.round((drawPicks * 100) / totalPicks) : 0,
+    awayConsensusPct: totalPicks > 0 ? Math.max(0, 100 - Math.round((homePicks * 100) / totalPicks) - Math.round((drawPicks * 100) / totalPicks)) : 0,
+    myPick,
+    myEvalState,
+    mySnapProbPct: myPick > 0 ? `${(mySnapBps / 100).toFixed(1)}%` : '—',
+    evaluatedCount,
+    correctCalls,
+    accuracyRatePct: evaluatedCount > 0 ? `${Math.round((correctCalls * 100) / evaluatedCount)}%` : '—',
+    meanBrierSkill: evaluatedCount > 0 ? (brierSkillSum / (evaluatedCount * 1000)).toFixed(3) : '—',
+  };
 }
 
 export function decodeGroupStandingsHex(hex) {
@@ -879,7 +908,7 @@ export function decodeTournamentStateHex(hex) {
     let liveElo = 0;
     let baseElo = 0;
     let formBps = 10000;
-    let outrightWinBps = 0;
+    let championProbBps = 0;
     let fatiguePct = 0;
     let suspendedCount = 0;
     if (hasDyn) {
@@ -887,7 +916,7 @@ export function decodeTournamentStateHex(hex) {
       liveElo = dv.getUint16(doff, false);
       baseElo = dv.getUint16(doff + 2, false) || liveElo;
       formBps = dv.getUint16(doff + 4, false) || 10000;
-      outrightWinBps = dv.getUint16(doff + 6, false);
+      championProbBps = dv.getUint16(doff + 6, false);
       fatiguePct = b[doff + 8];
       suspendedCount = b[doff + 9];
     }
@@ -911,16 +940,16 @@ export function decodeTournamentStateHex(hex) {
       eloDelta: liveElo - baseElo,
       formBps,
       formPct: Number((formBps / 100).toFixed(1)),
-      outrightWinBps,
-      outrightWinQuote: formatSoccerOddsFromBps(outrightWinBps),
+      championProbBps,
+      championProbPct: formatProbabilityBps(championProbBps).probPct,
       fatiguePct,
       suspendedCount,
-      isEliminated: hasDyn && outrightWinBps === 0,
+      isEliminated: hasDyn && championProbBps === 0,
     });
   }
-  const outrightLeaderboard = teams
+  const championLeaderboard = teams
     .slice()
-    .sort((a, c) => (c.outrightWinBps || 0) - (a.outrightWinBps || 0) || (c.liveElo || 0) - (a.liveElo || 0));
+    .sort((a, c) => (c.championProbBps || 0) - (a.championProbBps || 0) || (c.liveElo || 0) - (a.liveElo || 0));
 
   const fixtures = [];
   for (let f = 0; f < 31; f++) {
@@ -981,7 +1010,7 @@ export function decodeTournamentStateHex(hex) {
     lastChampionTeam,
     lastRunnerUpTeam,
     teams,
-    outrightLeaderboard,
+    championLeaderboard,
     fixtures,
     groupFixtures: fixtures.slice(0, 24),
     quarterFinals: fixtures.slice(24, 28),
@@ -1087,7 +1116,7 @@ export class LexiWorldCupClient {
     return ids.map((id) => this._rosterCache.get(id)).filter(Boolean);
   }
 
-  async fetchLiveBundle(requestedMatchId = 0) {
+  async fetchLiveBundle(requestedMatchId = 0, forecasterAddr = '') {
     await this.ensureResolved();
     if (!this.contractAddr) return null;
 
@@ -1138,30 +1167,36 @@ export class LexiWorldCupClient {
     }
 
     let highlights = [];
-    let liveOdds = null;
-    let oddsHistory = [];
+    let liveForecast = null;
+    let forecastHistory = [];
+    let forecastTally = null;
     let homeRoster = null;
     let awayRoster = null;
     if (match && match.matchId > 0) {
-      const [hlHex, oddsHex, histHex, hRos, aRos] = await Promise.all([
+      const [hlHex, fcHex, histHex, tallyHex, hRos, aRos] = await Promise.all([
         slxNodeRpc(this.rpcUrl, 'eth_call', [
           { to: this.contractAddr, data: LexiWorldCupAbi.getMatchHighlights(match.matchId) },
           'latest',
         ]).catch(() => '0x'),
         slxNodeRpc(this.rpcUrl, 'eth_call', [
-          { to: this.contractAddr, data: LexiWorldCupAbi.getLiveMatchOdds(match.matchId) },
+          { to: this.contractAddr, data: LexiWorldCupAbi.getLiveMatchForecast(match.matchId) },
           'latest',
         ]).catch(() => '0x'),
         slxNodeRpc(this.rpcUrl, 'eth_call', [
-          { to: this.contractAddr, data: LexiWorldCupAbi.getMatchOddsHistory(match.matchId) },
+          { to: this.contractAddr, data: LexiWorldCupAbi.getMatchForecastHistory(match.matchId) },
+          'latest',
+        ]).catch(() => '0x'),
+        slxNodeRpc(this.rpcUrl, 'eth_call', [
+          { to: this.contractAddr, data: LexiWorldCupAbi.getMatchForecastTally(match.matchId, forecasterAddr || ZERO_ADDR) },
           'latest',
         ]).catch(() => '0x'),
         this.getNationRoster(match.homeTeam),
         this.getNationRoster(match.awayTeam),
       ]);
       highlights = decodeMatchHighlightsHex(hlHex);
-      liveOdds = decodeLiveMatchOddsHex(oddsHex);
-      oddsHistory = decodeMatchOddsHistoryHex(histHex);
+      liveForecast = decodeLiveMatchForecastHex(fcHex);
+      forecastHistory = decodeMatchForecastHistoryHex(histHex);
+      forecastTally = decodeMatchForecastTallyHex(tallyHex);
       homeRoster = applyDynamicsToRoster(hRos, nationDynamics[match.homeTeam]);
       awayRoster = applyDynamicsToRoster(aRos, nationDynamics[match.awayTeam]);
     }
@@ -1172,8 +1207,9 @@ export class LexiWorldCupClient {
       lsmWeightsHash: weightsHash || '0x',
       latestMatchId,
       match,
-      liveOdds,
-      oddsHistory,
+      liveForecast,
+      forecastHistory,
+      forecastTally,
       highlights,
       homeRoster,
       awayRoster,
@@ -1185,7 +1221,7 @@ export class LexiWorldCupClient {
 
   async _sendWriteTx(wallet, calldata) {
     await this.ensureResolved();
-    if (!this.contractAddr) throw new Error('LexiWorldCup contract address not resolved');
+    if (!this.contractAddr) throw new Error('LexiWorldCup HFS instance not resolved');
     const myPriv = wallet?.keypair?.privateKey || wallet?.privateKey;
     if (!myPriv) throw new Error('Wallet keypair not initialized');
     const myEoa = computeAddress(myPriv).toLowerCase();
@@ -1233,5 +1269,9 @@ export class LexiWorldCupClient {
 
   async stepTournamentIfIdle(wallet) {
     return this._sendWriteTx(wallet, LexiWorldCupAbi.stepTournamentIfIdle());
+  }
+
+  async submitMatchForecast(wallet, { matchId, outcomePick }) {
+    return this._sendWriteTx(wallet, LexiWorldCupAbi.submitMatchForecast(matchId, outcomePick));
   }
 }

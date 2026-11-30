@@ -1450,25 +1450,25 @@ export const USECASE_DESCRIPTIONS = {
   'lexi-world-cup': {
     id: 'lexi-world-cup',
     icon: '⚽',
-    title: 'Lexi World Cup v2.1 — Dynamic Bayesian ELO, Tournament Form & Live Betting',
+    title: 'Lexi World Cup v2.2 — Sequential Tournament, Stochastic LSM Telemetry & Match Forecast Lab',
     href: '/lexi-world-cup.html',
     tagline:
-      'Full 31-Match Sequential World Cup Simulation (Groups A–D → Quarter-Finals → Semi-Finals → Final → Auto-Next) with Live Cross-Match FIFA ELO + xG Bayesian Updating, Tournament Form & Red-Card Suspensions, Outright Cup Probabilities, and Live EventCLOB Betting.',
+      'Full 31-Match Sequential World Cup Simulation (Groups A–D → Quarter-Finals → Semi-Finals → Final → Auto-Next) in #![no_std] Fixed-Point WASM with Stationary Cross-Match Elo + xG Form, Multi-Channel Random Upset Variance, and Non-Monetary Brier Forecast Telemetry.',
     featurePills: [
       { label: '31 Sequential Matches / Cup (0 Parallel)', tone: 'emerald' },
-      { label: 'Dynamic Cross-Match ELO + xG Form', tone: 'cyan' },
-      { label: 'Live Outright "To Win Cup" Odds', tone: 'amber' },
+      { label: 'Stationary Bayesian Elo + xG Form', tone: 'cyan' },
+      { label: 'Multi-Channel Stochastic Upset Variance', tone: 'amber' },
       { label: '1-Match Red-Card Bans & ET Fatigue', tone: 'violet' },
-      { label: 'Live Dixon-Coles & Knockout CLOB', tone: 'sky' },
-      { label: '48 World Cup Squads (864 Players)', tone: 'indigo' },
+      { label: 'Live Dixon-Coles Probability Telemetry', tone: 'sky' },
+      { label: '48 Global Squads (864 Players)', tone: 'indigo' },
     ],
     tabs: {
       codification: `
         <div class="slx-ucd-hero">
-          <div class="slx-ucd-hero-title">⚽ Perpetual Sequential World Cup with Live Cross-Match Bayesian Updating</div>
+          <div class="slx-ucd-hero-title">⚽ Perpetual Sequential World Cup with Stationary Cross-Match Dynamics &amp; Stochastic Variance</div>
           <p>
-            <code>lexi_world_cup.wasm</code> v2.1 runs a complete, uninterrupted <strong>31-match sequential World Cup</strong>—drawing <code>16</code> nations from the <code>48</code>-nation live-ELO-stratified FIFA pool (Pots 1–4) into <strong>Groups A–D</strong> (<code>24</code> matches), <strong>Quarter-Finals</strong> (<code>4</code>), <strong>Semi-Finals</strong> (<code>2</code>), and the <strong>World Cup Final</strong> (<code>1</code>), strictly <strong>one match at a time (0 parallel matches)</strong> with instant <strong>Season S+1</strong> rollover.
-            After every finished match, each nation's <strong>Live FIFA ELO</strong>, <strong>Tournament Form/Morale</strong> (<code>[86%..114%]</code>), <strong>1-match red-card suspensions</strong>, and <strong>120' Extra-Time / 33°C heat fatigue</strong> update on-chain from <code>65%</code> scoreboard result + <code>35%</code> xG share vs prior expectation—feeding directly into subsequent match probabilities, Coach AI tactics, and live <strong>To Win World Cup</strong> outright odds!
+            <code>lexi_world_cup.wasm</code> v2.2 runs a complete, uninterrupted <strong>31-match sequential World Cup</strong>—drawing <code>16</code> nations from the <code>48</code>-nation live-Elo-stratified global pool (Pots 1–4) into <strong>Groups A–D</strong> (<code>24</code> matches), <strong>Quarter-Finals</strong> (<code>4</code>), <strong>Semi-Finals</strong> (<code>2</code>), and the <strong>World Cup Final</strong> (<code>1</code>), strictly <strong>one match at a time (0 parallel matches)</strong> with instant <strong>Season S+1</strong> rollover.
+            After every finished match, each nation's <strong>Live World Elo</strong>, <strong>Tournament Form</strong>, <strong>1-match red-card suspensions</strong>, and <strong>Extra-Time / 33°C heat fatigue</strong> update from <code>65%</code> scoreboard + <code>35%</code> xG share vs prior expectation. Between seasons, <strong>Ornstein-Uhlenbeck mean reversion</strong> carries defending-champion momentum forward without long-run drift, while match-day team rhythm shocks, individual player sharpness draws, weather aerodynamics, referee profiles, and <code>7</code> stochastic PDFs preserve organic upset variance!
           </p>
         </div>
       `,
@@ -1476,16 +1476,15 @@ export const USECASE_DESCRIPTIONS = {
         <table class="slx-ucd-table">
           <thead><tr><th>Subroutine</th><th>Role</th></tr></thead>
           <tbody>
-            <tr><td><code>lexi_world_cup.wasm</code> (<code>109.7 KB</code>)</td><td>Full 31-match sequential tournament engine, cross-match Bayesian ELO + xG form + red-card suspension carryover (<code>NationDynamicsBuf</code>), live Tournament Outright probabilities, Coach AI, 3-pool stamina, and per-block Dixon-Coles odds.</td></tr>
+            <tr><td><code>lexi_world_cup.wasm</code> (<code>108.8 KB</code>)</td><td>Full 31-match sequential tournament engine, stationary cross-match Bayesian Elo + xG form + red-card suspension carryover (<code>NationDynamicsBuf</code>), live Champion &amp; match probability telemetry, and free non-monetary community Brier forecast benchmarking.</td></tr>
             <tr><td><code>vrf_beacon.wasm</code></td><td>Unbiasable 4-validator Chaum-Pedersen DLEQ + Lagrange Threshold ECVRF stepping 60 match-seconds per block and auto-chaining matches &amp; seasons inside <code>onVrfFulfilled</code>.</td></tr>
-            <tr><td><code>betting_exchange.wasm</code> + <code>event_oracle.wasm</code></td><td>100% fiat-prefunded Return-per-$1 CLOB &amp; 5-reporter BFT median oracle quoting dynamically updated <code>HOME_WIN_90</code>, <code>AWAY_WIN_90</code>, <code>OVER_25_90</code>, and knockout <code>HOME_ADVANCE</code>.</td></tr>
           </tbody>
         </table>
       `,
       verification: `
         <div class="slx-ucd-card">
-          <h4>✅ Calibrated to FIFA World Cup Benchmarks &amp; Verified for Cross-Match Slump/Surge Updating</h4>
-          <p>Verified across full 31-match sequential World Cup seasons and tournament slump scenarios (e.g., a pre-tournament favourite losing &amp; drawing opening matches drops in Live ELO, Form%, next-match win probability, and Outright Cup probability) with 0 float ops on-chain.</p>
+          <h4>✅ Verified Across 24-Season (744-Match) Anti-Drift &amp; Upset-Variance Benchmarks</h4>
+          <p>Verified across 24 consecutive 31-match World Cups (<code>744</code> sequential matches): reigning champions start the next tournament above baseline, yet multi-channel match randomness produces <code>12</code> distinct World Cup winners with zero long-run Elo drift (<code>1822 → 1819</code> mean) and <code>0</code> floating-point ops.</p>
         </div>
       `,
     },

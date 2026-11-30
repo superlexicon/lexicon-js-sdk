@@ -1569,16 +1569,16 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
 {
   const {
     POS_MASKS,
-    LWC_MARKET_LEGS,
+    FORECAST_OUTCOMES,
     LEXI_WORLD_CUP_CODE_HASH,
     LEXI_WORLD_CUP_TOPICS,
     LexiWorldCupAbi,
     estimateRoleCompatibility,
     formatPositionMask,
-    computeWorldCupMarketEventId,
-    formatSoccerOddsFromBps,
+    formatProbabilityBps,
     decodeTournamentStateHex,
     decodeNationDynamicsHex,
+    decodeMatchForecastTallyHex,
   } = await import('../src/index.js');
 
   assert.equal(LEXI_WORLD_CUP_CODE_HASH.length, 66);
@@ -1594,22 +1594,18 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
   assert.ok(fitStopperCb.spatialDrift_m > fitPoacher.spatialDrift_m * 8);
   assert.ok(fitStopperCb.clumsyFoulMult > 2.5);
 
-  const lwcAddr = '0x4eab29997d332a666c3c366217ab177cf9a7c436';
-  const eidHome = computeWorldCupMarketEventId(lwcAddr, 5, LWC_MARKET_LEGS.HOME_WIN_90);
-  const eidO25 = computeWorldCupMarketEventId(lwcAddr, 5, LWC_MARKET_LEGS.OVER_25_90);
-  const eidAdv = computeWorldCupMarketEventId(lwcAddr, 25, LWC_MARKET_LEGS.HOME_ADVANCE);
-  assert.equal(eidHome, '0xb4da65453e443869d2b83281adfdfb7a85f28d9e6fad8d23127dfab792e37e1c');
-  assert.notEqual(eidHome, eidO25);
-  assert.notEqual(eidHome, eidAdv);
-  assert.equal(formatSoccerOddsFromBps(4000).netReturnStr, '+$1.50/$1');
-  assert.equal(formatSoccerOddsFromBps(10000).netReturnStr, 'SETTLED YES');
+  assert.equal(FORECAST_OUTCOMES.HOME_WIN_90, 1);
+  assert.equal(formatProbabilityBps(4000).probPct, '40.0%');
+  assert.equal(formatProbabilityBps(10000).probPct, '100.0%');
 
   assert.ok(LexiWorldCupAbi.startExhibitionMatch(8, 9, 5, false).startsWith('0x'));
   assert.ok(LexiWorldCupAbi.stepTournamentIfIdle().startsWith('0x'));
+  assert.ok(LexiWorldCupAbi.submitMatchForecast(5, FORECAST_OUTCOMES.HOME_WIN_90).startsWith('0x'));
   assert.ok(LexiWorldCupAbi.getTournamentState().startsWith('0x'));
   assert.ok(LexiWorldCupAbi.vrfBeacon().startsWith('0x'));
-  assert.ok(LexiWorldCupAbi.getLiveMatchOdds(5).startsWith('0x'));
-  assert.ok(LexiWorldCupAbi.getMatchOddsHistory(5).startsWith('0x'));
+  assert.ok(LexiWorldCupAbi.getLiveMatchForecast(5).startsWith('0x'));
+  assert.ok(LexiWorldCupAbi.getMatchForecastHistory(5).startsWith('0x'));
+  assert.ok(LexiWorldCupAbi.getMatchForecastTally(5, '0x1111111111111111111111111111111111111111').startsWith('0x'));
   assert.ok(
     LexiWorldCupAbi.startCustomLineupMatch(40, 28, 5, false, [0, 1, 2, 10, 4, 5, 6, 7, 8, 9, 3], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]).startsWith('0x')
   );
@@ -1681,8 +1677,28 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
   assert.equal(decTourn.teams[0].eloDelta, -59);
   assert.equal(decTourn.teams[0].formPct, 95.8);
   assert.equal(decTourn.teams[0].suspendedCount, 1);
-  assert.equal(decTourn.outrightLeaderboard[0].teamId, 1);
-  assert.equal(decTourn.outrightLeaderboard[0].outrightWinBps, 2450);
+  assert.equal(decTourn.championLeaderboard[0].teamId, 1);
+  assert.equal(decTourn.championLeaderboard[0].championProbBps, 2450);
+
+  // Verify 32-byte non-monetary MatchForecastTally decoder
+  const abiTally = new Uint8Array(64 + 32);
+  const tldv = new DataView(abiTally.buffer);
+  tldv.setUint32(28, 32, false);
+  tldv.setUint32(60, 32, false);
+  tldv.setUint32(64 + 0, 12, false); // homePicks
+  tldv.setUint32(64 + 4, 5, false); // drawPicks
+  tldv.setUint32(64 + 8, 3, false); // awayPicks
+  abiTally[64 + 12] = 1; // myPick = Home
+  abiTally[64 + 13] = 1; // myEvalState = Accurate
+  tldv.setUint16(64 + 14, 5420, false);
+  tldv.setUint32(64 + 16, 4, false); // evaluatedCount
+  tldv.setUint32(64 + 20, 3, false); // correctCalls
+  tldv.setUint32(64 + 24, 3420, false); // brierSkillSum
+  const decTally = decodeMatchForecastTallyHex(bytesToHex(abiTally));
+  assert.equal(decTally.totalPicks, 20);
+  assert.equal(decTally.homeConsensusPct, 60);
+  assert.equal(decTally.accuracyRatePct, '75%');
+  assert.equal(decTally.meanBrierSkill, '0.855');
 
   // Verify 576-byte getNationDynamics() decoder
   assert.ok(LexiWorldCupAbi.getNationDynamics().startsWith('0x'));
