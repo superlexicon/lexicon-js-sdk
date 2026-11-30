@@ -1485,7 +1485,7 @@ export class LexiWorldCupClient {
       nonce,
       to: this.contractAddr,
       data: calldata,
-      gasLimit: 5_500_000n,
+      gasLimit: 20_000_000n,
       extraTargets,
     });
     const txHash = await slxNodeRpc(this.rpcUrl, 'eth_sendRawTransaction', [signed.raw]);
