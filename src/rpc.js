@@ -174,7 +174,6 @@ export const SlxSubnetManager = {
           : [
               `ws://${lanPrefix}.91:8545`,
               `ws://${lanPrefix}.92:8555`,
-              `ws://${lanPrefix}.93:8545`,
               `ws://${lanPrefix}.94:8545`,
             ],
       pubsubWsUrls: isHttps
@@ -198,7 +197,6 @@ export const SlxSubnetManager = {
               `ws://${lanPrefix}.91:8546`,
               `ws://${lanPrefix}.94:8546`,
               `ws://${lanPrefix}.92:8556`,
-              `ws://${lanPrefix}.93:8546`,
             ],
       validatorNodes:
         s1OnChain?.validatorNodes?.length
@@ -221,7 +219,6 @@ export const SlxSubnetManager = {
             : [
                 { name: 'RF node1 (.91)', blk: '28', lat: 1.30344, lon: 103.91335, url: `ws://${lanPrefix}.91:8545`, pubkeyPrefix: 'c8692b6e' },
                 { name: 'RF node2 (.92)', blk: '29', lat: 1.30285, lon: 103.91320, url: `ws://${lanPrefix}.92:8555`, pubkeyPrefix: '75c9f6e5' },
-                { name: 'RF node3 (.93)', blk: '33', lat: 1.30265, lon: 103.91218, url: `ws://${lanPrefix}.93:8545`, pubkeyPrefix: '33b12ce4' },
                 { name: 'RF node4 (.94)', blk: '35', lat: 1.30337, lon: 103.91252, url: `ws://${lanPrefix}.94:8545`, pubkeyPrefix: 'fbfc4fee' },
               ],
       ownerEoa: s1OnChain?.ownerEoa || '',
@@ -1257,6 +1254,8 @@ export async function slxNodeRpc(endpointUrl, method, params = [], timeoutMs = 1
 
   if (wsUrl.includes('node6.superlexicon.com')) {
     wsUrl = PUBLIC_SUBNET2_WSS_RPC;
+  } else if (/^ws:\/\/(192\.168\.50\.93|127\.0\.0\.1|localhost):8545\b/.test(wsUrl)) {
+    wsUrl = 'ws://192.168.50.91:8545';
   }
 
   // Automatically route public validator calls to the currently healthy TLS validator first (strictly per-subnet!)
@@ -1288,7 +1287,6 @@ export async function slxNodeRpc(endpointUrl, method, params = [], timeoutMs = 1
         peerUrls = [
           'ws://192.168.50.91:8545',
           'ws://192.168.50.92:8555',
-          'ws://192.168.50.93:8545',
           'ws://192.168.50.94:8545',
         ];
       }
