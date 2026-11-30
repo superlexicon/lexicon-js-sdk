@@ -1262,6 +1262,15 @@ async function sendSingleWsRpc(wsUrl, method, params, timeoutMs) {
 const _deadWsCooldownUntil = new Map();
 const DEAD_WS_COOLDOWN_MS = 45_000;
 
+function _notifyWalletSubmittedRawTx(rawTx, txHash, rpcUrl) {
+  try {
+    const w = typeof globalThis !== 'undefined' ? globalThis.window?.__SLX_WALLET__ : null;
+    if (w && typeof w.notifySubmittedRawTx === 'function') {
+      w.notifySubmittedRawTx({ rawTx, txHash, rpcUrl });
+    }
+  } catch (_) {}
+}
+
 export async function slxNodeRpc(endpointUrl, method, params = [], timeoutMs = 15000, opts = {}) {
   const allowFailover = opts?.allowFailover !== false;
   let wsUrl = toWsEndpoint(endpointUrl);
@@ -1330,6 +1339,9 @@ export async function slxNodeRpc(endpointUrl, method, params = [], timeoutMs = 1
     } else if (PUBLIC_SUBNET2_WSS_RPC_NODES.includes(wsUrl)) {
       _preferredPublicSubnet2WssRpc = wsUrl;
     }
+    if (method === 'eth_sendRawTransaction' && res) {
+      _notifyWalletSubmittedRawTx(params?.[0], res, wsUrl);
+    }
     return res;
   } catch (primaryErr) {
     // IMPORTANT: A JSON-RPC application error (e.g. VM revert `Call failed` on an optional HFS view probe)
@@ -1371,6 +1383,9 @@ export async function slxNodeRpc(endpointUrl, method, params = [], timeoutMs = 1
           } else if (isPublicSubnet2Target) {
             _preferredPublicSubnet2WssRpc = cand;
             SlxHfsCache.save({ rpcUrl: cand });
+          }
+          if (method === 'eth_sendRawTransaction' && res) {
+            _notifyWalletSubmittedRawTx(params?.[0], res, cand);
           }
           return res;
         } catch (candErr) {

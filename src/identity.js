@@ -22,6 +22,7 @@ import {
   generatePrivateKeyHex,
   deriveKeypairInfo,
   signOrderedLexiconTx,
+  getSignedTxMetadata,
 } from './crypto.js';
 import {
   ZERO_ADDR,
@@ -49,6 +50,30 @@ import { slxWaitForReceipt } from './events.js';
 const STORAGE_KEY_WALLET = 'slx_wallet_keypair_v1';
 const STORAGE_KEY_UNIFIED_IDENTITIES = 'slx_unified_identities_v1';
 const STORAGE_KEY_PREFERRED_NICKNAMES = 'slx_preferred_nicknames_v1';
+const STORAGE_KEY_TX_JOURNAL = 'slx_identity_tx_journal_v1';
+const IDENTITY_EXECUTE_SELECTOR = bytesToHex(selectorBytes('execute(address,bytes)'), true).toLowerCase();
+
+export function decodeIdentityExecuteCalldata(dataHex) {
+  const clean = String(dataHex || '').toLowerCase();
+  if (!clean.startsWith(IDENTITY_EXECUTE_SELECTOR) || clean.length < 202) {
+    return null;
+  }
+  try {
+    const innerTargetAddr = '0x' + clean.slice(34, 74);
+    const offsetBytes = parseInt(clean.slice(74, 138), 16);
+    if (!Number.isFinite(offsetBytes) || offsetBytes < 64) return null;
+    const lenStart = 10 + offsetBytes * 2;
+    if (clean.length < lenStart + 64) return null;
+    const dataLen = parseInt(clean.slice(lenStart, lenStart + 64), 16);
+    if (!Number.isFinite(dataLen) || dataLen < 0) return null;
+    const payloadStart = lenStart + 64;
+    const innerDataHex = '0x' + clean.slice(payloadStart, payloadStart + dataLen * 2);
+    const innerSelector = dataLen >= 4 ? '0x' + clean.slice(payloadStart, payloadStart + 8) : '0x';
+    return { innerTargetAddr, innerDataHex, innerSelector };
+  } catch (_) {
+    return null;
+  }
+}
 const IDENTITY_VERIFY_TTL_MS = 15_000;
 const PROFILE_VAULT_HFS_SENTINEL = '0x0000000000000000000000000000000050524f46';
 const BYTECODE_STORE_SYS_ADDR = '0x0000000000000000000000000000000000000100';
@@ -263,6 +288,8 @@ export class SlxWalletManager {
     this.keypair = privateKey
       ? { ...deriveKeypairInfo(privateKey), source: 'imported' }
       : this._loadOrCreate();
+    this._receiptTrackers = new Set();
+    this.txHistory = this._loadTxJournal(this.keypair.address);
   }
 
   async awaitRegistrySeal(
@@ -1400,6 +1427,7 @@ export class SlxWalletManager {
     this.keypair = { ...deriveKeypairInfo(freshPriv), source: 'generated' };
     this._verifiedCache.clear();
     this.lastClearedIdentityNotice = null;
+    this.txHistory = this._loadTxJournal(this.keypair.address);
     this._save(this.keypair);
     this._emit();
     return this.keypair;
@@ -1417,6 +1445,7 @@ export class SlxWalletManager {
     this.keypair = { ...derived, source: 'imported' };
     this._verifiedCache.clear();
     this.lastClearedIdentityNotice = null;
+    this.txHistory = this._loadTxJournal(derived.address);
     if (importedIdentity?.nickname) {
       this.setPreferredNickname(importedIdentity.nickname, derived.address);
     }
@@ -1430,6 +1459,38 @@ export class SlxWalletManager {
     this._save(this.keypair);
     this._emit();
     return this.keypair;
+  }
+
+  _loadTxJournal(eoaAddr = this.keypair?.address) {
+    const k = String(eoaAddr || '').toLowerCase();
+    if (!k || typeof localStorage === 'undefined') return [];
+    try {
+      const map = JSON.parse(localStorage.getItem(STORAGE_KEY_TX_JOURNAL) || '{}');
+      const list = Array.isArray(map[k]) ? map[k] : [];
+      return list.slice(0, 160);
+    } catch (_) {
+      return [];
+    }
+  }
+
+  _saveTxJournal(eoaAddr = this.keypair?.address, entries = this.txHistory) {
+    const k = String(eoaAddr || '').toLowerCase();
+    if (!k || typeof localStorage === 'undefined') return;
+    try {
+      const map = JSON.parse(localStorage.getItem(STORAGE_KEY_TX_JOURNAL) || '{}');
+      map[k] = (entries || []).slice(0, 160).map((e) => {
+        // Keep persisted localStorage lean by omitting huge rawTx blobs (>512 chars)
+        const slimRaw = e.rawTx && String(e.rawTx).length <= 512 ? e.rawTx : '';
+        return { ...e, rawTx: slimRaw };
+      });
+      const eoaKeys = Object.keys(map);
+      if (eoaKeys.length > 12) {
+        for (const oldEoa of eoaKeys.slice(0, eoaKeys.length - 12)) {
+          delete map[oldEoa];
+        }
+      }
+      localStorage.setItem(STORAGE_KEY_TX_JOURNAL, JSON.stringify(map));
+    } catch (_) {}
   }
 
   nextNonce(addrHex) {
@@ -1449,27 +1510,144 @@ export class SlxWalletManager {
     dataHex = '0x',
     blockNumber = 0,
     nonce = null,
+    appId = '',
+    appTitle = '',
+    extraTargets = [],
+    pending = false,
+    ok = true,
   }) {
+    if (!txHash) return null;
+    const cleanHash = String(txHash).toLowerCase();
+    const signedMeta = getSignedTxMetadata(cleanHash) || getSignedTxMetadata(rawTx);
+    const effDataHex =
+      dataHex && dataHex !== '0x' ? dataHex : signedMeta?.dataHex || '0x';
+    const execDecoded = decodeIdentityExecuteCalldata(effDataHex);
+    const appCtx =
+      typeof globalThis !== 'undefined' && globalThis.window?.__SLX_CURRENT_APP__
+        ? globalThis.window.__SLX_CURRENT_APP__
+        : null;
+    const effAppId = appId || signedMeta?.appId || appCtx?.appId || '';
+    const effAppTitle = appTitle || signedMeta?.appTitle || appCtx?.appTitle || '';
+    const effTo = to || (signedMeta?.to ? signedMeta.to : '(deploy)');
+    const effTargets = Array.from(
+      new Set(
+        [
+          ...(extraTargets || []),
+          ...(signedMeta?.extraTargets || []),
+          execDecoded?.innerTargetAddr || '',
+        ]
+          .filter(Boolean)
+          .map((x) => String(x).toLowerCase())
+      )
+    );
+
+    const existingIdx = this.txHistory.findIndex(
+      (x) => String(x.txHash || '').toLowerCase() === cleanHash
+    );
+    const prev = existingIdx >= 0 ? this.txHistory[existingIdx] : null;
+
     const entry = {
-      txHash,
-      rawTx,
-      nonce: nonce !== null ? nonce : this.nextNonce(from || this.keypair.address),
-      from: from || this.keypair.address,
-      to: to || '(deploy)',
-      contractLabel,
-      fnLabel,
-      selector: String(dataHex || '0x').slice(0, 10),
+      txHash: cleanHash,
+      rawTx: rawTx || prev?.rawTx || '',
+      nonce:
+        nonce !== null && nonce !== undefined
+          ? nonce
+          : signedMeta?.nonce ?? prev?.nonce ?? this.nextNonce(from || this.keypair.address),
+      from: String(from || signedMeta?.from || prev?.from || this.keypair.address).toLowerCase(),
+      to: effTo !== '(deploy)' ? effTo : prev?.to || '(deploy)',
+      contractLabel:
+        contractLabel && contractLabel !== 'AutoCaptured'
+          ? contractLabel
+          : prev?.contractLabel || contractLabel || 'HFS Contract',
+      fnLabel:
+        fnLabel && fnLabel !== 'call' ? fnLabel : prev?.fnLabel || fnLabel || 'execute',
+      selector: String(effDataHex || '0x').slice(0, 10).toLowerCase(),
+      innerTargetAddr: execDecoded?.innerTargetAddr || prev?.innerTargetAddr || '',
+      innerSelector: execDecoded?.innerSelector || prev?.innerSelector || '',
+      extraTargets: effTargets.length ? effTargets : prev?.extraTargets || [],
+      appId: effAppId || prev?.appId || '',
+      appTitle: effAppTitle || prev?.appTitle || '',
       rc: 0,
-      ok: true,
+      ok: ok !== undefined ? ok : prev?.ok ?? true,
+      pending: blockNumber > 0 ? false : Boolean(pending && !(prev?.blockNumber > 0)),
       returnHex: '0x',
-      blockNumber,
-      timestamp: new Date().toLocaleTimeString(),
+      blockNumber: Number(blockNumber || prev?.blockNumber || 0),
+      createdAtMs: prev?.createdAtMs || signedMeta?.signedAtMs || Date.now(),
+      timestamp: prev?.timestamp || new Date().toLocaleTimeString(),
     };
+
+    if (existingIdx >= 0) {
+      this.txHistory.splice(existingIdx, 1);
+    }
     this.txHistory.unshift(entry);
-    if (this.txHistory.length > 35) this.txHistory.length = 35;
+    if (this.txHistory.length > 160) this.txHistory.length = 160;
+    this._saveTxJournal(this.keypair.address, this.txHistory);
     saveCachedSignedTx(entry);
     this._emit();
     return entry;
+  }
+
+  notifySubmittedRawTx({ rawTx = '', txHash = '', rpcUrl = '' } = {}) {
+    const cleanHash = String(txHash || '').toLowerCase();
+    if (!cleanHash.startsWith('0x') || cleanHash.length !== 66) return;
+    const meta = getSignedTxMetadata(cleanHash) || getSignedTxMetadata(rawTx);
+    if (!meta) return;
+
+    const myEoa = String(this.keypair?.address || '').toLowerCase();
+    const myId = String(this.getIdentityRecord()?.identityAddr || '').toLowerCase();
+    const touchesUser =
+      meta.from === myEoa ||
+      (myId &&
+        myId !== ZERO_ADDR &&
+        (meta.to === myId || (meta.extraTargets || []).includes(myId)));
+    if (!touchesUser) return;
+
+    const execDecoded = decodeIdentityExecuteCalldata(meta.dataHex);
+    const targetForLabel = execDecoded?.innerTargetAddr || meta.to || '';
+    const selForLabel =
+      execDecoded?.innerSelector && execDecoded.innerSelector !== '0x'
+        ? execDecoded.innerSelector
+        : String(meta.dataHex || '0x').slice(0, 10);
+
+    this.recordExternalRpcTx({
+      txHash: cleanHash,
+      rawTx,
+      from: meta.from,
+      to: meta.to || '(deploy)',
+      contractLabel: 'AutoCaptured',
+      fnLabel: selForLabel && selForLabel.length === 10 ? `tx(${selForLabel})` : 'call',
+      dataHex: meta.dataHex || '0x',
+      nonce: meta.nonce,
+      appId: meta.appId || '',
+      appTitle: meta.appTitle || '',
+      extraTargets: [targetForLabel, ...(meta.extraTargets || [])].filter(Boolean),
+      pending: true,
+    });
+
+    if (rpcUrl && !this._receiptTrackers.has(cleanHash)) {
+      this._receiptTrackers.add(cleanHash);
+      slxWaitForReceipt((m, p) => slxNodeRpc(rpcUrl, m, p), cleanHash, {
+        timeoutMs: 45_000,
+        fallbackPollMs: 450,
+      })
+        .then((rcpt) => {
+          if (!rcpt) return;
+          const blk = Number(BigInt(rcpt.blockNumber || '0x0'));
+          const ok = rcpt.status === '0x1';
+          const cur = this.txHistory.find((x) => x.txHash === cleanHash);
+          if (cur) {
+            cur.blockNumber = blk || cur.blockNumber;
+            cur.pending = false;
+            cur.ok = ok;
+            this._saveTxJournal(this.keypair.address, this.txHistory);
+            this._emit();
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          this._receiptTrackers.delete(cleanHash);
+        });
+    }
   }
 
   async fetchHfsAssociations({ rpcUrl = getDefaultNodeWsUrl(), identityAddr = null } = {}) {
@@ -2006,7 +2184,7 @@ export function decodeHfsInstancesSliceHex(hex) {
 
 const _creatorNickCache = new Map();
 
-export const SUBNET1_HFS_REGISTRY_ADDRESS = '0xe1dc7648205c3704eba81797325e6163a9404d64';
+export const SUBNET1_HFS_REGISTRY_ADDRESS = '0xb0e0bd39e3c168e9650e0212a5eeac7220b921f4';
 
 export async function fetchRegisteredHfsByType(
   typeName,

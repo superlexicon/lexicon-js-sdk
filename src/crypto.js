@@ -573,6 +573,57 @@ function signLexiconTxSingle({
   return bytesToHex(rawTx, true);
 }
 
+const _signedTxMetaMap = new Map();
+
+function _recordSignedTxMeta(txHashHex, { privateKey, nonce, to, data, extraTargets }) {
+  if (!txHashHex || !privateKey) return;
+  try {
+    const cleanHash = String(txHashHex).toLowerCase();
+    const from = computeAddress(privateKey).toLowerCase();
+    const toClean = to ? String(to).toLowerCase() : null;
+    const dataHex = typeof data === 'string' ? data : bytesToHex(data || new Uint8Array(0), true);
+    const targets = Array.from(
+      new Set([toClean, ...(extraTargets || [])].filter(Boolean).map((a) => String(a).toLowerCase()))
+    );
+    const appCtx =
+      typeof globalThis !== 'undefined' && globalThis.window?.__SLX_CURRENT_APP__
+        ? globalThis.window.__SLX_CURRENT_APP__
+        : null;
+    const pageSlug =
+      appCtx?.appId ||
+      (typeof globalThis !== 'undefined' && globalThis.document?.body?.dataset?.slxAppSlug) ||
+      '';
+    _signedTxMetaMap.set(cleanHash, {
+      txHash: cleanHash,
+      from,
+      to: toClean,
+      nonce: Number(BigInt(nonce || 0n)),
+      dataHex,
+      extraTargets: targets,
+      appId: pageSlug,
+      appTitle: appCtx?.appTitle || '',
+      signedAtMs: Date.now(),
+    });
+    if (_signedTxMetaMap.size > 256) {
+      const oldest = _signedTxMetaMap.keys().next().value;
+      if (oldest) _signedTxMetaMap.delete(oldest);
+    }
+  } catch (_) {}
+}
+
+export function getSignedTxMetadata(txHashOrRawHex) {
+  if (!txHashOrRawHex) return null;
+  const s = String(txHashOrRawHex).toLowerCase();
+  if (_signedTxMetaMap.has(s)) return _signedTxMetaMap.get(s);
+  if (s.length > 66) {
+    try {
+      const h = computeRawTxHash(s);
+      return _signedTxMetaMap.get(h) || null;
+    } catch (_) {}
+  }
+  return null;
+}
+
 /**
  * Sign a SuperLexicon zero-gas transaction AND optionally enforce canonical intra-block `txHash`
  * ordering (`txHash > lowerBoundHashHex`) via `salt` so dependent transactions execute sequentially
@@ -610,7 +661,9 @@ export function signOrderedLexiconTx({
       extraTargets,
       legacyRlp: useLegacy,
     });
-    return { raw, txHash: computeRawTxHash(raw), saltUsed: 0n, gasLimitUsed: useLegacy ? baseGas : 0n };
+    const txHash = computeRawTxHash(raw);
+    _recordSignedTxMeta(txHash, { privateKey, nonce, to, data, extraTargets });
+    return { raw, txHash, saltUsed: 0n, gasLimitUsed: useLegacy ? baseGas : 0n };
   }
 
   let best = null;
@@ -641,7 +694,10 @@ export function signOrderedLexiconTx({
       if (valid >= candidatePool) break;
     }
   }
-  if (best) return best;
+  if (best) {
+    _recordSignedTxMeta(best.txHash, { privateKey, nonce, to, data, extraTargets });
+    return best;
+  }
 
   const fallback = signLexiconTxSingle({
     privateKey,
@@ -656,7 +712,9 @@ export function signOrderedLexiconTx({
     extraTargets,
     legacyRlp: useLegacy,
   });
-  return { raw: fallback, txHash: computeRawTxHash(fallback), saltUsed: 0n, gasLimitUsed: useLegacy ? baseGas : 0n };
+  const fallbackHash = computeRawTxHash(fallback);
+  _recordSignedTxMeta(fallbackHash, { privateKey, nonce, to, data, extraTargets });
+  return { raw: fallback, txHash: fallbackHash, saltUsed: 0n, gasLimitUsed: useLegacy ? baseGas : 0n };
 }
 
 /**
@@ -667,5 +725,9 @@ export function signLexiconTx(txParams) {
   if (txParams && txParams.lowerBoundHashHex) {
     return signOrderedLexiconTx(txParams).raw;
   }
-  return signLexiconTxSingle(txParams);
+  const raw = signLexiconTxSingle(txParams);
+  if (txParams?.privateKey) {
+    _recordSignedTxMeta(computeRawTxHash(raw), txParams);
+  }
+  return raw;
 }

@@ -51,6 +51,10 @@ import {
   decodeActiveBookSnapshotHex,
   decodeFuturesSliceHex,
 } from '../ride-exchange.js';
+import {
+  fetchUnifiedIdentityTxHistory,
+  renderTxHistoryByUseCaseHtml,
+} from './identity-tx-history.js';
 
 function decodeDexOrderHex(hex) {
   if (!hex || hex === '0x') return null;
@@ -204,6 +208,9 @@ export function createIdentityHoldingsTabController({
     equityHoldings: [],
     protocolHoldings: [],
     whitelistedCount: 0,
+    txSummary: { items: [], groups: [], totalCount: 0, activeUseCaseCount: 0, totalInflowUnits: 0, totalOutflowUnits: 0 },
+    txAppFilter: 'all',
+    showRawTxDetails: false,
   };
 
   async function hydrateFaucetManifestState() {
@@ -444,7 +451,7 @@ export function createIdentityHoldingsTabController({
 
   let refreshSeq = 0;
 
-  async function refresh({ force = false } = {}) {
+  async function refresh({ force = false, scanOlderBlocks = 0 } = {}) {
     await hydrateFaucetManifestState().catch(() => {});
     const rpcUrlForVerify = getRpcUrl();
     let idRec = wallet.getIdentityRecord();
@@ -464,6 +471,24 @@ export function createIdentityHoldingsTabController({
       state.equityHoldings = [];
       state.protocolHoldings = [];
       state.whitelistedCount = 0;
+      if (wallet.txHistory?.length) {
+        const { manifest } = await SlxHfsCache.hydrateWithManifest().catch(() => ({ manifest: null }));
+        state.txSummary = await fetchUnifiedIdentityTxHistory({
+          rpcUrl: rpcUrlForVerify,
+          wallet,
+          myId: '',
+          manifest,
+        }).catch(() => state.txSummary);
+      } else {
+        state.txSummary = {
+          items: [],
+          groups: [],
+          totalCount: 0,
+          activeUseCaseCount: 0,
+          totalInflowUnits: 0,
+          totalOutflowUnits: 0,
+        };
+      }
       requestRender();
       return;
     }
@@ -1018,12 +1043,28 @@ export function createIdentityHoldingsTabController({
         return (b.hasActive ? 1 : 0) - (a.hasActive ? 1 : 0);
       });
 
+      const txSummary = await fetchUnifiedIdentityTxHistory({
+        rpcUrl,
+        wallet,
+        myId,
+        manifest,
+        regDexClobs,
+        regCharters,
+        regAssetLedgers,
+        regPusdPools,
+        canonicalPusdAddr,
+        canonicalPusdDecimals: state.canonicalPusdDecimals,
+        ledgerMetaByAddr: _ledgerMetaMemCache,
+        scanOlderBlocks,
+      }).catch(() => state.txSummary);
+
       if (mySeq !== refreshSeq) return;
 
       state.escrowedPusdUnits = totalEscrowedPusdUnits;
       state.fiatHoldings = fiatHoldings;
       state.equityHoldings = equityHoldings;
       state.protocolHoldings = protocolHoldings;
+      state.txSummary = txSummary;
       state.loadedForIdentity = myId;
       state.lastLoadedAt = Date.now();
     } catch (_) {
@@ -1067,14 +1108,21 @@ export function createIdentityHoldingsTabController({
         `<span style="padding:0.2rem 0.52rem;border-radius:999px;background:rgba(168,85,247,0.15);border:1px solid rgba(192,132,252,0.45);color:#e9d5ff;font-family:monospace;font-size:0.7rem;font-weight:700;">${p.icon} ${esc(p.headline)}</span>`
       );
     }
+    const txCount = state.txSummary?.totalCount || 0;
+    const txApps = state.txSummary?.activeUseCaseCount || 0;
+    if (txCount > 0) {
+      chips.push(
+        `<span style="padding:0.2rem 0.52rem;border-radius:999px;background:rgba(217,70,239,0.15);border:1px solid rgba(232,121,249,0.45);color:#f5d0fe;font-family:monospace;font-size:0.7rem;font-weight:700;">📜 ${txCount} Tx${txCount === 1 ? '' : 's'} (${txApps} App${txApps === 1 ? '' : 's'})</span>`
+      );
+    }
 
     return `
       <div class="slx-panel-box" style="border-color:rgba(56,189,248,0.42);">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
           <div>
-            <strong style="color:#7dd3fc;font-size:0.82rem;">💼 Unified PaperUSD (<code>PUSD</code>) Wallet, Escrows &amp; Holdings</strong>
+            <strong style="color:#7dd3fc;font-size:0.82rem;">💼 Unified PaperUSD (<code>PUSD</code>) Wallet, Escrows &amp; Activity</strong>
             <div style="font-size:0.69rem;color:#94a3b8;margin-top:1px;">
-              Single canonical <code>PUSD</code> balance + smart-contract escrows for Identity <code>${shortHex(idRec.identityAddr)}</code>
+              Single canonical <code>PUSD</code> balance, smart-contract escrows &amp; per-app transaction history for Identity <code>${shortHex(idRec.identityAddr)}</code>
             </div>
           </div>
           <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
@@ -1085,6 +1133,9 @@ export function createIdentityHoldingsTabController({
             }
             <button type="button" class="slx-mini-btn sky" data-hld-open-tab="holdings">
               💼 Wallet &amp; Escrows →
+            </button>
+            <button type="button" class="slx-mini-btn" data-hld-open-tab="txs">
+              📜 Activity by App${txCount > 0 ? ` (${txCount})` : ''} →
             </button>
           </div>
         </div>
@@ -1133,6 +1184,8 @@ export function createIdentityHoldingsTabController({
     const showFiatSec = state.categoryFilter === 'all' || state.categoryFilter === 'fiat';
     const showEqSec = state.categoryFilter === 'all' || state.categoryFilter === 'equity';
     const showProtoSec = state.categoryFilter === 'all' || state.categoryFilter === 'protocols';
+    const showActivitySec = state.categoryFilter === 'all' || state.categoryFilter === 'activity';
+    const txTotalCount = state.txSummary?.totalCount || 0;
 
     return `
       <div class="slx-panel-box">
@@ -1192,6 +1245,7 @@ export function createIdentityHoldingsTabController({
             <button type="button" class="slx-mini-btn ${state.categoryFilter === 'fiat' ? 'sky' : ''}" data-hld-cat="fiat">💵 Canonical PUSD (${shownFiat.length})</button>
             <button type="button" class="slx-mini-btn ${state.categoryFilter === 'protocols' ? 'sky' : ''}" data-hld-cat="protocols">🔒 Escrows &amp; Positions (${activeProtoCount})</button>
             <button type="button" class="slx-mini-btn ${state.categoryFilter === 'equity' ? 'sky' : ''}" data-hld-cat="equity">📈 Equity &amp; Assets (${activeEqCount})</button>
+            <button type="button" class="slx-mini-btn ${state.categoryFilter === 'activity' ? 'sky' : ''}" data-hld-cat="activity">📜 Activity by App (${txTotalCount})</button>
           </div>
           <label style="font-size:0.69rem;color:#cbd5e1;display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-family:monospace;">
             <input type="checkbox" id="slxChkShowZeroBalances" ${state.showZeroBalances ? 'checked' : ''} />
@@ -1351,11 +1405,71 @@ export function createIdentityHoldingsTabController({
       `
           : ''
       }
+      ${
+        showActivitySec
+          ? renderTxHistoryByUseCaseHtml({
+              txSummary: state.txSummary,
+              selectedAppFilter: state.txAppFilter,
+              showRawTechDetails: state.showRawTxDetails,
+              loading: state.loading,
+            })
+          : ''
+      }
+    `;
+  }
+
+  function renderActivityTabHtml() {
+    const idRec = wallet.getIdentityRecord();
+    return `
+      <div class="slx-panel-box">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+          <div>
+            <strong style="color:#7dd3fc;font-size:0.83rem;">🗂️ Sovereign Identity Activity Organized per Use Case / App</strong>
+            <div style="font-size:0.7rem;color:#94a3b8;margin-top:2px;">
+              ${
+                idRec?.identityAddr
+                  ? `Showing live Subnet 1 receipts &amp; cross-app activity for Identity <code>${idRec.identityAddr}</code> (${esc(idRec.nickname || 'You')}).`
+                  : `Showing signed transactions for keypair <code>${shortHex(wallet.keypair?.address || '')}</code> — deploy your Identity HFS to track protocol settlements &amp; PUSD flows.`
+              }
+            </div>
+          </div>
+          <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
+            <button type="button" class="slx-mini-btn sky" data-hld-open-tab="holdings">
+              💼 Balances &amp; Escrows →
+            </button>
+            <button type="button" class="slx-mini-btn" id="slxBtnRefreshHoldings" ${state.loading ? 'disabled' : ''}>
+              ${state.loading ? '⏳ Syncing…' : '↻ Sync On-Chain'}
+            </button>
+          </div>
+        </div>
+      </div>
+      ${renderTxHistoryByUseCaseHtml({
+        txSummary: state.txSummary,
+        selectedAppFilter: state.txAppFilter,
+        showRawTechDetails: state.showRawTxDetails,
+        loading: state.loading,
+      })}
     `;
   }
 
   function wireEvents(modalEl) {
     if (!modalEl) return;
+
+    modalEl.querySelectorAll('[data-tx-app-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.txAppFilter = btn.getAttribute('data-tx-app-filter') || 'all';
+        requestRender();
+      });
+    });
+
+    modalEl.querySelector('#slxTxShowRawChk')?.addEventListener('change', (ev) => {
+      state.showRawTxDetails = Boolean(ev.currentTarget.checked);
+      requestRender();
+    });
+
+    modalEl.querySelector('#slxBtnScanOlderTxBlocks')?.addEventListener('click', () => {
+      refresh({ force: true, scanOlderBlocks: 5600 });
+    });
 
     modalEl.querySelectorAll('[data-hld-open-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1508,6 +1622,7 @@ export function createIdentityHoldingsTabController({
     refresh,
     renderCompactSummaryCardHtml,
     renderHtml,
+    renderActivityTabHtml,
     wireEvents,
   };
 }

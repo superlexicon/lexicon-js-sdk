@@ -105,6 +105,7 @@ export function encodeRlpBytes(item: unknown): Uint8Array;
 export function computeRawTxHash(rawTxHex: string): string;
 export function signOrderedLexiconTx(params: SignLexiconTxParams): OrderedSignedTx;
 export function signLexiconTx(params: SignLexiconTxParams): string;
+export function getSignedTxMetadata(txHashOrRawHex: string): Record<string, any> | null;
 
 // abi
 export const ZERO_ADDR: string;
@@ -343,7 +344,12 @@ export class SlxWalletManager {
   generateNewKeypair(): KeypairInfo;
   importPrivateKey(inputStr: string): KeypairInfo;
   recordExternalRpcTx(entry: Record<string, any>): any;
+  notifySubmittedRawTx(opts?: { rawTx?: string; txHash?: string; rpcUrl?: string }): void;
 }
+
+export function decodeIdentityExecuteCalldata(
+  dataHex: string
+): { innerTargetAddr: string; innerDataHex: string; innerSelector: string } | null;
 
 export const HFS_TYPES: Record<string, any>;
 export function encodeHfsTypeId(typeName: string): string;

@@ -759,7 +759,7 @@ export function mountSlxWalletHeader({
       renderModal();
       if (activeTab === 'whitelist') refreshWalletAssocList();
       else if (activeTab === 'security') securityCtrl.refresh();
-      else if (activeTab === 'holdings') holdingsCtrl.refresh({ force: true });
+      else if (activeTab === 'holdings' || activeTab === 'txs') holdingsCtrl.refresh({ force: true });
     },
   });
 
@@ -798,9 +798,13 @@ export function mountSlxWalletHeader({
     dotEl?.classList.toggle('spectator', !deployedNow);
     if (iconEl) iconEl.textContent = deployedNow ? '🪪' : '👁️';
 
+    const totalUnifiedTxCount = Math.max(
+      wallet.txHistory.length,
+      holdingsCtrl.state.txSummary?.totalCount || 0
+    );
     const txBadgeEl = wrap.querySelector('#slxTxCountBadge');
     if (txBadgeEl) {
-      txBadgeEl.textContent = `${wallet.txHistory.length} Tx${wallet.txHistory.length === 1 ? '' : 's'}`;
+      txBadgeEl.textContent = `${totalUnifiedTxCount} Tx${totalUnifiedTxCount === 1 ? '' : 's'}`;
     }
 
     if (!modal.classList.contains('is-open')) return;
@@ -843,7 +847,7 @@ export function mountSlxWalletHeader({
             🛡️ HFS Whitelist &amp; Spam${wlSpam.length ? ` (${wlSpam.length}⚠️)` : wlValid.length ? ` (${wlValid.length})` : ''}
           </button>
           <button type="button" class="slx-tab-btn ${activeTab === 'txs' ? 'active' : ''}" data-slx-tab="txs">
-            📡 Live Signed Txs (${wallet.txHistory.length})
+            📜 Activity by App (${totalUnifiedTxCount})
           </button>
         </div>
 
@@ -1074,35 +1078,7 @@ export function mountSlxWalletHeader({
                   ? holdingsCtrl.renderHtml()
                   : activeTab === 'security'
                     ? securityCtrl.renderHtml()
-                    : `
-            <div class="slx-panel-box">
-              <strong style="color:#6ee7b7;font-size:0.82rem;">📜 Live Signed EIP-155 Transactions on Subnet 1 (<code>${cachedRpc}</code>)</strong>
-              <div style="display:flex;flex-direction:column;gap:0.45rem;max-height:320px;overflow-y:auto;">
-                ${
-                  wallet.txHistory
-                    .map(
-                      (tx) => `
-                  <div class="slx-tx-item">
-                    <div style="display:flex;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;">
-                      <span style="color:#6ee7b7;font-weight:700;">✓ ${escapeHtmlText(tx.contractLabel)}.${escapeHtmlText(tx.fnLabel)} <span style="color:#94a3b8;">(${tx.selector})</span></span>
-                      <span style="color:#fcd34d;">Blk #${tx.blockNumber} • Nonce #${tx.nonce}</span>
-                    </div>
-                    <div style="color:#cbd5e1;display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
-                      <span>txHash: <strong style="color:#7dd3fc;">${shortHex(tx.txHash, 12, 8)}</strong></span>
-                      <div style="display:inline-flex;align-items:center;gap:0.35rem;">
-                        <button type="button" class="slx-mini-btn" data-copy="${escapeHtmlText(tx.txHash)}" style="padding:0.16rem 0.45rem;font-size:0.65rem;">Copy Hash</button>
-                        <a href="/?tx=${encodeURIComponent(tx.txHash)}#slide-4" class="slx-mini-btn sky" data-verify-tx="${escapeHtmlText(tx.txHash)}" style="padding:0.16rem 0.5rem;font-size:0.65rem;text-decoration:none;">🔍 Verify in Explorer ↗</a>
-                      </div>
-                    </div>
-                  </div>
-                `
-                    )
-                    .join('') ||
-                  `<div style="color:#94a3b8;">Submit any live transaction in the app to inspect its signed EIP-155 RLP payload and Subnet 1 block receipt.</div>`
-                }
-              </div>
-            </div>
-          `
+                    : holdingsCtrl.renderActivityTabHtml()
           }
         </div>
       </div>
@@ -1120,15 +1096,15 @@ export function mountSlxWalletHeader({
           refreshWalletAssocList();
         } else if (activeTab === 'security') {
           securityCtrl.refresh();
-        } else if (activeTab === 'holdings' || activeTab === 'wallet') {
-          holdingsCtrl.refresh({ force: activeTab === 'holdings' });
+        } else if (activeTab === 'holdings' || activeTab === 'wallet' || activeTab === 'txs') {
+          holdingsCtrl.refresh({ force: activeTab === 'holdings' || activeTab === 'txs' });
         }
       });
     });
     if (activeTab === 'security') {
       securityCtrl.wireEvents(modal);
     }
-    if (activeTab === 'holdings' || activeTab === 'wallet') {
+    if (activeTab === 'holdings' || activeTab === 'wallet' || activeTab === 'txs') {
       holdingsCtrl.wireEvents(modal);
     }
     modal.querySelector('#slxBtnRefreshWlModal')?.addEventListener('click', () => {
@@ -1360,6 +1336,7 @@ export function mountSlxWalletHeader({
     statusBanner = '';
     modal.classList.add('is-open');
     renderModal();
+    holdingsCtrl.refresh({ force: true });
   });
 
   wallet.onChange(() => {
@@ -1371,13 +1348,14 @@ export function mountSlxWalletHeader({
     renderModal();
   });
 
-  // Proactively verify cached Identity HFS against live blockchain on mount (clears stale pre-reset identities immediately!)
+  // Proactively verify cached Identity HFS & hydrate per-app transaction badge on mount!
   Promise.resolve()
     .then(() => SlxHfsCache.hydrateWithManifest())
     .then(({ cache }) => {
       const rpcUrl = cache?.rpcUrl || getDefaultNodeWsUrl();
       return wallet.resolveVerifiedIdentity?.(rpcUrl);
     })
+    .then(() => holdingsCtrl.refresh({ force: false }))
     .catch(() => {});
 
   return { refresh: renderModal };
@@ -3830,9 +3808,12 @@ const APP_ID_ALIASES = {
  */
 export function mountSlxUnifiedHeader({
   mountContainer = null,
+  mountId = '',
   wallet = null,
-  activeAppId = 'deck',
-  title = 'SuperLexicon — Blockchain 3.0 & Decentralized Apps',
+  activeAppId = '',
+  appId = '',
+  title = '',
+  appTitle = '',
   subtitle = 'Infrastructure-Free Radio Mesh • Zero Gas, Zero ISPs • Hardware-Native Autonomous Ecosystem',
   logoSrc = undefined,
   logoHref = '/',
@@ -3849,6 +3830,9 @@ export function mountSlxUnifiedHeader({
   mobileElements = [],
   appsList = SLX_PLATFORM_APPS,
 } = {}) {
+  const effectiveAppId = activeAppId || appId || 'deck';
+  const effectiveTitle =
+    title || appTitle || 'SuperLexicon — Blockchain 3.0 & Decentralized Apps';
   const slidesMode = isSlidesDeployment();
   const effectiveLogoSrc =
     logoSrc !== undefined
@@ -3869,6 +3853,9 @@ export function mountSlxUnifiedHeader({
   injectSlxUiStyles();
 
   let host = mountContainer;
+  if (!host && mountId) {
+    host = document.getElementById(mountId);
+  }
   if (!host) {
     host = document.getElementById('slxUnifiedHeaderMount');
   }
@@ -3880,7 +3867,10 @@ export function mountSlxUnifiedHeader({
 
   host.innerHTML = '';
 
-  const canonicalActiveId = APP_ID_ALIASES[activeAppId] || activeAppId;
+  const canonicalActiveId = APP_ID_ALIASES[effectiveAppId] || effectiveAppId;
+  if (typeof window !== 'undefined') {
+    window.__SLX_CURRENT_APP__ = { appId: canonicalActiveId, appTitle: effectiveTitle };
+  }
   const resolveKnownAppMeta = (slugId) => {
     const clean = String(slugId || '').trim().toLowerCase();
     const installedHit = SlxPersonalAppContainer.getInstalled(clean);
@@ -3935,7 +3925,7 @@ export function mountSlxUnifiedHeader({
         </a>
         <span class="slx-uh-divider" aria-hidden="true"></span>
         <div class="slx-uh-titles">
-          <div class="slx-uh-title" data-uh="title">${escapeHtmlText(title)}</div>
+          <div class="slx-uh-title" data-uh="title">${escapeHtmlText(effectiveTitle)}</div>
           <div class="slx-uh-subtitle" data-uh="subtitle">${escapeHtmlText(subtitle)}</div>
         </div>
       </div>
@@ -4345,14 +4335,14 @@ export function mountSlxUnifiedHeader({
     walletUi = mountSlxWalletHeader({
       wallet,
       mountContainer: refs.suitePills,
-      appTitle: title,
+      appTitle: effectiveTitle,
       onWalletSwitch,
     });
     socialUi = mountSlxSocialWidgets({
       wallet,
       mountContainer: refs.suitePills,
       appId: canonicalActiveId || 'subnet1',
-      appTitle: activeAppSpec?.label || title,
+      appTitle: activeAppSpec?.label || effectiveTitle,
       rpcUrlFn,
       getAppPeers,
       socialClient,
