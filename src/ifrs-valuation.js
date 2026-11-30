@@ -409,7 +409,7 @@ export function computeTriangulatedValuation(stmt, marketCtx = {}, rawParams = {
       color: '#fbbf24',
       formulaNote: isRevenueGenerating
         ? `${arrMultiple.toFixed(1)}× Clean ARR (${Math.round( grossMargin * 100 )}% GM) & ${ebitdaMultiple.toFixed(1)}× EBITDA + Net Cash`
-        : `Pre-revenue (0× ARR) → Valued at Net Cash (${Math.round(netCash).toLocaleString()} SGD)`,
+        : `Pre-revenue (0× ARR) → Valued at Net Cash (${Math.round(netCash).toLocaleString()} PUSD)`,
     },
   ];
 
@@ -435,7 +435,7 @@ export function computeTriangulatedValuation(stmt, marketCtx = {}, rawParams = {
       sharePrice: dexPrice,
       weightPct: null,
       color: '#fb7185',
-      formulaNote: `P* = ${dexPrice.toLocaleString()} SGD × ${totalShares.toLocaleString()} diluted shares (Bid ${dexBestBid || '—'} × Ask ${dexBestAsk || '—'})`,
+      formulaNote: `P* = ${dexPrice.toLocaleString()} PUSD × ${totalShares.toLocaleString()} diluted shares (Bid ${dexBestBid || '—'} × Ask ${dexBestAsk || '—'})`,
     });
   }
 

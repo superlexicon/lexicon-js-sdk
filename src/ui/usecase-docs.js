@@ -161,7 +161,7 @@ export const USECASE_DESCRIPTIONS = {
             </tr>
             <tr>
               <td><code>asset_ledger.wasm</code> (×2 per market)</td>
-              <td>Enforces conservation of supply for Base Asset (e.g. <code>NVDAX-EQ</code>) and Quote Currency (<code>SGD-FIAT</code>), authorizing escrow transfers strictly from verified <code>Identity</code> owners/delegates.</td>
+              <td>Enforces conservation of supply for Base Asset (e.g. <code>NVDAX-EQ</code>) and Quote Currency (<code>PUSD</code>), authorizing escrow transfers strictly from verified <code>Identity</code> owners/delegates.</td>
             </tr>
             <tr>
               <td><code>identity.wasm</code> (Trader &amp; Virgin Escrow)</td>
@@ -174,7 +174,7 @@ export const USECASE_DESCRIPTIONS = {
           </tbody>
         </table>
         <div class="slx-ucd-callout">
-          <strong>🔄 Atomic Single-Block Fill Pipeline:</strong> <code>Trader EOA</code> → <code>Identity.execute()</code> → <code>DexClob.placeOrder()</code> → synchronous <code>AssetLedger.transfer()</code> into Virgin Escrow → bounded price-time cross against resting book → atomic delivery of Base shares to Buyer &amp; Quote <code>SGD-FIAT</code> to Seller (or full rollback if any check fails).
+          <strong>🔄 Atomic Single-Block Fill Pipeline:</strong> <code>Trader EOA</code> → <code>Identity.execute()</code> → <code>DexClob.placeOrder()</code> → synchronous <code>AssetLedger.transfer()</code> into Virgin Escrow → bounded price-time cross against resting book → atomic delivery of Base shares to Buyer &amp; Quote <code>PUSD</code> to Seller (or full rollback if any check fails).
         </div>
       `,
       verification: `
@@ -182,7 +182,7 @@ export const USECASE_DESCRIPTIONS = {
           <div class="slx-ucd-card">
             <h4>✅ Per-Block Mathematical Guarantees</h4>
             <ul>
-              <li><strong>Zero Fractional Reserve:</strong> Every resting bid is 100% backed by locked Quote <code>SGD-FIAT</code> and every resting ask by locked Base units in Virgin Escrow.</li>
+              <li><strong>Zero Fractional Reserve:</strong> Every resting bid is 100% backed by locked Quote <code>PUSD</code> and every resting ask by locked Base units in Virgin Escrow.</li>
               <li><strong>Best-Execution Surplus Refund:</strong> Crossing a resting ask below your limit bid price automatically refunds the exact price improvement in the same call frame.</li>
               <li><strong>No L2 Sequencer / No Cloud Indexer:</strong> Depth charts, spreads, and trade tape stream directly from your validator WebSocket RPC.</li>
             </ul>
@@ -245,7 +245,7 @@ export const USECASE_DESCRIPTIONS = {
             <tr>
               <td><strong>Equity Issuance &amp; ROFR Sales</strong></td>
               <td>Opaque insider pricing and manual broker spreadsheets prone to selective allocation.</td>
-              <td><code>share_capital.wasm</code> runs deterministic 5-step Primary Issuance &amp; 3-step ROFR Secondary uniform-price clearing auctions settled atomically in <code>SGD-FIAT</code>.</td>
+              <td><code>share_capital.wasm</code> runs deterministic 5-step Primary Issuance &amp; 3-step ROFR Secondary uniform-price clearing auctions settled atomically in <code>PUSD</code>.</td>
             </tr>
             <tr>
               <td><strong>Privacy Audit Key Governance</strong></td>
@@ -298,7 +298,7 @@ export const USECASE_DESCRIPTIONS = {
             </tr>
             <tr>
               <td><code>asset_ledger.wasm</code></td>
-              <td>Canonical on-chain Shareholder Register (<code>NVDAX-EQ</code>) and Corporate Operating Bank Ledger (<code>SGD-FIAT</code>) enforcing Charter-gated transfers.</td>
+              <td>Canonical on-chain Shareholder Register (<code>NVDAX-EQ</code>) and Corporate Operating Bank Ledger (<code>PUSD</code>) enforcing Charter-gated transfers.</td>
             </tr>
           </tbody>
         </table>
@@ -310,7 +310,7 @@ export const USECASE_DESCRIPTIONS = {
             <ul>
               <li><strong>No Unilateral Officer Dilution:</strong> <code>AssetLedger.issue()</code> reverts unless invoked through a finalized, Charter-verified resolution or auction.</li>
               <li><strong>Bilateral Director Consent:</strong> Nobody can be added as a corporate director (or <code>IAS 24</code> insider) without their explicit on-chain consent signature.</li>
-              <li><strong>Atomic DvP Equity Settlement:</strong> Shares and <code>SGD-FIAT</code> swap simultaneously via Virgin Share Escrow—zero settlement risk.</li>
+              <li><strong>Atomic DvP Equity Settlement:</strong> Shares and <code>PUSD</code> swap simultaneously via Virgin Share Escrow—zero settlement risk.</li>
             </ul>
           </div>
           <div class="slx-ucd-card">
@@ -468,7 +468,7 @@ export const USECASE_DESCRIPTIONS = {
           <div class="slx-ucd-hero-title">🛡️ Eliminating Async Shopify / Stripe / ERP Webhook Drift</div>
           <p>
             Conventional e-commerce stacks stitch together separate SaaS APIs—a storefront DB, a payment processor webhook, a warehouse inventory service, and an overnight ERP accounting sync. Dropped webhooks, race conditions, or API compromises cause <strong>oversold inventory, unrecorded revenue, mismatched COGS, and custodial payment holds</strong>.
-            SuperLexicon unifies catalog management, inventory control, <code>SGD-FIAT</code> payment settlement, and real-time double-entry IFRS journalization inside <code>product_ledger.wasm</code> + <code>accounting_ledger.wasm</code> + <code>asset_ledger.wasm</code>—executing atomically in one ~4s Layer-1 block.
+            SuperLexicon unifies catalog management, inventory control, <code>PUSD</code> payment settlement, and real-time double-entry IFRS journalization inside <code>product_ledger.wasm</code> + <code>accounting_ledger.wasm</code> + <code>asset_ledger.wasm</code>—executing atomically in one ~4s Layer-1 block.
           </p>
         </div>
         <table class="slx-ucd-table">
@@ -507,7 +507,7 @@ export const USECASE_DESCRIPTIONS = {
         <div class="slx-ucd-grid">
           <div class="slx-ucd-card">
             <h4>🔄 Synchronous 3-HFS Atomic Composition</h4>
-            <p>A single <code>buyProduct(skuId, qty)</code> call orchestrates <code>ProductLedger</code> → <code>AssetLedger</code> (buyer-to-treasury <code>SGD-FIAT</code> transfer) → <code>AccountingLedger</code> (live Revenue + Weighted-Average-Cost COGS double-entry journal) via Wasmtime’s atomic <code>host_call_contract</code>.</p>
+            <p>A single <code>buyProduct(skuId, qty)</code> call orchestrates <code>ProductLedger</code> → <code>AssetLedger</code> (buyer-to-treasury <code>PUSD</code> transfer) → <code>AccountingLedger</code> (live Revenue + Weighted-Average-Cost COGS double-entry journal) via Wasmtime’s atomic <code>host_call_contract</code>.</p>
           </div>
           <div class="slx-ucd-card">
             <h4>📦 On-Chain <code>IAS 2</code> Weighted-Average-Cost (WAC) Math</h4>
@@ -538,7 +538,7 @@ export const USECASE_DESCRIPTIONS = {
             </tr>
             <tr>
               <td><code>asset_ledger.wasm</code></td>
-              <td>Transfers exact <code>qty × unitPrice</code> <code>SGD-FIAT</code> from Buyer <code>Identity</code> to the Virgin Corporate Treasury (or Citizen Merchant <code>Identity</code>).</td>
+              <td>Transfers exact <code>qty × unitPrice</code> <code>PUSD</code> from Buyer <code>Identity</code> to the Virgin Corporate Treasury (or Citizen Merchant <code>Identity</code>).</td>
             </tr>
             <tr>
               <td><code>accounting_ledger.wasm</code></td>
@@ -668,7 +668,7 @@ export const USECASE_DESCRIPTIONS = {
             </tr>
             <tr>
               <td><code>asset_ledger.wasm</code></td>
-              <td>Holds Virgin Treasury <code>SGD-FIAT</code> custody AND operates the ZK Shielded Note Pool (mint, nullifier spend, partial-redemption change notes, and lump-sum receivable sweeps).</td>
+              <td>Holds Virgin Treasury <code>PUSD</code> custody AND operates the ZK Shielded Note Pool (mint, nullifier spend, partial-redemption change notes, and lump-sum receivable sweeps).</td>
             </tr>
             <tr>
               <td><code>corporate_charter.wasm</code> &amp; <code>authorization.wasm</code></td>
@@ -808,7 +808,7 @@ export const USECASE_DESCRIPTIONS = {
             </tr>
             <tr>
               <td><code>product_ledger.wasm</code></td>
-              <td>Sovereign citizen micro-storefronts settled directly in <code>SGD-FIAT</code> against <code>AssetLedger</code>.</td>
+              <td>Sovereign citizen micro-storefronts settled directly in <code>PUSD</code> against <code>AssetLedger</code>.</td>
             </tr>
           </tbody>
         </table>
@@ -1355,7 +1355,7 @@ export const USECASE_DESCRIPTIONS = {
               <td>6-Regime AVL Orderbooks, MEV-proof prior-block intake, AON spatial matcher, statutory toll matrix, and Ride Futures escrow state machine (<a href="https://github.com/superlexicon/haltproof-subroutines/tree/main/examples/ride-exchange" target="_blank" rel="noopener">GitHub source</a>).</td>
             </tr>
             <tr>
-              <td><code>asset_ledger.wasm</code> (<code>SGD-RIDE</code>)</td>
+              <td><code>asset_ledger.wasm</code> (<code>PUSD</code>)</td>
               <td>Verified-Identity quote currency ledger executing atomic margin escrow, price-improvement refunds, and rider-authorized delivery payouts via <code>dexTransfer</code>.</td>
             </tr>
             <tr>
@@ -1397,7 +1397,7 @@ export const USECASE_DESCRIPTIONS = {
         <div class="slx-ucd-hero">
           <div class="slx-ucd-hero-title">🎯 Return-per-Dollar Fiat-Cleared Event CLOB + Mandatory Bonded Oracle</div>
           <p>
-            Unlike equity DEXes that swap base shares against quote fiat across two ledgers, an <strong>Event Betting Exchange</strong> clears <strong>both sides in fiat</strong> (<code>USD-BET</code> <code>AssetLedger</code>):
+            Unlike equity DEXes that swap base shares against quote fiat across two ledgers, an <strong>Event Betting Exchange</strong> clears <strong>both sides in fiat</strong> (<code>PUSD</code> <code>AssetLedger</code>):
             <strong>Buyers</strong> place Bids specifying the minimum <em>return per dollar invested</em> they demand if the event occurs (debiting their wagered amount into DEX escrow immediately), while <strong>Sellers</strong> place Asks specifying the maximum <em>return per dollar</em> they are willing to pay should the event occur (debiting their full maximum dollar liability into DEX escrow immediately).
           </p>
         </div>
@@ -1434,7 +1434,7 @@ export const USECASE_DESCRIPTIONS = {
           <tbody>
             <tr><td><code>betting_exchange.wasm</code> (<code>58.5 KB</code>)</td><td>Multi-event static-arena AVL CLOB, Return-per-$1 &harr; Price-bps duality, Last-Look cancel guard, position netting, and auto-push settlement.</td></tr>
             <tr><td><code>event_oracle.wasm</code> (<code>32.7 KB</code>)</td><td>Bonded M-of-N Identity reporter committees, median live probability feed, 32-point history ring buffer, quorum resolution, and rogue-voter slashing.</td></tr>
-            <tr><td><code>asset_ledger.wasm</code> (<code>USD-BET</code> / <code>USD-ORCL</code>)</td><td>Atomic fiat prefunding, price-improvement refunds, secondary-exit payouts, and oracle reporter collateral custody.</td></tr>
+            <tr><td><code>asset_ledger.wasm</code> (<code>PUSD</code>)</td><td>Atomic fiat prefunding, price-improvement refunds, secondary-exit payouts, and oracle reporter collateral custody.</td></tr>
           </tbody>
         </table>
       `,
@@ -1602,7 +1602,7 @@ export const USECASE_DESCRIPTIONS = {
       { label: 'Subset-Invariant Uniqueness', tone: 'emerald' },
       { label: 'Chaum-Pedersen DLEQ Share Proofs', tone: 'cyan' },
       { label: 'Virgin Jackpot Vault Custody', tone: 'indigo' },
-      { label: 'Instant Atomic SGD-FIAT Payouts', tone: 'sky' },
+      { label: 'Instant Atomic PUSD Payouts', tone: 'sky' },
     ],
     tabs: {
       codification: `
@@ -1644,7 +1644,7 @@ export const USECASE_DESCRIPTIONS = {
             <tr>
               <td><strong>Prize Claim Friction</strong></td>
               <td>Winners must manually submit claim transactions before an expiry deadline or forfeit prizes.</td>
-              <td><code>onRandomnessFulfilled</code> scans all round slips in a bounded loop and pushes <code>SGD-FIAT</code> prizes directly to every 4D/3D/2D/1D winner automatically!</td>
+              <td><code>onRandomnessFulfilled</code> scans all round slips in a bounded loop and pushes <code>PUSD</code> prizes directly to every 4D/3D/2D/1D winner automatically!</td>
             </tr>
           </tbody>
         </table>
@@ -1664,7 +1664,7 @@ export const USECASE_DESCRIPTIONS = {
             <p>When <code>closeAndRequestDraw()</code> freezes the round’s <code>tickets_commitment</code> root into VRF input <code>α</code>, each validator submits <code>Γ_i = s_i · H(α)</code> + a 64-byte DLEQ proof verified via <code>host_vrf_verify_share</code>. Once <code>t</code> shares arrive, <code>host_vrf_lagrange_combine</code> computes <code>Γ = ∑ λ_i Γ_i</code> and hashes <code>Γ</code> to the canonical 32-byte random output.</p>
           </div>
           <div class="slx-ucd-card">
-            <h4>💰 Multi-Tier Atomic <code>SGD-FIAT</code> Distribution</h4>
+            <h4>💰 Multi-Tier Atomic <code>PUSD</code> Distribution</h4>
             <p>Inside the VRF fulfillment callback, <code>lottery.wasm</code> derives the winning <code>0000–9999</code> number and synchronously transfers Exact 4D (<code>100%</code> Rolling Jackpot split equally among exact winners), 3D (<code>250 SGD</code>), 2D (<code>40 SGD</code>), and 1D (<code>15 SGD</code>) payouts from the Virgin Vault.</p>
           </div>
         </div>
@@ -1688,7 +1688,7 @@ export const USECASE_DESCRIPTIONS = {
             </tr>
             <tr>
               <td><code>asset_ledger.wasm</code> &amp; Virgin Vault <code>identity.wasm</code></td>
-              <td>Hold 100% of rolling Grand Jackpot + Fixed-Odds Reserve <code>SGD-FIAT</code> under exclusive contract control.</td>
+              <td>Hold 100% of rolling Grand Jackpot + Fixed-Odds Reserve <code>PUSD</code> under exclusive contract control.</td>
             </tr>
           </tbody>
         </table>
@@ -1992,7 +1992,7 @@ export const USECASE_DESCRIPTIONS = {
           <tbody>
             <tr><td><code>weather_oracle.wasm</code></td><td>Manages bonded <code>3..=7</code> meteorological agency panels, live 4-sensor WMO synoptic telemetry, rolling 32-block hazard trajectory, BFT median final station settlement, and outlier bond slashing.</td></tr>
             <tr><td><code>weather_insurance.wasm</code></td><td>Verifies <code>HFS_TYPE_WEATHER_ORACLE</code> provenance, enforces <code>trading_cutoff_block</code>, matches Policyholders &amp; Underwriters, executes <code>$0</code>-extra-cash Reinsurance cedes, and settles Binary &amp; Linear Ramp statutory reserves.</td></tr>
-            <tr><td><code>asset_ledger.wasm</code> (<code>USD-INS</code>)</td><td>4-decimal institutional settlement &amp; statutory reserve ledger held in Virgin Escrow custody.</td></tr>
+            <tr><td><code>asset_ledger.wasm</code> (<code>PUSD</code>)</td><td>4-decimal institutional settlement &amp; statutory reserve ledger held in Virgin Escrow custody.</td></tr>
           </tbody>
         </table>
       `,
@@ -2003,7 +2003,7 @@ export const USECASE_DESCRIPTIONS = {
             <ul>
               <li>Inspect the <strong>5-Agency WMO Quorum Table</strong> to verify live on-chain <code>submitStationTelemetry</code> hashes &amp; hazard rates from ECMWF, NOAA GFS, DWD ICON, JMA, and ECCC GEM.</li>
               <li>Underwrite coverage as an <strong>Insurer</strong>, then click <strong>🛡️ Buy Reinsurance ($0 Extra Cash)</strong> to cede risk mid-window without locking additional capital.</li>
-              <li>Verify exact statutory conservation: <code>Total Escrow USD-INS == Sum of Open Order Escrows + Active Underwritten Coverage Pots</code>.</li>
+              <li>Verify exact statutory conservation: <code>Total Escrow PUSD == Sum of Open Order Escrows + Active Underwritten Coverage Pots</code>.</li>
             </ul>
           </div>
         </div>
@@ -2027,7 +2027,7 @@ export const USECASE_INSTRUCTIONS = {
       quickstart: `
         <div class="slx-ucd-hero">
           <div class="slx-ucd-hero-title">🚀 30-Second Quick-Start</div>
-          <p>Trade institutional shares (<code>NVDAX-EQ</code>, <code>TSLAX-EQ</code>), commodities (<code>GSX-GOLD</code>, <code>ARMX-OIL</code>), and compute futures against <code>SGD-FIAT</code> on a live Layer-1 Central Limit Order Book.</p>
+          <p>Trade institutional shares (<code>NVDAX-EQ</code>, <code>TSLAX-EQ</code>), commodities (<code>GSX-GOLD</code>, <code>ARMX-OIL</code>), and compute futures against <code>PUSD</code> on a live Layer-1 Central Limit Order Book.</p>
         </div>
         <div class="slx-ucd-steps">
           <div class="slx-ucd-step"><span>STEP 1</span><h4>Select a Market &amp; Claim Test Funds</h4><p>Use the top-left <strong>DEX Market Dropdown</strong> to pick any of the 16 live CLOBs, then click the <strong>💧 +SGD</strong> or <strong>+Shares</strong> faucet buttons to fund your sovereign <code>Identity</code>.</p></div>
@@ -2060,8 +2060,8 @@ export const USECASE_INSTRUCTIONS = {
             <tr><th>Order Scenario</th><th>On-Chain Execution Behavior</th></tr>
           </thead>
           <tbody>
-            <tr><td><strong>Resting Limit Order</strong></td><td>Locks exact Quote <code>SGD-FIAT</code> (Bid) or Base shares (Ask) in Virgin Escrow ordered by best price, then earliest block/sequence.</td></tr>
-            <tr><td><strong>Marketable Limit Buy (<code>Bid ≥ Best Ask</code>)</strong></td><td>Fills immediately at the resting Ask’s better price and automatically refunds your price-improvement <code>SGD-FIAT</code> surplus!</td></tr>
+            <tr><td><strong>Resting Limit Order</strong></td><td>Locks exact Quote <code>PUSD</code> (Bid) or Base shares (Ask) in Virgin Escrow ordered by best price, then earliest block/sequence.</td></tr>
+            <tr><td><strong>Marketable Limit Buy (<code>Bid ≥ Best Ask</code>)</strong></td><td>Fills immediately at the resting Ask’s better price and automatically refunds your price-improvement <code>PUSD</code> surplus!</td></tr>
             <tr><td><strong>Partial Fill</strong></td><td>Executes available liquidity immediately and leaves the unfilled remainder resting on the book at your limit price.</td></tr>
           </tbody>
         </table>
@@ -2198,10 +2198,10 @@ export const USECASE_INSTRUCTIONS = {
       quickstart: `
         <div class="slx-ucd-hero">
           <div class="slx-ucd-hero-title">🚀 30-Second Quick-Start</div>
-          <p>Every purchase settles <code>SGD-FIAT</code>, deducts live warehouse stock, and posts a balanced 4-line IFRS Revenue &amp; COGS journal entry in one ~4s block.</p>
+          <p>Every purchase settles <code>PUSD</code>, deducts live warehouse stock, and posts a balanced 4-line IFRS Revenue &amp; COGS journal entry in one ~4s block.</p>
         </div>
         <div class="slx-ucd-steps">
-          <div class="slx-ucd-step"><span>STEP 1</span><h4>Top Up Test <code>SGD-FIAT</code></h4><p>Click <strong>💧 +25,000 SGD</strong> in the storefront bar so your sovereign <code>Identity</code> has purchasing power.</p></div>
+          <div class="slx-ucd-step"><span>STEP 1</span><h4>Top Up Test <code>PUSD</code></h4><p>Click <strong>💧 +25,000 PUSD</strong> in the storefront bar so your sovereign <code>Identity</code> has purchasing power.</p></div>
           <div class="slx-ucd-step"><span>STEP 2</span><h4>Pick Quantity &amp; Click Buy Now</h4><p>Choose any in-stock hardware or software SKU, set your quantity, and click <strong>Buy Now</strong>.</p></div>
           <div class="slx-ucd-step"><span>STEP 3</span><h4>Inspect Live Double-Entry Receipt</h4><p>View the plain-English accounting translation (<code>Cash</code>, <code>Revenue</code>, <code>COGS</code>, and <code>WAC Inventory</code>) generated atomically by your checkout!</p></div>
         </div>
@@ -2360,7 +2360,7 @@ export const USECASE_INSTRUCTIONS = {
     icon: '🎰',
     title: 'Quantum 4D Jackpot — User Instructions',
     tagline:
-      'Pick 4-digit numbers (0000–9999), win across 4 instant SGD-FIAT prize tiers, and audit validator-quorum ECVRF proofs in 1 click.',
+      'Pick 4-digit numbers (0000–9999), win across 4 instant PUSD prize tiers, and audit validator-quorum ECVRF proofs in 1 click.',
     tabs: {
       quickstart: `
         <div class="slx-ucd-hero">
@@ -2368,9 +2368,9 @@ export const USECASE_INSTRUCTIONS = {
           <p>Play a provably-fair 4D draw every ~12 blocks (~48s) powered by Subnet 1’s <code>&gt; 2/3</code> BFT Validator-Quorum Threshold ECVRF.</p>
         </div>
         <div class="slx-ucd-steps">
-          <div class="slx-ucd-step"><span>STEP 1</span><h4>Claim Free Test <code>SGD-FIAT</code></h4><p>Click <strong>💧 +1,000 SGD Test Funds</strong> in the header bar to fund your sovereign <code>Identity</code>.</p></div>
+          <div class="slx-ucd-step"><span>STEP 1</span><h4>Claim Free Test <code>PUSD</code></h4><p>Click <strong>💧 +1,000 PUSD Test Funds</strong> in the header bar to fund your sovereign <code>Identity</code>.</p></div>
           <div class="slx-ucd-step"><span>STEP 2</span><h4>Build Your 4D Ticket Slip</h4><p>Dial any 4-digit number (<code>0000–9999</code>) on the reels—or click <strong>🎲 Quick-Pick ×5</strong>—add numbers to your slip cart, and click <strong>🎟️ Buy Slip on Subnet 1</strong> (<code>10 SGD</code> per number).</p></div>
-          <div class="slx-ucd-step"><span>STEP 3</span><h4>Trigger Quorum Draw &amp; Audit Proof</h4><p>Once the 12-block window elapses, click <strong>⚡ Close Sales &amp; Request Quorum VRF Draw</strong> (or let the autonomous keeper trigger it). Any winning tiers pay out <code>SGD-FIAT</code> automatically!</p></div>
+          <div class="slx-ucd-step"><span>STEP 3</span><h4>Trigger Quorum Draw &amp; Audit Proof</h4><p>Once the 12-block window elapses, click <strong>⚡ Close Sales &amp; Request Quorum VRF Draw</strong> (or let the autonomous keeper trigger it). Any winning tiers pay out <code>PUSD</code> automatically!</p></div>
         </div>
       `,
       controls: `
@@ -2527,7 +2527,7 @@ export const USECASE_INSTRUCTIONS = {
     tabs: {
       quickstart: `
         <div class="slx-ucd-steps">
-          <div class="slx-ucd-step"><span>STEP 1</span><h4>Claim Demo <code>USD-BET</code> Bankroll</h4><p>Click <strong>💧 +$500 Demo Bankroll</strong> in the top bar to fund your verified <code>Identity</code> account from the unencumbered liquidity pool.</p></div>
+          <div class="slx-ucd-step"><span>STEP 1</span><h4>Claim Demo <code>PUSD</code> Bankroll</h4><p>Click <strong>💧 +$500 Demo Bankroll</strong> in the top bar to fund your verified <code>Identity</code> account from the unencumbered liquidity pool.</p></div>
           <div class="slx-ucd-step"><span>STEP 2</span><h4>Place a Return-per-$1 Bid or Ask</h4><p>Choose an active Oracle-verified Event, select <strong>Back YES (Buyer Bid)</strong> or <strong>Lay Liability (Seller Ask)</strong>, enter your desired <strong>Return per $1</strong> (e.g. <code>+$1.50/$1</code>) and lots, and submit—your stake or max liability is prefunded into DEX escrow immediately.</p></div>
           <div class="slx-ucd-step"><span>STEP 3</span><h4>Trade Out Early or Hold to Settlement</h4><p>As the <code>M-of-N</code> <strong>EventOracle</strong> updates event probabilities, click <strong>Sell Wager Early</strong> (on Longs) or <strong>Exit Liability</strong> (on Shorts) to realize cash PnL immediately, or hold until final Oracle settlement!</p></div>
         </div>
@@ -2571,7 +2571,7 @@ export const USECASE_INSTRUCTIONS = {
           <p>Every 1 Coverage Lot represents <strong>$1.00 of Parametric Protection</strong> backed 100% in Virgin Statutory Escrow: the Policyholder pays Premium <code>R</code> and the Underwriter locks Net Reserve <code>$1.00 - R</code>.</p>
         </div>
         <div class="slx-ucd-steps">
-          <div class="slx-ucd-step"><span>STEP 1</span><h4>Claim $2,500 USD-INS Demo Capital &amp; Pick a Peril</h4><p>Click <strong>💧 Claim +$2,500 USD-INS</strong> in the top KPI bar, then select an active Monsoon, Typhoon Gust, Agri-Drought, or Wind-Drought policy from the Perils Strip.</p></div>
+          <div class="slx-ucd-step"><span>STEP 1</span><h4>Claim $2,500 PUSD Demo Capital &amp; Pick a Peril</h4><p>Click <strong>💧 Claim +$2,500 PUSD</strong> in the top KPI bar, then select an active Monsoon, Typhoon Gust, Agri-Drought, or Wind-Drought policy from the Perils Strip.</p></div>
           <div class="slx-ucd-step"><span>STEP 2</span><h4>Buy Protection or Underwrite Risk</h4><p>Choose <strong>🛡️ Buy Protection (Policyholder)</strong> to hedge against weather loss, or <strong>🏛️ Underwrite Risk (Insurer)</strong> to earn premium yield backed by live 5-agency meteorological odds.</p></div>
           <div class="slx-ucd-step"><span>STEP 3</span><h4>Cede Reinsurance or Settle Automatically</h4><p>Cede underwritten exposure anytime via <strong>🛡️ Buy Reinsurance ($0 Extra Cash)</strong>, or hold to maturity for automatic 3-of-5 WMO BFT median claim payout!</p></div>
         </div>
@@ -2597,7 +2597,7 @@ export const USECASE_INSTRUCTIONS = {
       `,
       tips: `
         <div class="slx-ucd-callout">
-          <strong>💡 Secondary Reinsurance Requires $0 Extra Wallet Cash:</strong> Because your active underwriting position already has <code>$1.00 / lot</code> fully reserved in statutory escrow, ceding risk to a reinsurer on the secondary CLOB transfers the reserve obligation atomically without drawing additional <code>USD-INS</code> from your wallet!
+          <strong>💡 Secondary Reinsurance Requires $0 Extra Wallet Cash:</strong> Because your active underwriting position already has <code>$1.00 / lot</code> fully reserved in statutory escrow, ceding risk to a reinsurer on the secondary CLOB transfers the reserve obligation atomically without drawing additional <code>PUSD</code> from your wallet!
         </div>
       `,
     },

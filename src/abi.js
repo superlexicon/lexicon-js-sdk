@@ -230,3 +230,29 @@ export function decodeBytes32LabelHex(hex32) {
   while (end < b.length && b[end] !== 0) end++;
   return bytesToUtf8(b.slice(0, end));
 }
+
+export const PAPER_FIAT_SYMBOL = 'PUSD';
+
+const LEGACY_PAPER_FIAT_SYMBOLS = new Set([
+  'PUSD',
+  'PAPERUSD',
+  'PAPER-USD',
+  'SGD-FIAT',
+  'SGD-CASH',
+  'SGD',
+  'USD',
+  'USD-SETTLE',
+  'EUR-SETTLE',
+  'SGD-RIDE',
+  'USD-BET',
+  'USD-ORCL',
+  'USD-INS',
+  'USD-WORC',
+]);
+
+export function normalizePaperFiatSymbol(sym, fallback = PAPER_FIAT_SYMBOL) {
+  const s = String(sym || '').trim().toUpperCase();
+  if (!s) return fallback;
+  if (LEGACY_PAPER_FIAT_SYMBOLS.has(s)) return PAPER_FIAT_SYMBOL;
+  return s;
+}

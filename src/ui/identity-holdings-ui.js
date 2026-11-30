@@ -19,6 +19,7 @@ import {
   decodeUintWord,
   decodeAddrWord,
   decodeAbiStringHex,
+  normalizePaperFiatSymbol,
 } from '../abi.js';
 import { SlxHfsCache, slxNodeRpc } from '../rpc.js';
 import { slxWaitForReceipt } from '../events.js';
@@ -131,6 +132,11 @@ export function createIdentityHoldingsTabController({
     showZeroBalances: false,
     pusdPoolAddr: '',
     pusdLedgerAddr: '',
+    instFiatLedger: '',
+    instFaucetIdentity: '',
+    instFaucetPriv: '',
+    instRegistry: '',
+    instCorporateCharter: '',
     fiatHoldings: [],
     equityHoldings: [],
     protocolHoldings: [],
@@ -166,7 +172,7 @@ export function createIdentityHoldingsTabController({
       nonce,
       to: myIdAddr,
       data: execData,
-      gasLimit: 7_500_000n,
+      gasLimit: 9_200_000n,
       extraTargets: uniqTargets,
     });
     const txHash = await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [signed.raw]);
@@ -253,6 +259,11 @@ export function createIdentityHoldingsTabController({
       }
       state.pusdPoolAddr = pusdPoolAddr;
       state.pusdLedgerAddr = pusdLedgerAddr;
+      state.instFiatLedger = String(inst.fiatLedger || '').toLowerCase();
+      state.instFaucetIdentity = String(inst.faucetIdentity || '').toLowerCase();
+      state.instFaucetPriv = String(inst.faucetPriv || '');
+      state.instRegistry = String(inst.registry || '').toLowerCase();
+      state.instCorporateCharter = String(inst.corporateCharter || '').toLowerCase();
 
       // Build deduplicated ledger descriptor map
       const ledgerMap = new Map();
@@ -267,32 +278,35 @@ export function createIdentityHoldingsTabController({
         }
       };
 
+      addLedger(inst.fiatLedger, {
+        label: 'Storefront, Spot DEX, Charter & IFRS Cash Ledger',
+        protocolName: 'E-Commerce, Spot DEX, CorporateCharter, IFRS & Sweeps',
+        kind: 'fiat',
+        fallbackSymbol: 'PUSD',
+        fallbackDecimals: 0,
+        appHref: '/commerce.html',
+        appLabel: '🛒 Storefront',
+        isPusd: true,
+        isUniversalFaucet: true,
+      });
       if (pusdLedgerAddr) {
         addLedger(pusdLedgerAddr, {
-          label: 'PaperUSD Demo Currency Ledger',
-          protocolName: 'SuperLexicon World Cup & Demo Apps',
+          label: 'SuperLexicon World Cup Match Pool Ledger',
+          protocolName: 'SuperLexicon World Cup Live Match Desk',
           kind: 'fiat',
           fallbackSymbol: 'PUSD',
           fallbackDecimals: 4,
           appHref: '/lexi-world-cup.html',
           appLabel: '⚽ World Cup',
           isPusd: true,
+          isUniversalFaucet: true,
         });
       }
-      addLedger(inst.fiatLedger, {
-        label: 'Institutional Fiat Cash Settlement Ledger',
-        protocolName: 'Nvidya Spot DEX & Commerce',
-        kind: 'fiat',
-        fallbackSymbol: 'SGD-FIAT',
-        fallbackDecimals: 0,
-        appHref: '/dex.html',
-        appLabel: '📈 Spot DEX',
-      });
       addLedger(sec?.techDex?.fiatLedger, {
-        label: 'TechDEX Fiat Cash Settlement Ledger',
+        label: 'TechDEX Secondary CLOB Cash Ledger',
         protocolName: 'TechDEX Secondary CLOB',
         kind: 'fiat',
-        fallbackSymbol: 'SGD-FIAT',
+        fallbackSymbol: 'PUSD',
         fallbackDecimals: 0,
         appHref: '/dex.html',
         appLabel: '📈 Spot DEX',
@@ -301,7 +315,7 @@ export function createIdentityHoldingsTabController({
         label: 'Bostun Dynamix Corporate Bank Cash Ledger',
         protocolName: 'IFRS Corporate Banking',
         kind: 'fiat',
-        fallbackSymbol: 'SGD-CASH',
+        fallbackSymbol: 'PUSD',
         fallbackDecimals: 0,
         appHref: '/accounting.html',
         appLabel: '📒 IFRS Suite',
@@ -310,7 +324,7 @@ export function createIdentityHoldingsTabController({
         label: 'Singapore Metro Mobility Settlement Ledger',
         protocolName: 'Metro Ride Exchange',
         kind: 'fiat',
-        fallbackSymbol: 'SGD-RIDE',
+        fallbackSymbol: 'PUSD',
         fallbackDecimals: 2,
         appHref: '/rides.html',
         appLabel: '🚖 Rides',
@@ -319,7 +333,7 @@ export function createIdentityHoldingsTabController({
         label: 'WeatherShield Parametric Settlement Ledger',
         protocolName: 'WeatherShield Insurance & Cat Bonds',
         kind: 'fiat',
-        fallbackSymbol: 'USD-INS',
+        fallbackSymbol: 'PUSD',
         fallbackDecimals: 4,
         appHref: '/weather-insurance.html',
         appLabel: '⛈️ WeatherShield',
@@ -328,7 +342,7 @@ export function createIdentityHoldingsTabController({
         label: 'WeatherOracle Synoptic Reporter Bond Ledger',
         protocolName: 'WMO Multi-Agency Weather Oracle',
         kind: 'fiat',
-        fallbackSymbol: 'USD-WORC',
+        fallbackSymbol: 'PUSD',
         fallbackDecimals: 4,
         appHref: '/weather-insurance.html',
         appLabel: '🛰️ Oracle',
@@ -337,7 +351,7 @@ export function createIdentityHoldingsTabController({
         label: 'EventCLOB Settlement Ledger',
         protocolName: 'EventCLOB Exchange',
         kind: 'fiat',
-        fallbackSymbol: 'USD-BET',
+        fallbackSymbol: 'PUSD',
         fallbackDecimals: 4,
         appHref: '/betting.html',
         appLabel: '🎯 EventCLOB',
@@ -346,7 +360,7 @@ export function createIdentityHoldingsTabController({
         label: 'EventOracle Bonded Quorum Ledger',
         protocolName: 'Byzantine Event Oracle',
         kind: 'fiat',
-        fallbackSymbol: 'USD-ORCL',
+        fallbackSymbol: 'PUSD',
         fallbackDecimals: 4,
         appHref: '/betting.html',
         appLabel: '🔮 Oracle',
@@ -459,10 +473,11 @@ export function createIdentityHoldingsTabController({
           ]);
           const rawBal = decodeUintWord(balHex);
           const totalSupply = decodeUintWord(supHex);
-          const symbol = meta?.symbol || item.fallbackSymbol || 'UNIT';
+          const rawSymbol = meta?.symbol || item.fallbackSymbol || 'UNIT';
           const decimals = meta?.decimals ?? item.fallbackDecimals ?? 2;
           const charterAddr = item.charterAddr || meta?.charterAddr || '';
-          const finalKind = isLikelyEquitySymbol(symbol, item.kind) ? 'equity' : 'fiat';
+          const finalKind = isLikelyEquitySymbol(rawSymbol, item.kind) ? 'equity' : 'fiat';
+          const symbol = finalKind === 'fiat' ? normalizePaperFiatSymbol(rawSymbol, 'PUSD') : rawSymbol;
           const ownershipPct =
             finalKind === 'equity' && totalSupply > 0 && rawBal > 0
               ? ((rawBal * 100) / totalSupply).toFixed(2)
@@ -478,7 +493,7 @@ export function createIdentityHoldingsTabController({
             totalSupply,
             ownershipPct,
             formattedBalance: `${formatUnitsWithDecimals(rawBal, decimals)} ${symbol}`,
-            isPusd: item.isPusd || symbol.toUpperCase() === 'PUSD',
+            isPusd: Boolean(item.isPusd || symbol.toUpperCase() === 'PUSD'),
           };
         })
       );
@@ -653,7 +668,7 @@ export function createIdentityHoldingsTabController({
           headline: hasWx
             ? `${activePolicies.length} Active Policy Position(s) • ${wxPort.openOrders.length} Open Order(s)`
             : '0 Active Policies',
-          subline: `Escrow & Underwriting Collateral via USD-INS`,
+          subline: `Escrow & Underwriting Collateral via PUSD (PaperUSD)`,
           appHref: '/weather-insurance.html',
           appLabel: '⛈️ WeatherShield',
         });
@@ -674,7 +689,7 @@ export function createIdentityHoldingsTabController({
           headline: hasBx
             ? `${activePos.length} Active Outcome Position(s) • ${bxPort.openOrders.length} Resting Order(s)`
             : '0 Active Positions',
-          subline: `Prefunded Escrow via USD-BET`,
+          subline: `Prefunded Escrow via PUSD (PaperUSD)`,
           appHref: '/betting.html',
           appLabel: '🎯 EventCLOB',
         });
@@ -702,7 +717,7 @@ export function createIdentityHoldingsTabController({
                 : rx.completedRides > 0
                   ? `${rx.completedRides} Completed Ride(s)`
                   : '0 Active Rides',
-          subline: `Mobility Settlement via SGD-RIDE`,
+          subline: `Mobility Settlement via PUSD (PaperUSD)`,
           appHref: '/rides.html',
           appLabel: '🚖 Rides',
         });
@@ -762,8 +777,8 @@ export function createIdentityHoldingsTabController({
           </div>
           <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
             ${
-              state.pusdPoolAddr
-                ? `<button type="button" class="slx-mini-btn emerald" data-hld-claim-pusd="1" ${state.busy ? 'disabled' : ''}>💧 +1,000 PUSD</button>`
+              state.pusdPoolAddr || state.instFiatLedger
+                ? `<button type="button" class="slx-mini-btn emerald" data-hld-claim-pusd="1" ${state.busy ? 'disabled' : ''}>💧 +PUSD Faucet</button>`
                 : ''
             }
             <button type="button" class="slx-mini-btn sky" data-hld-open-tab="holdings">
@@ -774,10 +789,10 @@ export function createIdentityHoldingsTabController({
         <div style="display:flex;gap:0.38rem;flex-wrap:wrap;margin-top:0.35rem;">
           ${
             state.loading && !chips.length
-              ? `<span style="font-size:0.71rem;color:#94a3b8;font-family:monospace;">⏳ Scanning Fiat, Equity &amp; Protocol smart contracts…</span>`
+              ? `<span style="font-size:0.71rem;color:#94a3b8;font-family:monospace;">⏳ Scanning PUSD, Equity &amp; Protocol smart contracts…</span>`
               : chips.length
                 ? chips.join('')
-                : `<span style="font-size:0.71rem;color:#cbd5e1;">No funded balances yet on this Identity — click <strong>💧 +1,000 PUSD</strong> for instant Demo PaperUSD or open <strong>All Holdings &amp; Contracts</strong>.</span>`
+                : `<span style="font-size:0.71rem;color:#cbd5e1;">No funded balances yet on this Identity — click <strong>💧 +PUSD Faucet</strong> to fund Storefront, DEX &amp; World Cup PaperUSD in 1 click.</span>`
           }
         </div>
       </div>
@@ -833,8 +848,8 @@ export function createIdentityHoldingsTabController({
           </div>
           <div style="display:flex;gap:0.35rem;align-items:center;flex-wrap:wrap;">
             ${
-              state.pusdPoolAddr
-                ? `<button type="button" class="slx-mini-btn emerald" data-hld-claim-pusd="1" ${state.busy ? 'disabled' : ''}>💧 +1,000 PUSD Demo Faucet</button>`
+              state.pusdPoolAddr || state.instFiatLedger
+                ? `<button type="button" class="slx-mini-btn emerald" data-hld-claim-pusd="1" ${state.busy ? 'disabled' : ''}>💧 +PUSD Demo Faucet (Storefront + DEX + World Cup)</button>`
                 : ''
             }
             <button type="button" class="slx-mini-btn" id="slxBtnRefreshHoldings" ${state.loading ? 'disabled' : ''}>
@@ -908,8 +923,8 @@ export function createIdentityHoldingsTabController({
                           ${esc(item.formattedBalance)}
                         </strong>
                         ${
-                          item.isPusd && state.pusdPoolAddr
-                            ? `<button type="button" class="slx-mini-btn emerald" data-hld-claim-pusd="1" ${state.busy ? 'disabled' : ''}>+1,000 PUSD</button>`
+                          item.isUniversalFaucet && (state.pusdPoolAddr || state.instFiatLedger)
+                            ? `<button type="button" class="slx-mini-btn emerald" data-hld-claim-pusd="1" ${state.busy ? 'disabled' : ''}>💧 +PUSD</button>`
                             : ''
                         }
                         <button type="button" class="slx-mini-btn" data-copy="${item.addr}">Copy</button>
@@ -1075,18 +1090,76 @@ export function createIdentityHoldingsTabController({
 
     modalEl.querySelectorAll('[data-hld-claim-pusd]').forEach((btn) => {
       btn.addEventListener('click', async () => {
-        if (!state.pusdPoolAddr || state.busy) return;
+        if ((!state.pusdPoolAddr && !state.instFiatLedger) || state.busy) return;
         state.busy = true;
-        setStatus('⏳ Minting +1,000.00 PUSD (PaperUSD Demo Ledger) to your Identity HFS…');
+        setStatus('⏳ Crediting PaperUSD (+25,000 PUSD Storefront/DEX/Charter + 1,000.00 PUSD World Cup) to your Identity HFS…');
         requestRender();
         try {
-          await sendIdentityExecTx(
-            state.pusdPoolAddr,
-            WorldCupPaperPoolAbi.claimPaperUsd(),
-            [state.pusdLedgerAddr],
-            'claimPaperUsd'
-          );
-          setStatus('✓ Credited +1,000.00 PUSD to your Identity HFS on the PaperUSD AssetLedger!');
+          const rpcUrl = getRpcUrl();
+          let idRec = wallet.getIdentityRecord();
+          if (!idRec?.identityAddr && typeof wallet.ensureIdentityWithPrompt === 'function') {
+            idRec = await wallet.ensureIdentityWithPrompt({
+              rpcUrl,
+              appName: 'SuperLexicon PaperUSD Faucet',
+            });
+          }
+          const myId = String(idRec?.identityAddr || '').toLowerCase();
+          if (!myId || myId === ZERO_ADDR) throw new Error('Create your on-chain Identity HFS first.');
+          await wallet.awaitRegistrySeal?.(myId);
+
+          const tasks = [];
+          if (state.instFiatLedger && state.instFaucetIdentity && state.instFaucetPriv) {
+            tasks.push(
+              (async () => {
+                const fEoa = computeAddress(state.instFaucetPriv).toLowerCase();
+                const fNonce = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [fEoa, 'latest']));
+                const fData = encodeAbi('transferBankBalance(address,address,uint64)', [
+                  ['address', state.instFiatLedger],
+                  ['address', myId],
+                  ['uint64', 25000],
+                ]);
+                const fTargets = Array.from(
+                  new Set(
+                    [
+                      state.instFaucetIdentity,
+                      state.instFiatLedger,
+                      myId,
+                      state.instRegistry,
+                      state.instCorporateCharter,
+                    ].filter(Boolean)
+                  )
+                );
+                const fSigned = signOrderedLexiconTx({
+                  privateKey: state.instFaucetPriv,
+                  nonce: fNonce,
+                  to: state.instFaucetIdentity,
+                  data: fData,
+                  gasLimit: 9_200_000n,
+                  extraTargets: fTargets,
+                });
+                const fHash = await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [fSigned.raw]);
+                const fRcpt = await slxWaitForReceipt((m, p) => slxNodeRpc(rpcUrl, m, p), fHash, {
+                  timeoutMs: 40_000,
+                  fallbackPollMs: 320,
+                });
+                if (!fRcpt || fRcpt.status !== '0x1') {
+                  throw new Error(`Storefront/DEX PUSD transfer reverted (${fHash})`);
+                }
+              })()
+            );
+          }
+          if (state.pusdPoolAddr) {
+            tasks.push(
+              sendIdentityExecTx(
+                state.pusdPoolAddr,
+                WorldCupPaperPoolAbi.claimPaperUsd(),
+                [state.pusdLedgerAddr, state.instRegistry],
+                'claimPaperUsd'
+              )
+            );
+          }
+          await Promise.all(tasks);
+          setStatus('✓ Credited +25,000 PUSD (Storefront / DEX / Charter / IFRS) & +1,000.00 PUSD (World Cup) to your Identity HFS!');
           await refresh({ force: true });
           window.dispatchEvent(new CustomEvent('slx:pusd-updated'));
         } catch (err) {

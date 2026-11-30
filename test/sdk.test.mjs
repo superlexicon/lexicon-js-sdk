@@ -23,6 +23,8 @@ import {
   decodeUintWord,
   decodeAddrWord,
   decodeAbiStringHex,
+  PAPER_FIAT_SYMBOL,
+  normalizePaperFiatSymbol,
   compileLogsFilter,
   matchesCompiledFilter,
   toPubSubWsUrl,
@@ -1893,5 +1895,15 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
   assert.equal(decRp.sigmaScaleBps, 11800);
 }
 
-console.log('✅ @superlexicon/sdk unit test suite passed (25/25 test groups)!');
+// 26. PaperUSD (`PUSD`) Ecosystem Fiat Normalization
+{
+  assert.equal(PAPER_FIAT_SYMBOL, 'PUSD');
+  for (const leg of ['SGD-FIAT', 'SGD-CASH', 'USD-SETTLE', 'EUR-SETTLE', 'SGD-RIDE', 'USD-BET', 'USD-INS', 'pusd', '']) {
+    assert.equal(normalizePaperFiatSymbol(leg), 'PUSD');
+  }
+  assert.equal(normalizePaperFiatSymbol('NVDAX-EQ'), 'NVDAX-EQ');
+  assert.equal(normalizePaperFiatSymbol('GSX-GOLD'), 'GSX-GOLD');
+}
+
+console.log('✅ @superlexicon/sdk unit test suite passed (26/26 test groups)!');
 process.exit(0);

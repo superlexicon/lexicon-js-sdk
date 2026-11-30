@@ -3,7 +3,7 @@
  * (`wss://node1.superlexicon.com/rpc` / `ws://<node>:8545` — Strictly Live, Zero VM Fallback)
  *
  * Powers:
- *  - `/dex.html`      (`dex_clob.wasm` + `asset_ledger.wasm` SGD-FIAT & SLX-EQ)
+ *  - `/dex.html`      (`dex_clob.wasm` + `asset_ledger.wasm` PUSD & SLX-EQ)
  *  - `/charter.html`  (`corporate_charter.wasm` + `authorization.wasm` + `asset_ledger.wasm`)
  *  - `/commerce.html` (`product_ledger.wasm` + `accounting_ledger.wasm` + `asset_ledger.wasm`)
  */
@@ -32,6 +32,7 @@ import {
   deriveIdentityEncryptionKeys,
   createSingleFlightRefresh,
   slxWaitForReceipt,
+  normalizePaperFiatSymbol,
 } from './index.js';
 import { mountSlxUnifiedHeader, mountSlxBootLoader } from './ui/index.js';
 import { mountHfsRegistryDropdown } from './hfs-deployers.js';
@@ -751,7 +752,7 @@ export function decodeHfsEventLog(logObj, labelFn = shortAddr) {
     const d3 = data.length >= 40 ? readU64BE(data, 32) : 0;
     return {
       uid, blk, txHash, emitter, category: 'auction', step: 1, kind: 'AuctionStep1Started', badge: 'cyan', icon: '🚀',
-      title: `Window 1 Clock Started by ${who(t1)} (${fmtNum(qty)} @ ${fmtNum(px)} SGD)`,
+      title: `Window 1 Clock Started by ${who(t1)} (${fmtNum(qty)} @ ${fmtNum(px)} PUSD)`,
       detail: `Deadlines locked: Win1 ≤ #${fmtNum(d1)} • Win2 ≤ #${fmtNum(d2)} • Win3 (ROFR) ≤ #${fmtNum(d3)}.`,
       authAddr: emitter,
       subjectAddr: topicAddr(t1),
@@ -763,8 +764,8 @@ export function decodeHfsEventLog(logObj, labelFn = shortAddr) {
     const esc = data.length >= 24 ? readU64BE(data, 16) : px * qty;
     return {
       uid, blk, txHash, emitter, category: 'auction', kind: 'AuctionBuyOrderCleared', badge: 'amber', icon: '🏦',
-      title: `ShareEscrow Locked: ${fmtNum(esc)} SGD from ${who(t2)}`,
-      detail: `Segregated ShareCapital escrow received ${fmtNum(qty)} × ${fmtNum(px)} SGD for Auth ${shortAddr(topicAddr(t1))}.`,
+      title: `ShareEscrow Locked: ${fmtNum(esc)} PUSD from ${who(t2)}`,
+      detail: `Segregated ShareCapital escrow received ${fmtNum(qty)} × ${fmtNum(px)} PUSD for Auth ${shortAddr(topicAddr(t1))}.`,
       authAddr: topicAddr(t1),
       subjectAddr: topicAddr(t2),
     };
@@ -778,7 +779,7 @@ export function decodeHfsEventLog(logObj, labelFn = shortAddr) {
       uid, blk, txHash, emitter, category: 'auction', step: isRofr ? 3 : 1, kind: 'BuyOrderPlaced',
       badge: isRofr ? 'green' : 'cyan', icon: isRofr ? '🛡️' : '💵',
       title: `${isRofr ? 'Window 3 ROFR Pre-Emptive Bid' : 'Window 1 Buyer Bid'}: ${who(t1)}`,
-      detail: `Bid ${fmtNum(qty)} shares @ ${fmtNum(px)} SGD (${fmtNum(px * qty)} SGD escrowed).`,
+      detail: `Bid ${fmtNum(qty)} shares @ ${fmtNum(px)} PUSD (${fmtNum(px * qty)} PUSD escrowed).`,
       authAddr: emitter,
       subjectAddr: topicAddr(t1),
     };
@@ -789,7 +790,7 @@ export function decodeHfsEventLog(logObj, labelFn = shortAddr) {
     return {
       uid, blk, txHash, emitter, category: 'auction', kind: 'BuyOrderCancelled', badge: 'red', icon: '↩️',
       title: `Buy Bid Cancelled & Refunded: ${who(t1)}`,
-      detail: `Refunded ${fmtNum(px * qty)} SGD (${fmtNum(qty)} @ ${fmtNum(px)} SGD) from ShareEscrow.`,
+      detail: `Refunded ${fmtNum(px * qty)} PUSD (${fmtNum(qty)} @ ${fmtNum(px)} PUSD) from ShareEscrow.`,
       authAddr: emitter,
       subjectAddr: topicAddr(t1),
     };
@@ -801,7 +802,7 @@ export function decodeHfsEventLog(logObj, labelFn = shortAddr) {
     return {
       uid, blk, txHash, emitter, category: 'auction', step: 2, kind: 'SellOrderPlaced', badge: 'amber', icon: '🏷️',
       title: `Window 2 Shareholder Sell Offer: ${who(t1)}`,
-      detail: `Offered ${fmtNum(qty)} shares @ min ${fmtNum(px)} SGD (existing holding: ${fmtNum(hold)} shares).`,
+      detail: `Offered ${fmtNum(qty)} shares @ min ${fmtNum(px)} PUSD (existing holding: ${fmtNum(hold)} shares).`,
       authAddr: emitter,
       subjectAddr: topicAddr(t1),
     };
@@ -813,8 +814,8 @@ export function decodeHfsEventLog(logObj, labelFn = shortAddr) {
     const fill = data.length >= 32 ? readU64BE(data, 24) : 0;
     return {
       uid, blk, txHash, emitter, category: 'auction', step: 4, kind: 'AuctionSellerFilled', badge: 'amber', icon: '📤',
-      title: `Seller Pro-Rata Fill: ${who(t1)} sold -${fmtNum(fill)} shares @ ${fmtNum(px)} SGD`,
-      detail: `Offered ${fmtNum(offered)} (pre-holding ${fmtNum(hold)}) → Proceeds: +${fmtNum(px * fill)} SGD.`,
+      title: `Seller Pro-Rata Fill: ${who(t1)} sold -${fmtNum(fill)} shares @ ${fmtNum(px)} PUSD`,
+      detail: `Offered ${fmtNum(offered)} (pre-holding ${fmtNum(hold)}) → Proceeds: +${fmtNum(px * fill)} PUSD.`,
       authAddr: topicAddr(t2),
       subjectAddr: topicAddr(t1),
       delta: -fill,
@@ -826,8 +827,8 @@ export function decodeHfsEventLog(logObj, labelFn = shortAddr) {
     const fill = data.length >= 24 ? readU64BE(data, 16) : 0;
     return {
       uid, blk, txHash, emitter, category: 'auction', step: 4, kind: 'AuctionBuyerFilled', badge: 'green', icon: '📥',
-      title: `Buyer Pro-Rata Fill: ${who(t1)} acquired +${fmtNum(fill)} shares @ ${fmtNum(px)} SGD`,
-      detail: `Bid ${fmtNum(bidQty)} shares → Cleared ${fmtNum(fill)} shares (${fmtNum(px * fill)} SGD).`,
+      title: `Buyer Pro-Rata Fill: ${who(t1)} acquired +${fmtNum(fill)} shares @ ${fmtNum(px)} PUSD`,
+      detail: `Bid ${fmtNum(bidQty)} shares → Cleared ${fmtNum(fill)} shares (${fmtNum(px * fill)} PUSD).`,
       authAddr: topicAddr(t2),
       subjectAddr: topicAddr(t1),
       delta: fill,
@@ -839,7 +840,7 @@ export function decodeHfsEventLog(logObj, labelFn = shortAddr) {
     return {
       uid, blk, txHash, emitter, category: 'auction', step: 4, kind: 'AuctionCashSettled',
       badge: isProceeds ? 'green' : 'cyan', icon: isProceeds ? '💰' : '🔄',
-      title: `${isProceeds ? 'Seller Cash Disbursed' : 'Buyer Surplus Refunded'}: ${fmtNum(amt)} SGD → ${who(t2)}`,
+      title: `${isProceeds ? 'Seller Cash Disbursed' : 'Buyer Surplus Refunded'}: ${fmtNum(amt)} PUSD → ${who(t2)}`,
       detail: `Disbursed atomically from ShareCapital segregated escrow (${shortAddr(topicAddr(t1))}).`,
       authAddr: topicAddr(t1),
       subjectAddr: topicAddr(t2),
@@ -854,7 +855,7 @@ export function decodeHfsEventLog(logObj, labelFn = shortAddr) {
     const sCnt = data.length >= 48 ? readU64BE(data, 40) : 0;
     return {
       uid, blk, txHash, emitter, category: 'auction', step: 4, kind: 'AuctionTransferSettled', badge: 'green', icon: '🏆',
-      title: `3-Step Call Auction Settled! P* = ${fmtNum(px)} SGD × ${fmtNum(vol)} Shares`,
+      title: `3-Step Call Auction Settled! P* = ${fmtNum(px)} PUSD × ${fmtNum(vol)} Shares`,
       detail: `Crossing Demand ${fmtNum(dem)} vs Supply ${fmtNum(sup)} • ${bCnt} buyer(s) & ${sCnt} seller(s) settled on Cap Table!`,
       authAddr: topicAddr(t1),
     };
@@ -867,7 +868,7 @@ export function decodeHfsEventLog(logObj, labelFn = shortAddr) {
     const pendSha = data.length >= 40 ? readU64BE(data, 32) : 0;
     return {
       uid, blk, txHash, emitter, category: 'issuance', step: 4, kind: 'IssuanceAllocationDetermined', badge: 'cyan', icon: '⚖️',
-      title: `Step 4 Allocation Determined! ${fmtNum(tot)} sh @ P* = ${fmtNum(px)} SGD`,
+      title: `Step 4 Allocation Determined! ${fmtNum(tot)} sh @ P* = ${fmtNum(px)} PUSD`,
       detail: `ROFR Priority: ${fmtNum(rofr)} sh • Step 2 Bidders: ${fmtNum(bidAlloc)} sh • ${pendSha} New Shareholder(s) awaiting Step 5 SHA signature.`,
       authAddr: topicAddr(t1),
     };
@@ -878,7 +879,7 @@ export function decodeHfsEventLog(logObj, labelFn = shortAddr) {
     return {
       uid, blk, txHash, emitter, category: 'issuance', step: 5, kind: 'IssuanceSharesClaimed', badge: 'green', icon: '✍️',
       title: `Step 5 SHA Signed & Shares Minted: +${fmtNum(sh)} sh → ${who(t3)}`,
-      detail: `${who(t3)} signed the Shareholders' Agreement & paid ${fmtNum(sh * px)} SGD (${fmtNum(px)} SGD/sh) → Cap Table updated automatically!`,
+      detail: `${who(t3)} signed the Shareholders' Agreement & paid ${fmtNum(sh * px)} PUSD (${fmtNum(px)} PUSD/sh) → Cap Table updated automatically!`,
       authAddr: topicAddr(t1),
       subjectAddr: topicAddr(t3),
       delta: sh,
@@ -929,7 +930,7 @@ export function decodeHfsEventLog(logObj, labelFn = shortAddr) {
     return {
       uid, blk, txHash, emitter, category: 'captable', kind: 'ShareBuybackExecuted', badge: 'amber', icon: '🔄',
       title: `Share Buyback Retired -${fmtNum(sh)} Shares from ${who(t2)}`,
-      detail: `Repurchased @ ${fmtNum(px)} SGD/sh (${fmtNum(tot)} SGD paid) & retired on ${shortAddr(topicAddr(t1))}.`,
+      detail: `Repurchased @ ${fmtNum(px)} PUSD/sh (${fmtNum(tot)} PUSD paid) & retired on ${shortAddr(topicAddr(t1))}.`,
       subjectAddr: topicAddr(t2),
       delta: -sh,
     };
@@ -960,7 +961,7 @@ export function decodeHfsEventLog(logObj, labelFn = shortAddr) {
     const exPx = data.length >= 24 ? readU64BE(data, 16) : 0;
     return {
       uid, blk, txHash, emitter, category: 'esop', kind: 'EsopProgramCreated', badge: 'cyan', icon: '🎓',
-      title: `Master ESOP Programme #${pid} Enacted (${fmtNum(authSh)} Options @ ${fmtNum(exPx)} SGD)`,
+      title: `Master ESOP Programme #${pid} Enacted (${fmtNum(authSh)} Options @ ${fmtNum(exPx)} PUSD)`,
       detail: `Option Ledger ${shortAddr(topicAddr(t1))} → Underlying ${shortAddr(topicAddr(t2))}.`,
     };
   }
@@ -1226,6 +1227,16 @@ export class SlxInstSession {
     this.chainBar = this.unifiedHeader?.chainBar || null;
     this.walletUi = this.unifiedHeader?.walletUi || null;
     this.socialUi = this.unifiedHeader?.socialUi || null;
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('slx:pusd-updated', async () => {
+        try {
+          this.callCache.clearEphemeral();
+          await this.verifyMyIdentityBinding({ force: true });
+          if (this.onRefresh) await this.onRefresh({ source: 'pusd-faucet' });
+        } catch (_) {}
+      });
+    }
 
     const pageTypeMap = {
       dex: 'DEX_CLOB',
@@ -1901,10 +1912,10 @@ export class SlxInstSession {
   }
 
   async requestFiatTopUp(amount = 25000, onStatus, symbolLabel = '') {
-    const qSym = symbolLabel || this.activeHfsEntry?.meta?.quoteSymbol || 'SGD-FIAT';
+    const qSym = normalizePaperFiatSymbol(symbolLabel || this.activeHfsEntry?.meta?.quoteSymbol || 'PUSD');
     const myId = await this.ensureMyIdentity(onStatus);
     await this.wallet.awaitRegistrySeal?.(myId);
-    if (onStatus) onStatus(`Crediting +${fmtNum(amount)} ${qSym} from Subnet 1 Bank Reserve…`);
+    if (onStatus) onStatus(`Crediting +${fmtNum(amount)} ${qSym} from Subnet 1 PaperUSD Reserve…`);
     await this.sendRawSigned({
       privateKey: this.inst.faucetPriv,
       to: this.inst.faucetIdentity,

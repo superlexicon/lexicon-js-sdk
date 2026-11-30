@@ -85,7 +85,7 @@ export const WEATHER_REGIME_SOURCES = Object.freeze({
   3: { id: 3, code: 'EXTERNAL_CAT_MODEL', label: 'Authorized Institutional Cat-Model Feed', short: 'Institutional Cat-Feed' },
 });
 
-export const WEATHER_DEMO_TREASURY_UNITS = 25_000_000; // $2,500.00 USD-INS
+export const WEATHER_DEMO_TREASURY_UNITS = 25_000_000; // 2,500.00 PUSD
 
 export const WEATHER_METRICS = Object.freeze({
   1: { id: 1, code: 'RAINFALL_MM', label: 'Cumulative Rainfall', unit: 'mm', icon: '🌧️', domain: 1, decimals: 1 },

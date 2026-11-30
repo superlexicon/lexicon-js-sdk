@@ -1533,7 +1533,7 @@ export const HFS_TYPES = {
     shortLabel: 'DEX Market',
     deployBtnText: '+ New Market',
     modalTitle: 'Deploy & Register New DEX CLOB Market',
-    placeholder: 'e.g. SLX-AI / SGD-FIAT Spot CLOB',
+    placeholder: 'e.g. SLX-AI / PUSD Spot CLOB',
   },
   PHANTOM_FLEET: {
     typeName: 'PHANTOM_FLEET',

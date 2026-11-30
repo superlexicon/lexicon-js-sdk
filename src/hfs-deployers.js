@@ -209,7 +209,7 @@ export async function deployNewDexMarketHfs({
   wallet,
   label,
   baseSymbol = '',
-  quoteSymbol = 'SGD-FIAT',
+  quoteSymbol = 'PUSD',
   category = '',
   anchorPrice = 0,
   rpcUrl = getDefaultNodeWsUrl(),
@@ -236,7 +236,7 @@ export async function deployNewDexMarketHfs({
       .split(/\s+/)[0]
       .replace(/[^A-Z0-9-]/g, '')
       .slice(0, 12) || 'SLX-MKT';
-  const qSym = String(quoteSymbol || 'SGD-FIAT').trim().toUpperCase() || 'SGD-FIAT';
+  const qSym = String(quoteSymbol || 'PUSD').trim().toUpperCase() || 'PUSD';
 
   if (onStatus) onStatus(`Block 1/3: Instantiating ${ticker} AssetLedgers & dex_clob.wasm…`);
   const n0 = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
@@ -903,7 +903,7 @@ export async function deployNewCorporateCharterHfs({
       newBankLedger,
       encodeSimpleAbi('initialize(address,string,uint64,bytes,bytes)', [
         ['address', inst.registry],
-        ['string', 'SGD-CASH'],
+        ['string', 'PUSD'],
         ['uint64', 0],
         ['bytes', bankAllocs],
         ['bytes', bankPerms],
@@ -2039,7 +2039,7 @@ export async function deployNewVolatileVolesHfs({
 export async function deployNewRideExchangeHfs({
   wallet,
   label = 'Singapore Metro Ride Exchange',
-  quoteSymbol = 'SGD-RIDE',
+  quoteSymbol = 'PUSD',
   rpcUrl = getDefaultNodeWsUrl(),
   manifestOverride = null,
   onStatus = null,
@@ -2400,8 +2400,8 @@ function wrapWebGatedDeployer(fn) {
 
 export async function deployNewBettingExchangeHfs({
   wallet,
-  label = 'Global Macro & Event Return-per-$1 CLOB',
-  quoteSymbol = 'USD-BET',
+  label = 'Global Macro & Event Return-per-1 PUSD CLOB',
+  quoteSymbol = 'PUSD',
   rpcUrl = getDefaultNodeWsUrl(),
   manifestOverride = null,
   onStatus = null,
@@ -2584,7 +2584,7 @@ export async function deployNewBettingExchangeHfs({
 export async function deployNewWeatherInsuranceHfs({
   wallet,
   label = 'WeatherShield Parametric Insurance & Reinsurance Pool',
-  quoteSymbol = 'USD-INS',
+  quoteSymbol = 'PUSD',
   rpcUrl = getDefaultNodeWsUrl(),
   manifestOverride = null,
   onStatus = null,
