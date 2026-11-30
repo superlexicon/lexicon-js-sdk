@@ -320,6 +320,7 @@ export class SlxWalletManager {
       rpcUrl,
       manifest: resolvedManifest,
       existingAuthAddr: '',
+      onProgress: onSealing,
     });
     if (!sealed) {
       throw new Error(`Failed to seal Identity HFS (${shortHex(low)}) in IdentityRegistry.`);
@@ -329,7 +330,12 @@ export class SlxWalletManager {
 
   _sealIdentityInRegistryOnChain(
     identityAddr,
-    { rpcUrl = getDefaultNodeWsUrl(), manifest = null, existingAuthAddr = '' } = {}
+    {
+      rpcUrl = getDefaultNodeWsUrl(),
+      manifest = null,
+      existingAuthAddr = '',
+      onProgress = null,
+    } = {}
   ) {
     const low = String(identityAddr || '').toLowerCase();
     const inflight = this._pendingRegistrySeals.get(low);
@@ -363,7 +369,7 @@ export class SlxWalletManager {
       ]);
       const keeperEoa = computeAddress(inst.keeperPriv);
 
-      for (let attempt = 0; attempt < 3; attempt++) {
+      for (let attempt = 0; attempt < 4; attempt++) {
         try {
           if (attempt > 0 && (await checkSealed())) return true;
 
@@ -459,7 +465,37 @@ export class SlxWalletManager {
           for (const txObj of txObjs) {
             kh.push(await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [txObj.raw]));
           }
-          await waitReceiptsChecked(rpcUrl, kh, { timeoutMs: 35_000, fallbackPollMs: 240 });
+
+          let stopPoll = false;
+          const startedAt = Date.now();
+          const sealPollPromise = (async () => {
+            while (!stopPoll && Date.now() - startedAt < 22_000) {
+              await new Promise((r) => setTimeout(r, 650));
+              if (stopPoll) break;
+              try {
+                if (await checkSealed()) return true;
+                if (typeof onProgress === 'function') {
+                  const bnHex = await slxNodeRpc(rpcUrl, 'eth_blockNumber', []).catch(() => null);
+                  const blk = bnHex ? Number(BigInt(bnHex)) : null;
+                  const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
+                  onProgress(low, { attempt: attempt + 1, blockNumber: blk, elapsedSec });
+                }
+              } catch (_) {}
+            }
+            return false;
+          })();
+
+          try {
+            await Promise.race([
+              waitReceiptsChecked(rpcUrl, kh, { timeoutMs: 22_000, fallbackPollMs: 240 }),
+              sealPollPromise.then((ok) => {
+                if (!ok) return new Promise(() => {});
+                return true;
+              }),
+            ]);
+          } finally {
+            stopPoll = true;
+          }
           if (await checkSealed()) return true;
         } catch (_) {
           if (await checkSealed().catch(() => false)) return true;

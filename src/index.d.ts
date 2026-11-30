@@ -316,7 +316,7 @@ export class SlxWalletManager {
     opts?: {
       rpcUrl?: string;
       manifest?: any;
-      onSealing?: ((identityAddr: string) => void) | null;
+      onSealing?: ((identityAddr: string, meta?: { attempt?: number; blockNumber?: number | null; elapsedSec?: number }) => void) | null;
     }
   ): Promise<boolean>;
   resolveVerifiedIdentity(

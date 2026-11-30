@@ -267,8 +267,11 @@ export function createIdentityHoldingsTabController({
     if (typeof wallet.awaitRegistrySeal === 'function') {
       const sealedOk = await wallet.awaitRegistrySeal(myId, {
         rpcUrl,
-        onSealing: () => {
-          setStatus('⏳ Sealing your Identity HFS in Subnet 1 IdentityRegistry…');
+        onSealing: (_addr, meta) => {
+          const suffix = meta?.blockNumber
+            ? ` (Subnet 1 block #${meta.blockNumber}${meta.elapsedSec > 5 ? ` • ${meta.elapsedSec}s RF finality` : ''})`
+            : '';
+          setStatus(`⏳ Sealing your Identity HFS in Subnet 1 IdentityRegistry${suffix}…`);
           requestRender();
         },
       });
