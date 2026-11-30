@@ -11,6 +11,7 @@ import {
   hexToBytes,
   bytesToHex,
   utf8ToBytes,
+  concatBytes,
   keccak256Hex,
   computeAddress,
   signOrderedLexiconTx,
@@ -1186,6 +1187,34 @@ export function decodeMatchPoolSummaryHex(hex) {
     awayWinUnits: Number(dv.getBigUint64(32, false)),
     otherMarketsUnits: Number(dv.getBigUint64(40, false)),
   };
+}
+
+export const LWC_MARKET_LEGS = Object.freeze({
+  HOME_WIN_90: 'HOME_WIN_90',
+  AWAY_WIN_90: 'AWAY_WIN_90',
+  OVER_25_90: 'OVER_25_90',
+  HOME_ADVANCE: 'HOME_ADVANCE',
+});
+
+/**
+ * Deterministic `bytes32` event ID matching the live Subnet 1 `EventOracle` / `EventExchange` markets:
+ * `keccak256("SLX_LWC_MKT_V1:" || lwc_addr_20B || match_id_u64_be || ":" || leg_ascii)`
+ */
+export function computeWorldCupMarketEventId(lwcAddr, matchId, leg = LWC_MARKET_LEGS.HOME_WIN_90) {
+  const addrBytes = hexToBytes(String(lwcAddr || '').toLowerCase()).slice(-20);
+  const idBuf = new Uint8Array(8);
+  let x = BigInt(matchId || 0);
+  for (let i = 7; i >= 0; i--) {
+    idBuf[i] = Number(x & 0xffn);
+    x >>= 8n;
+  }
+  const pre = concatBytes(
+    utf8ToBytes('SLX_LWC_MKT_V1:'),
+    addrBytes,
+    idBuf,
+    utf8ToBytes(`:${leg}`)
+  );
+  return keccak256Hex(pre).toLowerCase();
 }
 
 export class LexiWorldCupClient {

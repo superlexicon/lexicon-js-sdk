@@ -1380,14 +1380,14 @@ export const USECASE_DESCRIPTIONS = {
   betting: {
     id: 'betting',
     icon: '🎯',
-    title: 'EventCLOB — Return-per-$1 Betting Exchange & Bonded BFT Oracle',
+    title: 'Event Exchange — Peer-to-Peer PaperUSD (PUSD) Outcomes & Bonded BFT Oracle',
     href: '/betting.html',
     tagline:
-      'Discrete-Time MEV-Proof Central Limit Order Book where BOTH Buyers (Return-per-$1 Bids) and Sellers (Liability Asks) prefund 100% in Fiat on Placement, Exit Positions Early, and Settle via a Mandatory Bonded M-of-N Event Oracle.',
+      'Discrete-Time MEV-Proof Peer-to-Peer Event Exchange where BOTH Support YES (Bids) and Counter NO (Asks) prefund 100% in PaperUSD (PUSD) on Placement, Close Positions Early, and Settle via a Mandatory Bonded M-of-N Event Oracle.',
     featurePills: [
-      { label: 'Return-per-$1 Bids & Asks', tone: 'emerald' },
-      { label: '100% Fiat Prefunding on Placement', tone: 'cyan' },
-      { label: 'Early Exit (Sell Wager / Exit Liability)', tone: 'amber' },
+      { label: 'Return-per-1-PUSD Bids & Asks', tone: 'emerald' },
+      { label: '100% PUSD Prefunding on Placement', tone: 'cyan' },
+      { label: 'Early Exit (Close YES / Close NO)', tone: 'amber' },
       { label: 'Mandatory HfsRegistry + BFT Oracle Gate', tone: 'violet' },
       { label: 'Byzantine-Median Moving Probability', tone: 'sky' },
       { label: 'Zero-MEV Single Clearing Price', tone: 'indigo' },
@@ -1395,17 +1395,17 @@ export const USECASE_DESCRIPTIONS = {
     tabs: {
       codification: `
         <div class="slx-ucd-hero">
-          <div class="slx-ucd-hero-title">🎯 Return-per-Dollar Fiat-Cleared Event CLOB + Mandatory Bonded Oracle</div>
+          <div class="slx-ucd-hero-title">🎯 Return-per-PUSD Peer-to-Peer Event Exchange + Mandatory Bonded Oracle</div>
           <p>
-            Unlike equity DEXes that swap base shares against quote fiat across two ledgers, an <strong>Event Betting Exchange</strong> clears <strong>both sides in fiat</strong> (<code>PUSD</code> <code>AssetLedger</code>):
-            <strong>Buyers</strong> place Bids specifying the minimum <em>return per dollar invested</em> they demand if the event occurs (debiting their wagered amount into DEX escrow immediately), while <strong>Sellers</strong> place Asks specifying the maximum <em>return per dollar</em> they are willing to pay should the event occur (debiting their full maximum dollar liability into DEX escrow immediately).
+            Unlike two-asset equity markets, the <strong>SuperLexicon Event Exchange</strong> clears <strong>both sides in PaperUSD</strong> (<code>PUSD</code> <code>AssetLedger</code>):
+            <strong>Support YES</strong> participants place Bids specifying the minimum <em>return per 1 PUSD</em> they require if the event occurs (escrowing their YES PUSD immediately), while <strong>Counter NO</strong> participants place Asks specifying the maximum <em>return per 1 PUSD</em> they offer should the event occur (escrowing their full NO PUSD counter-amount immediately).
           </p>
         </div>
         <table class="slx-ucd-table">
           <thead>
             <tr>
               <th>Exchange Pillar</th>
-              <th>Mechanism in <code>betting_exchange.wasm</code> + <code>event_oracle.wasm</code></th>
+              <th>Mechanism in <code>event_exchange</code> + <code>event_oracle.wasm</code></th>
             </tr>
           </thead>
           <tbody>
@@ -1414,16 +1414,16 @@ export const USECASE_DESCRIPTIONS = {
               <td><code>listEventMarket</code> rejects any event unless <code>oracleAddr</code> matches an approved <code>HFS_TYPE_EVENT_ORACLE</code> WASM <code>code_hash</code> in <code>HfsRegistry</code> AND has <code>&ge; 3</code> bonded <code>Identity</code> reporters under strict majority quorum (<code>quorum_m * 2 &gt; N</code>).</td>
             </tr>
             <tr>
-              <td><strong>100% Fiat Prefunding</strong></td>
-              <td>Each <code>$1.00</code> Payout Lot (<code>10,000</code> units) locks Buyer stake <code>P*</code> + Seller liability <code>(10,000 - P*) = 10,000</code> in <code>escrowIdentity</code>, eliminating counterparty credit default.</td>
+              <td><strong>100% PUSD Prefunding</strong></td>
+              <td>Each <code>1.00 PUSD</code> Resolution Unit (<code>10,000</code> atomic units) locks YES escrow <code>P*</code> + NO counter-escrow <code>(10,000 - P*) = 10,000</code> in <code>escrowIdentity</code>, eliminating counterparty credit default.</td>
             </tr>
             <tr>
               <td><strong>Secondary Trading &amp; Early Exit</strong></td>
-              <td>Before the outcome occurs, prior Buyers can sell their bought wagers (<code>$0</code> extra cash, receiving <code>P*</code> cash on match) and prior Sellers can close out of their liability (<code>$0</code> extra cash, receiving <code>10,000 - P*</code> cash on match).</td>
+              <td>Before the outcome resolves, prior YES holders can close their YES positions early (<code>0 PUSD</code> extra cash, receiving <code>P*</code> PUSD on match) and prior NO holders can close their NO counter-positions early (<code>0 PUSD</code> extra cash, receiving <code>10,000 - P*</code> PUSD on match).</td>
             </tr>
             <tr>
               <td><strong>Live Moving Probability &amp; Settlement</strong></td>
-              <td>Oracle reporters continuously publish probability updates aggregated via <strong>Byzantine-resilient statistical median</strong>, moving fair return-per-$1 live; on final quorum outcome, 100% of the escrowed pot pays out to Buyers (<code>YES</code>) or Sellers (<code>NO</code>).</td>
+              <td>Oracle reporters continuously publish probability updates aggregated via <strong>Byzantine-resilient statistical median</strong>, moving fair return-per-1-PUSD live; on final quorum outcome, 100% of escrowed PUSD distributes to winning <code>YES</code> or <code>NO</code> Identity accounts.</td>
             </tr>
           </tbody>
         </table>
@@ -1432,16 +1432,16 @@ export const USECASE_DESCRIPTIONS = {
         <table class="slx-ucd-table">
           <thead><tr><th>Subroutine</th><th>Role</th></tr></thead>
           <tbody>
-            <tr><td><code>betting_exchange.wasm</code> (<code>58.5 KB</code>)</td><td>Multi-event static-arena AVL CLOB, Return-per-$1 &harr; Price-bps duality, Last-Look cancel guard, position netting, and auto-push settlement.</td></tr>
+            <tr><td><code>Event Exchange HFS</code> (<code>58.5 KB</code>)</td><td>Multi-event static-arena AVL Bid/Ask ladder, Return-per-1-PUSD &harr; Price-bps duality, Last-Look cancel guard, position netting, and auto-push settlement.</td></tr>
             <tr><td><code>event_oracle.wasm</code> (<code>32.7 KB</code>)</td><td>Bonded M-of-N Identity reporter committees, median live probability feed, 32-point history ring buffer, quorum resolution, and rogue-voter slashing.</td></tr>
-            <tr><td><code>asset_ledger.wasm</code> (<code>PUSD</code>)</td><td>Atomic fiat prefunding, price-improvement refunds, secondary-exit payouts, and oracle reporter collateral custody.</td></tr>
+            <tr><td><code>asset_ledger.wasm</code> (<code>PUSD</code>)</td><td>Atomic PaperUSD prefunding, price-improvement refunds, secondary-exit payouts, and oracle reporter collateral custody.</td></tr>
           </tbody>
         </table>
       `,
       verification: `
         <div class="slx-ucd-card">
           <h4>✅ Exact Algebraic Escrow Conservation</h4>
-          <p>Across every combination of opening Bids, opening Asks, secondary Buyer exits, and secondary Seller liability exits at single clearing price <code>P*</code>, <code>LockedEscrow == RestingOrderEscrow + OpenPairs &times; $1.00</code> holds to the single atomic ledger unit with zero rounding dust.</p>
+          <p>Across every combination of opening Bids, opening Asks, secondary YES exits, and secondary NO exits at single clearing price <code>P*</code>, <code>LockedEscrow == RestingOrderEscrow + OpenPairs &times; 1.00 PUSD</code> holds to the single atomic ledger unit with zero rounding dust.</p>
         </div>
       `,
     },
@@ -2521,24 +2521,24 @@ export const USECASE_INSTRUCTIONS = {
   betting: {
     id: 'betting',
     icon: '🎯',
-    title: 'EventCLOB Betting Exchange — Quickstart Guide',
+    title: 'Event Exchange — Quickstart Guide',
     tagline:
-      'Place prefunded Return-per-$1 Bids & Liability Asks, exit bought wagers or liabilities early as Oracle probabilities move, and collect 100% escrowed pot payouts.',
+      'Place prefunded Return-per-1-PUSD Support YES Bids & Counter NO Asks, close YES or NO positions early as Oracle probabilities move, and collect 100% escrowed PUSD payouts.',
     tabs: {
       quickstart: `
         <div class="slx-ucd-steps">
-          <div class="slx-ucd-step"><span>STEP 1</span><h4>Claim Demo <code>PUSD</code> Bankroll</h4><p>Click <strong>💧 +$500 Demo Bankroll</strong> in the top bar to fund your verified <code>Identity</code> account from the unencumbered liquidity pool.</p></div>
-          <div class="slx-ucd-step"><span>STEP 2</span><h4>Place a Return-per-$1 Bid or Ask</h4><p>Choose an active Oracle-verified Event, select <strong>Back YES (Buyer Bid)</strong> or <strong>Lay Liability (Seller Ask)</strong>, enter your desired <strong>Return per $1</strong> (e.g. <code>+$1.50/$1</code>) and lots, and submit—your stake or max liability is prefunded into DEX escrow immediately.</p></div>
-          <div class="slx-ucd-step"><span>STEP 3</span><h4>Trade Out Early or Hold to Settlement</h4><p>As the <code>M-of-N</code> <strong>EventOracle</strong> updates event probabilities, click <strong>Sell Wager Early</strong> (on Longs) or <strong>Exit Liability</strong> (on Shorts) to realize cash PnL immediately, or hold until final Oracle settlement!</p></div>
+          <div class="slx-ucd-step"><span>STEP 1</span><h4>Claim Demo <code>PUSD</code> Faucet</h4><p>Click <strong>💧 +500 PUSD Faucet</strong> in the top bar to fund your verified <code>Identity</code> account from the unencumbered PaperUSD reserve.</p></div>
+          <div class="slx-ucd-step"><span>STEP 2</span><h4>Place a Support YES Bid or Counter NO Ask</h4><p>Choose an active Oracle-verified Event, select <strong>🟢 Support YES (Bid)</strong> or <strong>🟠 Counter NO (Ask)</strong>, enter your desired <strong>Return per 1 PUSD</strong> (e.g. <code>+1.50 / 1 PUSD</code>) and units, and submit—your PUSD is prefunded into Exchange escrow immediately.</p></div>
+          <div class="slx-ucd-step"><span>STEP 3</span><h4>Close Out Early or Hold to Resolution</h4><p>As the <code>M-of-N</code> <strong>EventOracle</strong> updates event probabilities, click <strong>Close YES Early</strong> or <strong>Close NO Early</strong> to realize PUSD immediately, or hold until final Oracle resolution!</p></div>
         </div>
       `,
       controls: `
         <div class="slx-ucd-card">
           <h4>🎛️ Key Controls</h4>
           <ul>
-            <li><strong>Return / $1 vs. Implied Prob % Mode:</strong> Toggle input mode anytime—both compile to exact monotonic integer price levels on the same CLOB!</li>
-            <li><strong>Click Any Depth Level:</strong> Click any row in the Bid or Ask ladder to auto-fill its exact Return-per-$1 / crossing price into the order ticket.</li>
-            <li><strong>Oracle Panel Inspector:</strong> Inspect every bonded reporter Identity, staked collateral, individual probability reading, and quorum outcome vote.</li>
+            <li><strong>Return / 1 PUSD vs. Implied Prob % Mode:</strong> Toggle input mode anytime—both compile to exact monotonic integer price levels on the same Bid/Ask ladder!</li>
+            <li><strong>Click Any Depth Level:</strong> Click any row in the Counter Asks or Support Bids table to auto-fill its exact Return-per-1-PUSD / crossing price into the order ticket.</li>
+            <li><strong>Oracle Panel Inspector:</strong> Inspect every bonded reporter Identity, staked PUSD collateral, individual probability reading, and quorum outcome vote.</li>
           </ul>
         </div>
       `,
@@ -2546,14 +2546,14 @@ export const USECASE_INSTRUCTIONS = {
         <table class="slx-ucd-table">
           <thead><tr><th>Side</th><th>Prefunded Escrow on Placement</th><th>Payout if Event Occurs (YES)</th><th>Payout if Event Does NOT Occur (NO)</th></tr></thead>
           <tbody>
-            <tr><td><strong>Buyer (Bid)</strong></td><td><code>Lots &times; P</code> (Wagered Stake)</td><td><strong><code>Lots &times; $1.00</code> (Full Pot)</strong></td><td><code>$0.00</code></td></tr>
-            <tr><td><strong>Seller (Ask)</strong></td><td><code>Lots &times; ($1.00 - P)</code> (Max Liability)</td><td><code>$0.00</code></td><td><strong><code>Lots &times; $1.00</code> (Full Pot)</strong></td></tr>
+            <tr><td><strong>Support YES (Bid)</strong></td><td><code>Units &times; P</code> (YES PUSD)</td><td><strong><code>Units &times; 1.00 PUSD</code></strong></td><td><code>0.00 PUSD</code></td></tr>
+            <tr><td><strong>Counter NO (Ask)</strong></td><td><code>Units &times; (1.00 - P)</code> (NO PUSD)</td><td><code>0.00 PUSD</code></td><td><strong><code>Units &times; 1.00 PUSD</code></strong></td></tr>
           </tbody>
         </table>
       `,
       tips: `
         <div class="slx-ucd-callout">
-          <strong>💡 Zero Additional Cash on Early Exit:</strong> Selling an existing bought wager (<code>LONG</code>) or closing an existing offered liability (<code>SHORT</code>) requires <strong>$0.00</strong> extra fiat from your wallet because your open position is already 100% collateralized in DEX Escrow!
+          <strong>💡 Zero Additional Cash on Early Exit:</strong> Closing an existing <code>YES (Support)</code> or <code>NO (Counter)</code> position requires <strong>0.00 PUSD</strong> extra cash from your wallet because your open position is already 100% prefunded in Exchange Escrow!
         </div>
       `,
     },

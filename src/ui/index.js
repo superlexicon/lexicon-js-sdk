@@ -3624,9 +3624,9 @@ export const SLX_PLATFORM_APPS = [
   {
     id: 'betting',
     icon: '🎯',
-    label: 'EventCLOB — Betting Exchange',
-    shortLabel: 'Betting CLOB',
-    sub: 'Return-per-$1 Fiat CLOB & Bonded BFT Oracle',
+    label: 'Event Exchange — P2P PUSD Outcomes',
+    shortLabel: 'Event Exchange',
+    sub: '2-Sided Bids & Asks + Bonded BFT Event Oracle',
     href: '/betting.html',
     group: 'Institutional & Social HFS',
   },

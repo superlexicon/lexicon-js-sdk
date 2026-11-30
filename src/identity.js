@@ -1618,10 +1618,10 @@ export const HFS_TYPES = {
   BETTING_EXCHANGE: {
     typeName: 'BETTING_EXCHANGE',
     icon: '🎯',
-    shortLabel: 'Betting CLOB',
-    deployBtnText: '+ New Betting Exchange',
-    modalTitle: 'Deploy & Register New Return-per-Dollar Betting Exchange + Bonded Oracle',
-    placeholder: 'e.g. Global Macro & Event Return-per-Dollar CLOB',
+    shortLabel: 'Event Exchange',
+    deployBtnText: '+ New Event Exchange',
+    modalTitle: 'Deploy & Register New P2P PUSD Event Exchange + Bonded Oracle',
+    placeholder: 'e.g. Global Macro & Sports PUSD Event Exchange',
   },
   EVENT_ORACLE: {
     typeName: 'EVENT_ORACLE',

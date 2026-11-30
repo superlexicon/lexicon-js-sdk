@@ -41,6 +41,7 @@ import {
 } from '../weather-insurance.js';
 import {
   BettingExchangeAbi,
+  BettingExchangeClient,
   decodeTraderPortfolioHex,
 } from '../betting-exchange.js';
 import {
@@ -348,13 +349,15 @@ export function createIdentityHoldingsTabController({
         appLabel: '🛰️ Oracle',
       });
       addLedger(manifest?.bettingExchange?.quoteLedger, {
-        label: 'EventCLOB Settlement Ledger',
-        protocolName: 'EventCLOB Exchange',
+        label: 'Peer-to-Peer Event & World Cup Exchange Cash Ledger',
+        protocolName: 'Event Exchange & World Cup Match Exchange',
         kind: 'fiat',
         fallbackSymbol: 'PUSD',
         fallbackDecimals: 4,
         appHref: '/betting.html',
-        appLabel: '🎯 EventCLOB',
+        appLabel: '🎯 Event Exchange',
+        isPusd: true,
+        isUniversalFaucet: true,
       });
       addLedger(manifest?.bettingExchange?.bondLedger, {
         label: 'EventOracle Bonded Quorum Ledger',
@@ -681,17 +684,17 @@ export function createIdentityHoldingsTabController({
         );
         const hasBx = activePos.length > 0 || bxPort.openOrders.length > 0;
         protocolHoldings.push({
-          id: 'event-clob',
+          id: 'event-exchange',
           icon: '🎯',
-          label: 'EventCLOB Macro & Infrastructure Event Exchange',
+          label: 'Peer-to-Peer Event & World Cup Match Exchange',
           addr: bxAddr,
           hasActive: hasBx,
           headline: hasBx
-            ? `${activePos.length} Active Outcome Position(s) • ${bxPort.openOrders.length} Resting Order(s)`
+            ? `${activePos.length} Active YES/NO Position(s) • ${bxPort.openOrders.length} Resting Order(s)`
             : '0 Active Positions',
           subline: `Prefunded Escrow via PUSD (PaperUSD)`,
           appHref: '/betting.html',
-          appLabel: '🎯 EventCLOB',
+          appLabel: '🎯 Event Exchange',
         });
       }
 
@@ -1149,17 +1152,22 @@ export function createIdentityHoldingsTabController({
             );
           }
           if (state.pusdPoolAddr) {
-            tasks.push(
-              sendIdentityExecTx(
-                state.pusdPoolAddr,
-                WorldCupPaperPoolAbi.claimPaperUsd(),
-                [state.pusdLedgerAddr, state.instRegistry],
-                'claimPaperUsd'
-              )
+            await sendIdentityExecTx(
+              state.pusdPoolAddr,
+              WorldCupPaperPoolAbi.claimPaperUsd(),
+              [state.pusdLedgerAddr, state.instRegistry],
+              'claimPaperUsd'
             );
           }
+          try {
+            const bx = new BettingExchangeClient({ rpcUrlFn: () => rpcUrl });
+            const bxCfg = await bx.ensureStaticConfig();
+            if (bxCfg?.addr) {
+              await bx.executeViaIdentity(wallet, bxCfg.addr, BettingExchangeAbi.claimDemoBankroll());
+            }
+          } catch (_) {}
           await Promise.all(tasks);
-          setStatus('✓ Credited +25,000 PUSD (Storefront / DEX / Charter / IFRS) & +1,000.00 PUSD (World Cup) to your Identity HFS!');
+          setStatus('✓ Credited +25,000 PUSD (Storefront/DEX/Charter), +500.00 PUSD (Event & World Cup Exchange) & +1,000.00 PUSD (World Cup Pool)!');
           await refresh({ force: true });
           window.dispatchEvent(new CustomEvent('slx:pusd-updated'));
         } catch (err) {

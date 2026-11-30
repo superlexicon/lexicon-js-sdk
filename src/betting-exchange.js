@@ -145,6 +145,25 @@ export function formatReturnPerDollar(netReturnBps) {
   };
 }
 
+export function formatEventPusdUnits(units, decimals = 2) {
+  const val = Number(units || 0) / LOT_PAYOUT_UNITS;
+  return `${val.toLocaleString('en-US', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  })} PUSD`;
+}
+
+export function formatReturnPerPusd(netReturnBps) {
+  const netPusd = Number(netReturnBps || 0) / 10_000;
+  const grossMult = 1 + netPusd;
+  return {
+    netStr: `+${netPusd.toFixed(2)} PUSD`,
+    shortStr: `+${netPusd.toFixed(2)}`,
+    grossMultStr: `${grossMult.toFixed(2)}x`,
+    combined: `+${netPusd.toFixed(2)} / 1 PUSD (${grossMult.toFixed(2)}x)`,
+  };
+}
+
 export const EventOracleAbi = Object.freeze({
   initialize: (reg, bondLedger, bondEscrow) =>
     encodeAbi('initialize(address,address,address)', [
@@ -621,11 +640,23 @@ export class BettingExchangeClient {
       oracleDetails: oracleDetailsList[idx] || null,
     }));
 
+    const activeWithBook = [...enrichedMarkets]
+      .reverse()
+      .find(
+        (m) =>
+          m.status === BET_MARKET_STATUS.ACTIVE &&
+          ((m.bestBidBps || 0) > 0 || (m.bestAskBps || 0) > 0)
+      );
+    const latestActive = [...enrichedMarkets]
+      .reverse()
+      .find((m) => m.status === BET_MARKET_STATUS.ACTIVE);
+
     const activeTargetEventId =
       (selectedEventId &&
         enrichedMarkets.some((m) => m.eventId === selectedEventId.toLowerCase()) &&
         selectedEventId.toLowerCase()) ||
-      enrichedMarkets.find((m) => m.status === BET_MARKET_STATUS.ACTIVE)?.eventId ||
+      activeWithBook?.eventId ||
+      latestActive?.eventId ||
       enrichedMarkets[0]?.eventId ||
       '';
 
@@ -665,19 +696,72 @@ export class BettingExchangeClient {
     };
   }
 
+  /**
+   * Fast 3-call slice for live multi-leg match screens (e.g. SuperLexicon World Cup):
+   * Fetches `getMarketsOverview`, `getTraderPortfolio(myIdentityAddr)`, and `getMarketSnapshot(selectedEventId)`
+   * in 1 parallel round-trip without querying historical oracle metadata across unrelated events.
+   */
+  async fetchMatchExchangeSlice({ eventIds = [], selectedEventId = '', myIdentityAddr = '' } = {}) {
+    const cfg = await this.ensureStaticConfig();
+    if (!cfg) return null;
+    const rpc = this.rpcUrlFn();
+    const wantedSet = new Set(eventIds.filter(Boolean).map((e) => String(e).toLowerCase()));
+    const targetEv = String(selectedEventId || eventIds[0] || '').toLowerCase();
+
+    const [ovHex, portHex] = await Promise.all([
+      slxNodeRpc(rpc, 'eth_call', [{ to: cfg.addr, data: BettingExchangeAbi.getMarketsOverview() }, 'latest']),
+      myIdentityAddr && myIdentityAddr !== ZERO_ADDR
+        ? slxNodeRpc(rpc, 'eth_call', [
+            { to: cfg.addr, data: BettingExchangeAbi.getTraderPortfolio(myIdentityAddr) },
+            'latest',
+          ]).catch(() => '0x')
+        : Promise.resolve('0x'),
+    ]);
+
+    const overview = decodeMarketsOverviewHex(ovHex);
+    const portfolio =
+      portHex && portHex !== '0x'
+        ? decodeTraderPortfolioHex(portHex)
+        : { walletBalanceUnits: 0, positions: [], openOrders: [] };
+
+    const matchedMarkets = overview.markets.filter((m) => wantedSet.has(m.eventId));
+    const listedSelected = overview.markets.find((m) => m.eventId === targetEv) || null;
+    let snapshot = null;
+    if (listedSelected) {
+      const snapHex = await slxNodeRpc(rpc, 'eth_call', [
+        { to: cfg.addr, data: BettingExchangeAbi.getMarketSnapshot(targetEv) },
+        'latest',
+      ]).catch(() => '0x');
+      if (snapHex && snapHex !== '0x') {
+        snapshot = decodeMarketSnapshotHex(snapHex);
+      }
+    }
+
+    return {
+      exchangeAddr: cfg.addr,
+      quoteLedger: cfg.quoteLedger,
+      escrowIdentity: cfg.escrowIdentity,
+      blockNumber: overview.blockNumber,
+      marketsByEventId: new Map(matchedMarkets.map((m) => [m.eventId, m])),
+      selectedMarket: listedSelected,
+      snapshot,
+      portfolio,
+    };
+  }
+
   async executeViaIdentity(
     wallet,
     targetHfsAddr,
     innerCalldataHex,
-    { extraTargets = [], gasLimit = 6_500_000n } = {}
+    { extraTargets = [], gasLimit = 8_800_000n } = {}
   ) {
     const rpc = this.rpcUrlFn();
     const cfg = await this.ensureStaticConfig();
-    if (!cfg) throw new Error('BettingExchange HFS address not resolved');
+    if (!cfg) throw new Error('EventExchange HFS address not resolved');
 
     const idRec = await wallet.ensureIdentityWithPrompt({
       rpcUrl: rpc,
-      appName: 'EventCLOB Betting Exchange',
+      appName: 'SuperLexicon Event Exchange',
     });
     const myId = idRec.identityAddr.toLowerCase();
     const myPriv = wallet.keypair.privateKey;
