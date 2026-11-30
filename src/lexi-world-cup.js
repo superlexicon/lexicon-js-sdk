@@ -21,8 +21,44 @@ import { slxWaitForReceipt } from './events.js';
 import { fetchRegisteredHfsByType } from './identity.js';
 
 export const HFS_TYPE_LEXI_WORLD_CUP = 'LEXI_WORLD_CUP';
+export const HFS_TYPE_WORLD_CUP_PUSD_POOL = 'WORLD_CUP_PUSD_POOL';
 export const LEXI_WORLD_CUP_CODE_HASH =
   '0x7042eb50b7941e9f8af2fcce32244ee8a6e7a262e675bb9c27c40d10a98984bf';
+export const WORLD_CUP_PUSD_POOL_CODE_HASH =
+  '0x8f7fe95188c1b5ed2e07219086f426ba66d883dc356260c83b071d49becc64fe';
+
+export const PUSD_UNIT_SCALE = 10_000; // 4 decimals: 10,000 = 1.0000 PUSD
+export const PUSD_FAUCET_GRANT_UNITS = 10_000_000; // +1,000.00 PUSD
+
+export const PUSD_MARKETS = Object.freeze({
+  HOME_WIN_90: 1,
+  DRAW_90: 2,
+  AWAY_WIN_90: 3,
+  OVER_25_90: 4,
+  UNDER_25_90: 5,
+  HOME_ADVANCE: 6,
+  AWAY_ADVANCE: 7,
+});
+
+export const PUSD_TICKET_STATUS = Object.freeze({
+  NONE: 0,
+  LIVE: 1,
+  WON_PAID: 2,
+  LOST: 3,
+  CASHED_OUT: 4,
+  REFUNDED: 5,
+  WON_CLAIMABLE: 6,
+  LOST_SETTLEABLE: 7,
+});
+
+export function formatPusdUnits(units, { decimals = 2, withTicker = true } = {}) {
+  const val = Number(units || 0) / PUSD_UNIT_SCALE;
+  const formatted = val.toLocaleString('en-US', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  });
+  return withTicker ? `${formatted} PUSD` : formatted;
+}
 
 export const MATCH_PHASE = Object.freeze({
   UNINITIALIZED: 0,
@@ -1020,11 +1056,146 @@ export function decodeTournamentStateHex(hex) {
   };
 }
 
+export const WorldCupPaperPoolAbi = Object.freeze({
+  initialize: (idReg, pusdLedger, lwcAddr, escrowId) =>
+    encodeAbi('initialize(address,address,address,address)', [
+      ['address', idReg],
+      ['address', pusdLedger],
+      ['address', lwcAddr],
+      ['address', escrowId],
+    ]),
+  setWorldCupContract: (lwcAddr) =>
+    encodeAbi('setWorldCupContract(address)', [['address', lwcAddr]]),
+  claimPaperUsd: () => encodeAbi('claimPaperUsd()', []),
+  placeMatchAllocation: (matchId, marketCode, amountUnits) =>
+    encodeAbi('placeMatchAllocation(uint64,uint64,uint64)', [
+      ['uint64', BigInt(matchId)],
+      ['uint64', BigInt(marketCode)],
+      ['uint64', BigInt(amountUnits)],
+    ]),
+  closePositionEarly: (ticketId) =>
+    encodeAbi('closePositionEarly(uint64)', [['uint64', BigInt(ticketId)]]),
+  settleTicket: (ticketId) =>
+    encodeAbi('settleTicket(uint64)', [['uint64', BigInt(ticketId)]]),
+  settleMyTickets: () => encodeAbi('settleMyTickets()', []),
+  getAccountOverview: (identityAddr) =>
+    encodeAbi('getAccountOverview(address)', [['address', identityAddr || ZERO_ADDR]]),
+  getMatchPoolSummary: (matchId = 0) =>
+    encodeAbi('getMatchPoolSummary(uint64)', [['uint64', BigInt(matchId)]]),
+  pusdLedger: () => encodeAbi('pusdLedger()', []),
+  worldCupContract: () => encodeAbi('worldCupContract()', []),
+  escrowIdentity: () => encodeAbi('escrowIdentity()', []),
+  identityRegistry: () => encodeAbi('identityRegistry()', []),
+  hfsType: () => encodeAbi('hfsType()', []),
+  identityExecute: (targetAddr, innerHex) =>
+    encodeAbi('execute(address,bytes)', [
+      ['address', targetAddr],
+      ['bytes', hexToBytes(innerHex)],
+    ]),
+});
+
+export function decodePaperAccountOverviewHex(hex) {
+  const b = unwrapAbiBytes(hex);
+  if (!b || b.length < 64) {
+    return {
+      walletBalanceUnits: 0,
+      activeEscrowedUnits: 0,
+      claimableUnits: 0,
+      liveMarkValueUnits: 0,
+      lifetimeAllocatedUnits: 0,
+      lifetimePaidOutUnits: 0,
+      openTicketCount: 0,
+      claimableTicketCount: 0,
+      tickets: [],
+    };
+  }
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const walletBalanceUnits = Number(dv.getBigUint64(0, false));
+  const activeEscrowedUnits = Number(dv.getBigUint64(8, false));
+  const claimableUnits = Number(dv.getBigUint64(16, false));
+  const liveMarkValueUnits = Number(dv.getBigUint64(24, false));
+  const lifetimeAllocatedUnits = Number(dv.getBigUint64(32, false));
+  const lifetimePaidOutUnits = Number(dv.getBigUint64(40, false));
+  const openTicketCount = dv.getUint16(48, false);
+  const claimableTicketCount = dv.getUint16(50, false);
+  const returnedRows = dv.getUint16(52, false);
+
+  const tickets = [];
+  for (let i = 0; i < returnedRows && 64 + (i + 1) * 72 <= b.length; i++) {
+    const off = 64 + i * 72;
+    const tdv = new DataView(b.buffer, b.byteOffset + off, 72);
+    const entryProbBps = tdv.getUint16(48, false);
+    const liveProbBps = tdv.getUint16(50, false);
+    const placedClockSec = tdv.getUint16(52, false);
+    tickets.push({
+      ticketId: Number(tdv.getBigUint64(0, false)),
+      matchId: Number(tdv.getBigUint64(8, false)),
+      tournamentId: Number(tdv.getBigUint64(16, false)),
+      amountUnits: Number(tdv.getBigUint64(24, false)),
+      projectedPayoutUnits: Number(tdv.getBigUint64(32, false)),
+      liveOrSettledUnits: Number(tdv.getBigUint64(40, false)),
+      entryProbBps,
+      entryProbPct: `${(entryProbBps / 100).toFixed(1)}%`,
+      entryMultStr: entryProbBps > 0 ? `${(10000 / entryProbBps).toFixed(2)}x` : '—',
+      liveProbBps,
+      liveProbPct: `${(liveProbBps / 100).toFixed(1)}%`,
+      placedClockSec,
+      placedMinuteStr: `${Math.floor(placedClockSec / 60)}'`,
+      marketCode: b[off + 54],
+      status: b[off + 55],
+      homeTeam: b[off + 56],
+      awayTeam: b[off + 57],
+      stageCode: b[off + 58],
+      scoreHome: b[off + 59],
+      scoreAway: b[off + 60],
+      phase: b[off + 61],
+    });
+  }
+
+  return {
+    walletBalanceUnits,
+    activeEscrowedUnits,
+    claimableUnits,
+    liveMarkValueUnits,
+    lifetimeAllocatedUnits,
+    lifetimePaidOutUnits,
+    openTicketCount,
+    claimableTicketCount,
+    tickets,
+  };
+}
+
+export function decodeMatchPoolSummaryHex(hex) {
+  const b = unwrapAbiBytes(hex);
+  if (!b || b.length < 48) {
+    return {
+      matchId: 0,
+      totalVolumeUnits: 0,
+      homeWinUnits: 0,
+      drawUnits: 0,
+      awayWinUnits: 0,
+      otherMarketsUnits: 0,
+    };
+  }
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  return {
+    matchId: Number(dv.getBigUint64(0, false)),
+    totalVolumeUnits: Number(dv.getBigUint64(8, false)),
+    homeWinUnits: Number(dv.getBigUint64(16, false)),
+    drawUnits: Number(dv.getBigUint64(24, false)),
+    awayWinUnits: Number(dv.getBigUint64(32, false)),
+    otherMarketsUnits: Number(dv.getBigUint64(40, false)),
+  };
+}
+
 export class LexiWorldCupClient {
-  constructor({ rpcUrlFn, contractAddr = '', vrfBeaconAddr = '' } = {}) {
+  constructor({ rpcUrlFn, contractAddr = '', vrfBeaconAddr = '', pusdPoolAddr = '', pusdLedgerAddr = '' } = {}) {
     this.rpcUrlFn = typeof rpcUrlFn === 'function' ? rpcUrlFn : () => rpcUrlFn || 'ws://192.168.50.93:8545';
     this.contractAddr = String(contractAddr || '').toLowerCase();
     this.vrfBeaconAddr = String(vrfBeaconAddr || '').toLowerCase();
+    this.pusdPoolAddr = String(pusdPoolAddr || '').toLowerCase();
+    this.pusdLedgerAddr = String(pusdLedgerAddr || '').toLowerCase();
+    this.pusdEscrowAddr = '';
     this._rosterCache = new Map();
     this._manifestLoaded = false;
   }
@@ -1034,9 +1205,6 @@ export class LexiWorldCupClient {
   }
 
   async ensureResolved() {
-    if (this.contractAddr && this.vrfBeaconAddr) {
-      return { contractAddr: this.contractAddr, vrfBeaconAddr: this.vrfBeaconAddr };
-    }
     if (!this.contractAddr) {
       try {
         const found = await fetchRegisteredHfsByType(HFS_TYPE_LEXI_WORLD_CUP, { rpcUrl: this.rpcUrl });
@@ -1045,6 +1213,18 @@ export class LexiWorldCupClient {
           const chosen = active.length > 0 ? active[active.length - 1] : found[found.length - 1];
           if (chosen?.primaryAddr && chosen.primaryAddr !== ZERO_ADDR) {
             this.contractAddr = chosen.primaryAddr.toLowerCase();
+          }
+        }
+      } catch (_) {}
+    }
+    if (!this.pusdPoolAddr) {
+      try {
+        const pools = await fetchRegisteredHfsByType(HFS_TYPE_WORLD_CUP_PUSD_POOL, { rpcUrl: this.rpcUrl });
+        if (pools.length > 0) {
+          const active = pools.filter((x) => x.status === 1);
+          const chosen = active.length > 0 ? active[active.length - 1] : pools[pools.length - 1];
+          if (chosen?.primaryAddr && chosen.primaryAddr !== ZERO_ADDR) {
+            this.pusdPoolAddr = chosen.primaryAddr.toLowerCase();
           }
         }
       } catch (_) {}
@@ -1061,7 +1241,7 @@ export class LexiWorldCupClient {
         }
       } catch (_) {}
     }
-    if ((!this.contractAddr || !this.vrfBeaconAddr) && !this._manifestLoaded && typeof fetch === 'function') {
+    if ((!this.contractAddr || !this.vrfBeaconAddr || !this.pusdPoolAddr || !this.pusdLedgerAddr) && !this._manifestLoaded && typeof fetch === 'function') {
       this._manifestLoaded = true;
       try {
         const res = await fetch('/contracts/subnet1-deployments.json', { cache: 'no-store' });
@@ -1077,10 +1257,33 @@ export class LexiWorldCupClient {
               ''
             ).toLowerCase();
           }
+          if (!this.pusdPoolAddr && m?.lexiWorldCup?.pusdPoolAddr) {
+            this.pusdPoolAddr = m.lexiWorldCup.pusdPoolAddr.toLowerCase();
+          }
+          if (!this.pusdLedgerAddr && m?.lexiWorldCup?.pusdLedger) {
+            this.pusdLedgerAddr = m.lexiWorldCup.pusdLedger.toLowerCase();
+          }
         }
       } catch (_) {}
     }
-    return { contractAddr: this.contractAddr, vrfBeaconAddr: this.vrfBeaconAddr };
+    if (this.pusdPoolAddr && (!this.pusdLedgerAddr || !this.pusdEscrowAddr)) {
+      try {
+        const [ledHex, escHex] = await Promise.all([
+          slxNodeRpc(this.rpcUrl, 'eth_call', [{ to: this.pusdPoolAddr, data: WorldCupPaperPoolAbi.pusdLedger() }, 'latest']),
+          slxNodeRpc(this.rpcUrl, 'eth_call', [{ to: this.pusdPoolAddr, data: WorldCupPaperPoolAbi.escrowIdentity() }, 'latest']),
+        ]);
+        const led = decodeAddrWord(ledHex);
+        const esc = decodeAddrWord(escHex);
+        if (led && led !== ZERO_ADDR) this.pusdLedgerAddr = led.toLowerCase();
+        if (esc && esc !== ZERO_ADDR) this.pusdEscrowAddr = esc.toLowerCase();
+      } catch (_) {}
+    }
+    return {
+      contractAddr: this.contractAddr,
+      vrfBeaconAddr: this.vrfBeaconAddr,
+      pusdPoolAddr: this.pusdPoolAddr,
+      pusdLedgerAddr: this.pusdLedgerAddr,
+    };
   }
 
   setContractAddress(addr) {
@@ -1116,11 +1319,11 @@ export class LexiWorldCupClient {
     return ids.map((id) => this._rosterCache.get(id)).filter(Boolean);
   }
 
-  async fetchLiveBundle(requestedMatchId = 0, forecasterAddr = '') {
+  async fetchLiveBundle(requestedMatchId = 0, forecasterAddr = '', identityAddr = '') {
     await this.ensureResolved();
     if (!this.contractAddr) return null;
 
-    const [activeMsHex, weightsHash, standingsHex, tournHex, dynHex] = await Promise.all([
+    const [activeMsHex, weightsHash, standingsHex, tournHex, dynHex, paperAcctHex] = await Promise.all([
       slxNodeRpc(this.rpcUrl, 'eth_call', [
         { to: this.contractAddr, data: LexiWorldCupAbi.getMatchState(0) },
         'latest',
@@ -1141,6 +1344,12 @@ export class LexiWorldCupClient {
         { to: this.contractAddr, data: LexiWorldCupAbi.getNationDynamics() },
         'latest',
       ]).catch(() => '0x'),
+      this.pusdPoolAddr
+        ? slxNodeRpc(this.rpcUrl, 'eth_call', [
+            { to: this.pusdPoolAddr, data: WorldCupPaperPoolAbi.getAccountOverview(identityAddr || ZERO_ADDR) },
+            'latest',
+          ]).catch(() => '0x')
+        : Promise.resolve('0x'),
     ]);
 
     const nationDynamics = decodeNationDynamicsHex(dynHex);
@@ -1170,10 +1379,11 @@ export class LexiWorldCupClient {
     let liveForecast = null;
     let forecastHistory = [];
     let forecastTally = null;
+    let paperPoolSummary = null;
     let homeRoster = null;
     let awayRoster = null;
     if (match && match.matchId > 0) {
-      const [hlHex, fcHex, histHex, tallyHex, hRos, aRos] = await Promise.all([
+      const [hlHex, fcHex, histHex, tallyHex, poolSumHex, hRos, aRos] = await Promise.all([
         slxNodeRpc(this.rpcUrl, 'eth_call', [
           { to: this.contractAddr, data: LexiWorldCupAbi.getMatchHighlights(match.matchId) },
           'latest',
@@ -1190,6 +1400,12 @@ export class LexiWorldCupClient {
           { to: this.contractAddr, data: LexiWorldCupAbi.getMatchForecastTally(match.matchId, forecasterAddr || ZERO_ADDR) },
           'latest',
         ]).catch(() => '0x'),
+        this.pusdPoolAddr
+          ? slxNodeRpc(this.rpcUrl, 'eth_call', [
+              { to: this.pusdPoolAddr, data: WorldCupPaperPoolAbi.getMatchPoolSummary(match.matchId) },
+              'latest',
+            ]).catch(() => '0x')
+          : Promise.resolve('0x'),
         this.getNationRoster(match.homeTeam),
         this.getNationRoster(match.awayTeam),
       ]);
@@ -1197,6 +1413,7 @@ export class LexiWorldCupClient {
       liveForecast = decodeLiveMatchForecastHex(fcHex);
       forecastHistory = decodeMatchForecastHistoryHex(histHex);
       forecastTally = decodeMatchForecastTallyHex(tallyHex);
+      paperPoolSummary = decodeMatchPoolSummaryHex(poolSumHex);
       homeRoster = applyDynamicsToRoster(hRos, nationDynamics[match.homeTeam]);
       awayRoster = applyDynamicsToRoster(aRos, nationDynamics[match.awayTeam]);
     }
@@ -1204,12 +1421,16 @@ export class LexiWorldCupClient {
     return {
       contractAddr: this.contractAddr,
       vrfBeaconAddr: this.vrfBeaconAddr,
+      pusdPoolAddr: this.pusdPoolAddr,
+      pusdLedgerAddr: this.pusdLedgerAddr,
       lsmWeightsHash: weightsHash || '0x',
       latestMatchId,
       match,
       liveForecast,
       forecastHistory,
       forecastTally,
+      paperAccount: decodePaperAccountOverviewHex(paperAcctHex),
+      paperPoolSummary,
       highlights,
       homeRoster,
       awayRoster,
@@ -1219,7 +1440,7 @@ export class LexiWorldCupClient {
     };
   }
 
-  async _sendWriteTx(wallet, calldata) {
+  async _sendWriteTx(wallet, calldata, fnLabel = 'write') {
     await this.ensureResolved();
     if (!this.contractAddr) throw new Error('LexiWorldCup HFS instance not resolved');
     const myPriv = wallet?.keypair?.privateKey || wallet?.privateKey;
@@ -1246,32 +1467,146 @@ export class LexiWorldCupClient {
     if (!rcpt || rcpt.status !== '0x1') {
       throw new Error(`LexiWorldCup transaction reverted (${txHash})`);
     }
+    wallet?.recordExternalRpcTx?.({
+      txHash,
+      rawTx: signed.raw,
+      from: myEoa,
+      to: this.contractAddr,
+      contractLabel: 'LexiWorldCup',
+      fnLabel,
+      dataHex: calldata,
+      blockNumber: Number(rcpt.blockNumber || 0),
+      nonce: Number(nonce),
+    });
     return rcpt;
+  }
+
+  async _sendIdentityPoolTx(wallet, innerCalldata, fnLabel = 'paperPoolWrite') {
+    await this.ensureResolved();
+    if (!this.pusdPoolAddr) throw new Error('WorldCupPaperPool (PUSD) HFS not resolved');
+
+    let idRec = wallet?.getIdentityRecord?.();
+    if (!idRec?.identityAddr && typeof wallet?.ensureIdentityWithPrompt === 'function') {
+      idRec = await wallet.ensureIdentityWithPrompt({
+        rpcUrl: this.rpcUrl,
+        appName: 'SuperLexicon World Cup (PaperUSD)',
+      });
+    }
+    const myIdAddr = String(idRec?.identityAddr || wallet?.identityAddr || '').toLowerCase();
+    if (!myIdAddr || myIdAddr === ZERO_ADDR) {
+      throw new Error('Create your on-chain Identity HFS first to hold PaperUSD (PUSD)');
+    }
+    if (typeof wallet?.awaitRegistrySeal === 'function') {
+      await wallet.awaitRegistrySeal(myIdAddr, { rpcUrl: this.rpcUrl }).catch(() => {});
+    }
+
+    const myPriv = wallet?.keypair?.privateKey || wallet?.privateKey;
+    if (!myPriv) throw new Error('Wallet keypair not initialized');
+    const myEoa = computeAddress(myPriv).toLowerCase();
+    const nonce = BigInt(await slxNodeRpc(this.rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
+    const execCalldata = WorldCupPaperPoolAbi.identityExecute(this.pusdPoolAddr, innerCalldata);
+
+    const extraTargets = Array.from(
+      new Set(
+        [
+          myIdAddr,
+          this.pusdPoolAddr,
+          this.pusdLedgerAddr,
+          this.pusdEscrowAddr,
+          this.contractAddr,
+        ]
+          .filter(Boolean)
+          .map((a) => a.toLowerCase())
+      )
+    );
+
+    const signed = signOrderedLexiconTx({
+      privateKey: myPriv,
+      nonce,
+      to: myIdAddr,
+      data: execCalldata,
+      gasLimit: 7_500_000n,
+      extraTargets,
+    });
+    const txHash = await slxNodeRpc(this.rpcUrl, 'eth_sendRawTransaction', [signed.raw]);
+    const rcpt = await slxWaitForReceipt((m, p) => slxNodeRpc(this.rpcUrl, m, p), txHash, {
+      timeoutMs: 45_000,
+      fallbackPollMs: 350,
+    });
+    if (!rcpt || rcpt.status !== '0x1') {
+      throw new Error(`PaperUSD (PUSD) transaction reverted (${txHash})`);
+    }
+    wallet?.recordExternalRpcTx?.({
+      txHash,
+      rawTx: signed.raw,
+      from: myEoa,
+      to: myIdAddr,
+      contractLabel: 'WorldCupPaperPool(PUSD)',
+      fnLabel,
+      dataHex: execCalldata,
+      blockNumber: Number(rcpt.blockNumber || 0),
+      nonce: Number(nonce),
+    });
+    return rcpt;
+  }
+
+  async claimPaperUsd(wallet) {
+    return this._sendIdentityPoolTx(wallet, WorldCupPaperPoolAbi.claimPaperUsd(), 'claimPaperUsd');
+  }
+
+  async placePaperAllocation(wallet, { matchId = 0, marketCode, amountUnits }) {
+    return this._sendIdentityPoolTx(
+      wallet,
+      WorldCupPaperPoolAbi.placeMatchAllocation(matchId, marketCode, amountUnits),
+      'placeMatchAllocation'
+    );
+  }
+
+  async closePaperPositionEarly(wallet, ticketId) {
+    return this._sendIdentityPoolTx(
+      wallet,
+      WorldCupPaperPoolAbi.closePositionEarly(ticketId),
+      'closePositionEarly'
+    );
+  }
+
+  async settleMyPaperTickets(wallet) {
+    return this._sendIdentityPoolTx(
+      wallet,
+      WorldCupPaperPoolAbi.settleMyTickets(),
+      'settleMyTickets'
+    );
   }
 
   async startExhibitionMatch(wallet, { homeTeam, awayTeam, venueId, isKnockout = false }) {
     return this._sendWriteTx(
       wallet,
-      LexiWorldCupAbi.startExhibitionMatch(homeTeam, awayTeam, venueId, isKnockout)
+      LexiWorldCupAbi.startExhibitionMatch(homeTeam, awayTeam, venueId, isKnockout),
+      'startExhibitionMatch'
     );
   }
 
   async startCustomLineupMatch(wallet, { homeTeam, awayTeam, venueId, isKnockout = false, homeXi, awayXi }) {
     return this._sendWriteTx(
       wallet,
-      LexiWorldCupAbi.startCustomLineupMatch(homeTeam, awayTeam, venueId, isKnockout, homeXi, awayXi)
+      LexiWorldCupAbi.startCustomLineupMatch(homeTeam, awayTeam, venueId, isKnockout, homeXi, awayXi),
+      'startCustomLineupMatch'
     );
   }
 
   async startWorldCupSeason(wallet) {
-    return this._sendWriteTx(wallet, LexiWorldCupAbi.startWorldCupSeason());
+    return this._sendWriteTx(wallet, LexiWorldCupAbi.startWorldCupSeason(), 'startWorldCupSeason');
   }
 
   async stepTournamentIfIdle(wallet) {
-    return this._sendWriteTx(wallet, LexiWorldCupAbi.stepTournamentIfIdle());
+    return this._sendWriteTx(wallet, LexiWorldCupAbi.stepTournamentIfIdle(), 'stepTournamentIfIdle');
   }
 
   async submitMatchForecast(wallet, { matchId, outcomePick }) {
-    return this._sendWriteTx(wallet, LexiWorldCupAbi.submitMatchForecast(matchId, outcomePick));
+    return this._sendWriteTx(
+      wallet,
+      LexiWorldCupAbi.submitMatchForecast(matchId, outcomePick),
+      'submitMatchForecast'
+    );
   }
 }

@@ -569,6 +569,33 @@ export class SlxWalletManager {
             return recovered;
           }
         }
+
+        // Also check manifest actor registry (for genesis/institutional identities deployed via factory/operator)
+        const { manifest } = await SlxHfsCache.hydrateWithManifest();
+        const manifestActor = (manifest?.institutional?.actors || []).find(
+          (a) => String(a.eoa || '').toLowerCase() === eoa && a.identityAddr
+        );
+        if (manifestActor?.identityAddr) {
+          const mAddr = String(manifestActor.identityAddr).toLowerCase();
+          const mChk = await checkIdentityDeployedOnChain(rpcUrl, mAddr);
+          if (mChk.deployed && mChk.owner.toLowerCase() === eoa) {
+            const mProf = await readOnChainIdentityProfile(rpcUrl, mAddr, this.keypair.privateKey);
+            const mNick = mProf.nickname || manifestActor.name || `Capt_${truncAddr4(eoa)}`;
+            const recovered = this.saveIdentityRecord(
+              {
+                identityAddr: mAddr,
+                nickname: mNick,
+                handle: manifestActor.handle || mNick,
+                fullName: mProf.fullName || '',
+                billingAddress: mProf.billingAddress || '',
+                shippingAddress: mProf.shippingAddress || '',
+              },
+              eoa
+            );
+            this._verifiedCache.set(cacheKey, { at: Date.now(), record: recovered });
+            return recovered;
+          }
+        }
       } catch (_) {}
 
       this._verifiedCache.set(cacheKey, { at: Date.now(), record: null });
@@ -1675,6 +1702,30 @@ export const HFS_TYPES = {
     deployBtnText: '+ New Call Hub',
     modalTitle: 'Deploy & Register Private LexiCall Signaling Hub',
     placeholder: 'e.g. Sovereign Ops Private Signaling Hub',
+  },
+  ASSET_LEDGER: {
+    typeName: 'ASSET_LEDGER',
+    icon: '💵',
+    shortLabel: 'Asset Ledger',
+    deployBtnText: null,
+    modalTitle: 'Select AssetLedger HFS',
+    placeholder: 'e.g. PUSD — PaperUSD Demo Currency Ledger',
+  },
+  LEXI_WORLD_CUP: {
+    typeName: 'LEXI_WORLD_CUP',
+    icon: '⚽',
+    shortLabel: 'Lexi World Cup',
+    deployBtnText: null,
+    modalTitle: 'Select Lexi World Cup HFS',
+    placeholder: 'e.g. Lexi World Cup Sequential Simulation',
+  },
+  WORLD_CUP_PUSD_POOL: {
+    typeName: 'WORLD_CUP_PUSD_POOL',
+    icon: '🏆',
+    shortLabel: 'World Cup PUSD Pool',
+    deployBtnText: null,
+    modalTitle: 'Select World Cup PaperUSD (PUSD) Forecast Pool',
+    placeholder: 'e.g. PaperUSD (PUSD) Match Forecast Pool',
   },
 };
 

@@ -1450,25 +1450,25 @@ export const USECASE_DESCRIPTIONS = {
   'lexi-world-cup': {
     id: 'lexi-world-cup',
     icon: '⚽',
-    title: 'Lexi World Cup v2.2 — Sequential Tournament, Stochastic LSM Telemetry & Match Forecast Lab',
+    title: 'Lexi World Cup v2.3 — Sequential Tournament, Stochastic LSM Telemetry & PaperUSD (PUSD) Forecast Pool',
     href: '/lexi-world-cup.html',
     tagline:
-      'Full 31-Match Sequential World Cup Simulation (Groups A–D → Quarter-Finals → Semi-Finals → Final → Auto-Next) in #![no_std] Fixed-Point WASM with Stationary Cross-Match Elo + xG Form, Multi-Channel Random Upset Variance, and Non-Monetary Brier Forecast Telemetry.',
+      'Full 31-Match Sequential World Cup Simulation (Groups A–D → Quarter-Finals → Semi-Finals → Final → Auto-Next) in #![no_std] Fixed-Point WASM with Stationary Cross-Match Elo + xG Form, Multi-Channel Random Upset Variance, and a Demo-Friendly PaperUSD (PUSD) AssetLedger Forecast Desk.',
     featurePills: [
       { label: '31 Sequential Matches / Cup (0 Parallel)', tone: 'emerald' },
+      { label: 'PaperUSD (PUSD) Demo AssetLedger', tone: 'sky' },
       { label: 'Stationary Bayesian Elo + xG Form', tone: 'cyan' },
       { label: 'Multi-Channel Stochastic Upset Variance', tone: 'amber' },
       { label: '1-Match Red-Card Bans & ET Fatigue', tone: 'violet' },
-      { label: 'Live Dixon-Coles Probability Telemetry', tone: 'sky' },
       { label: '48 Global Squads (864 Players)', tone: 'indigo' },
     ],
     tabs: {
       codification: `
         <div class="slx-ucd-hero">
-          <div class="slx-ucd-hero-title">⚽ Perpetual Sequential World Cup with Stationary Cross-Match Dynamics &amp; Stochastic Variance</div>
+          <div class="slx-ucd-hero-title">⚽ Perpetual Sequential World Cup + Demo-Friendly PaperUSD (<code>PUSD</code>) Forecast Desk</div>
           <p>
-            <code>lexi_world_cup.wasm</code> v2.2 runs a complete, uninterrupted <strong>31-match sequential World Cup</strong>—drawing <code>16</code> nations from the <code>48</code>-nation live-Elo-stratified global pool (Pots 1–4) into <strong>Groups A–D</strong> (<code>24</code> matches), <strong>Quarter-Finals</strong> (<code>4</code>), <strong>Semi-Finals</strong> (<code>2</code>), and the <strong>World Cup Final</strong> (<code>1</code>), strictly <strong>one match at a time (0 parallel matches)</strong> with instant <strong>Season S+1</strong> rollover.
-            After every finished match, each nation's <strong>Live World Elo</strong>, <strong>Tournament Form</strong>, <strong>1-match red-card suspensions</strong>, and <strong>Extra-Time / 33°C heat fatigue</strong> update from <code>65%</code> scoreboard + <code>35%</code> xG share vs prior expectation. Between seasons, <strong>Ornstein-Uhlenbeck mean reversion</strong> carries defending-champion momentum forward without long-run drift, while match-day team rhythm shocks, individual player sharpness draws, weather aerodynamics, referee profiles, and <code>7</code> stochastic PDFs preserve organic upset variance!
+            <code>lexi_world_cup.wasm</code> runs a complete, uninterrupted <strong>31-match sequential World Cup</strong>—drawing <code>16</code> nations from the <code>48</code>-nation live-Elo-stratified global pool (Pots 1–4) into <strong>Groups A–D</strong> (<code>24</code> matches), <strong>Quarter-Finals</strong> (<code>4</code>), <strong>Semi-Finals</strong> (<code>2</code>), and the <strong>World Cup Final</strong> (<code>1</code>), strictly <strong>one match at a time (0 parallel matches)</strong> with instant <strong>Season S+1</strong> rollover.
+            To make live outcome allocations 100% frictionless and demo-friendly (with zero real-money currency or securities exposure), <code>world_cup_pusd_pool.wasm</code> pairs directly with a dedicated on-chain <strong>PaperUSD (<code>PUSD</code>) <code>AssetLedger</code></strong> smart contract—letting any Identity claim <code>+1,000 PUSD</code> in 1 click, allocate <code>PUSD</code> on live match outcomes at state-conditioned Dixon-Coles probabilities, close positions early in-play, and view live <code>PUSD</code> balances inside the unified Identity Holdings Pop-Up!
           </p>
         </div>
       `,
@@ -1476,7 +1476,9 @@ export const USECASE_DESCRIPTIONS = {
         <table class="slx-ucd-table">
           <thead><tr><th>Subroutine</th><th>Role</th></tr></thead>
           <tbody>
-            <tr><td><code>lexi_world_cup.wasm</code> (<code>108.8 KB</code>)</td><td>Full 31-match sequential tournament engine, stationary cross-match Bayesian Elo + xG form + red-card suspension carryover (<code>NationDynamicsBuf</code>), live Champion &amp; match probability telemetry, and free non-monetary community Brier forecast benchmarking.</td></tr>
+            <tr><td><code>lexi_world_cup.wasm</code> (<code>107 KB</code>)</td><td>Full 31-match sequential tournament engine, stationary cross-match Bayesian Elo + xG form + red-card suspension carryover (<code>NationDynamicsBuf</code>), and per-block state-conditioned Dixon-Coles match probabilities.</td></tr>
+            <tr><td><code>asset_ledger.wasm</code> (<code>PUSD</code>)</td><td>Dedicated 4-decimal <strong>PaperUSD (<code>PUSD</code>)</strong> demo currency <code>AssetLedger</code> smart contract held by user <code>Identity</code> HFS instances and surfaced in the Identity Holdings Pop-Up.</td></tr>
+            <tr><td><code>world_cup_pusd_pool.wasm</code> (<code>27 KB</code>)</td><td>Live <code>PUSD</code> demo faucet (<code>+1,000 PUSD</code>), live in-play outcome allocations, mark-to-probability early exits, and automatic Full-Time <code>PUSD</code> settlement.</td></tr>
             <tr><td><code>vrf_beacon.wasm</code></td><td>Unbiasable 4-validator Chaum-Pedersen DLEQ + Lagrange Threshold ECVRF stepping 60 match-seconds per block and auto-chaining matches &amp; seasons inside <code>onVrfFulfilled</code>.</td></tr>
           </tbody>
         </table>

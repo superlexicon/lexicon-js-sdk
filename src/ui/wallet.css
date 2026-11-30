@@ -333,27 +333,33 @@
   position: sticky;
   top: 0;
   z-index: 2;
+  flex-shrink: 0;
 }
 
 .slx-modal-tabs {
   display: flex;
-  gap: 0.45rem;
+  gap: 0.4rem;
   padding: 0.65rem 1.15rem 0;
   border-bottom: 1px solid rgba(100, 116, 139, 0.3);
   background: #091020;
+  overflow-x: auto;
+  white-space: nowrap;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
 }
 
 .slx-tab-btn {
-  padding: 0.48rem 0.85rem;
+  padding: 0.48rem 0.78rem;
   border-radius: 0.55rem 0.55rem 0 0;
   border: 1px solid transparent;
   border-bottom: none;
   background: transparent;
   color: #94a3b8;
   font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: 0.74rem;
+  font-size: 0.73rem;
   font-weight: 700;
   cursor: pointer;
+  flex-shrink: 0;
 }
 
 .slx-tab-btn.active {

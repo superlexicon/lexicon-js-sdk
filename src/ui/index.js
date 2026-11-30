@@ -45,6 +45,7 @@ import {
   createIdentitySecurityTabController,
   renderEciesSubtabBarHtml,
 } from './identity-security-ui.js';
+import { createIdentityHoldingsTabController } from './identity-holdings-ui.js';
 import {
   MAP_BASE_W,
   MAP_BASE_H,
@@ -148,11 +149,11 @@ const FALLBACK_CSS = `
 .slx-mini-btn.amber{background:rgba(245,158,11,.22);border-color:rgba(251,191,36,.65);color:#fde68a}
 .slx-modal-backdrop{position:fixed;inset:0;z-index:9999;background:rgba(2,6,23,.84);backdrop-filter:blur(6px);display:none;align-items:center;justify-content:center;padding:1rem}
 .slx-modal-backdrop.is-open{display:flex}
-.slx-modal-card{width:100%;max-width:840px;max-height:88vh;overflow-y:auto;background:#0b1222;border:2px solid rgba(56,189,248,.5);border-radius:1rem;box-shadow:0 24px 64px rgba(0,0,0,.78);color:#f1f5f9;font-family:Inter,system-ui,-apple-system,sans-serif;display:flex;flex-direction:column}
-.slx-modal-header{display:flex;align-items:center;justify-content:space-between;gap:.75rem;padding:.9rem 1.15rem;border-bottom:1px solid rgba(100,116,139,.35);background:#080e1c;position:sticky;top:0;z-index:2}
-.slx-modal-tabs{display:flex;gap:.45rem;padding:.65rem 1.15rem 0;border-bottom:1px solid rgba(100,116,139,.3);background:#091020;overflow-x:auto;white-space:nowrap;flex-wrap:nowrap;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.slx-modal-card{width:100%;max-width:900px;max-height:88vh;overflow-y:auto;background:#0b1222;border:2px solid rgba(56,189,248,.5);border-radius:1rem;box-shadow:0 24px 64px rgba(0,0,0,.78);color:#f1f5f9;font-family:Inter,system-ui,-apple-system,sans-serif;display:flex;flex-direction:column}
+.slx-modal-header{display:flex;align-items:center;justify-content:space-between;gap:.75rem;padding:.9rem 1.15rem;border-bottom:1px solid rgba(100,116,139,.35);background:#080e1c;position:sticky;top:0;z-index:2;flex-shrink:0}
+.slx-modal-tabs{display:flex;gap:.4rem;padding:.65rem 1.15rem 0;border-bottom:1px solid rgba(100,116,139,.3);background:#091020;overflow-x:auto;white-space:nowrap;flex-wrap:nowrap;scrollbar-width:none;-webkit-overflow-scrolling:touch;flex-shrink:0}
 .slx-modal-tabs::-webkit-scrollbar{display:none}
-.slx-tab-btn{padding:.48rem .85rem;border-radius:.55rem .55rem 0 0;border:1px solid transparent;border-bottom:none;background:transparent;color:#94a3b8;font-family:monospace;font-size:.74rem;font-weight:700;cursor:pointer}
+.slx-tab-btn{padding:.48rem .78rem;border-radius:.55rem .55rem 0 0;border:1px solid transparent;border-bottom:none;background:transparent;color:#94a3b8;font-family:monospace;font-size:.73rem;font-weight:700;cursor:pointer;flex-shrink:0}
 .slx-tab-btn.active{background:#0b1222;border-color:rgba(56,189,248,.45);color:#7dd3fc}
 .slx-modal-body{padding:1rem 1.15rem 1.2rem;display:flex;flex-direction:column;gap:.9rem;font-size:.78rem}
 .slx-panel-box{background:#0f192d;border:1px solid rgba(100,116,139,.38);border-radius:.75rem;padding:.85rem;display:flex;flex-direction:column;gap:.55rem}
@@ -745,6 +746,23 @@ export function mountSlxWalletHeader({
     onWalletSwitch,
   });
 
+  const holdingsCtrl = createIdentityHoldingsTabController({
+    wallet,
+    getRpcUrl: () => SlxHfsCache.load().rpcUrl || getDefaultNodeWsUrl(),
+    setStatus: (s) => {
+      statusBanner = s;
+    },
+    requestRender: () => renderModal(),
+    onSwitchTab: (nextTab) => {
+      activeTab = nextTab;
+      statusBanner = '';
+      renderModal();
+      if (activeTab === 'whitelist') refreshWalletAssocList();
+      else if (activeTab === 'security') securityCtrl.refresh();
+      else if (activeTab === 'holdings') holdingsCtrl.refresh({ force: true });
+    },
+  });
+
   async function refreshWalletAssocList() {
     const idRec = wallet.getIdentityRecord();
     if (!idRec?.identityAddr) {
@@ -791,17 +809,21 @@ export function mountSlxWalletHeader({
     const wlSpam = walletAssocItems.filter(
       (x) => x.status === HFS_ASSOC_STATUS.PENDING || x.status === HFS_ASSOC_STATUS.SPAM
     );
+    const activeHoldingsCount =
+      holdingsCtrl.state.fiatHoldings.filter((x) => x.rawBalance > 0).length +
+      holdingsCtrl.state.equityHoldings.filter((x) => x.hasAssociation).length +
+      holdingsCtrl.state.protocolHoldings.filter((x) => x.hasActive).length;
 
     modal.innerHTML = `
       <div class="slx-modal-card" onclick="event.stopPropagation()">
         <div class="slx-modal-header">
           <div>
             <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
-              <strong style="font-size:0.96rem;color:#f8fafc;">🪪 SuperLexicon On-Chain Identity &amp; Keypair Wallet</strong>
+              <strong style="font-size:0.96rem;color:#f8fafc;">🪪 SuperLexicon On-Chain Identity, Holdings &amp; Wallet</strong>
               <span style="padding:0.15rem 0.5rem;border-radius:999px;background:rgba(16,185,129,0.2);border:1px solid rgba(52,211,153,0.5);color:#6ee7b7;font-family:monospace;font-size:0.68rem;font-weight:700;">Live RPC • secp256k1</span>
             </div>
             <div style="font-size:0.71rem;color:#94a3b8;margin-top:2px;">
-              ${escapeHtmlText(appTitle)} — Shared Identity HFS across DEX, Phantom Fleet, Charter &amp; Commerce (<code>${cachedRpc}</code>).
+              ${escapeHtmlText(appTitle)} — Sovereign Identity HFS across Fiat/PaperUSD Ledgers, Equity, DEX &amp; Protocols (<code>${cachedRpc}</code>).
             </div>
           </div>
           <button type="button" class="slx-mini-btn" id="slxModalCloseBtn">✕ Close</button>
@@ -810,6 +832,9 @@ export function mountSlxWalletHeader({
         <div class="slx-modal-tabs">
           <button type="button" class="slx-tab-btn ${activeTab === 'wallet' ? 'active' : ''}" data-slx-tab="wallet">
             🪪 Identity &amp; Keypair
+          </button>
+          <button type="button" class="slx-tab-btn ${activeTab === 'holdings' ? 'active' : ''}" data-slx-tab="holdings">
+            💼 Holdings &amp; Contracts${activeHoldingsCount > 0 ? ` (${activeHoldingsCount})` : ''}
           </button>
           <button type="button" class="slx-tab-btn ${activeTab === 'security' ? 'active' : ''}" data-slx-tab="security">
             📱 Devices &amp; Shamir Recovery
@@ -895,6 +920,8 @@ export function mountSlxWalletHeader({
                   `
               }
             </div>
+
+            ${holdingsCtrl.renderCompactSummaryCardHtml()}
 
             <div class="slx-panel-box">
               <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
@@ -1043,9 +1070,11 @@ export function mountSlxWalletHeader({
               </div>
             </div>
           `
-                : activeTab === 'security'
-                  ? securityCtrl.renderHtml()
-                  : `
+                : activeTab === 'holdings'
+                  ? holdingsCtrl.renderHtml()
+                  : activeTab === 'security'
+                    ? securityCtrl.renderHtml()
+                    : `
             <div class="slx-panel-box">
               <strong style="color:#6ee7b7;font-size:0.82rem;">📜 Live Signed EIP-155 Transactions on Subnet 1 (<code>${cachedRpc}</code>)</strong>
               <div style="display:flex;flex-direction:column;gap:0.45rem;max-height:320px;overflow-y:auto;">
@@ -1091,11 +1120,16 @@ export function mountSlxWalletHeader({
           refreshWalletAssocList();
         } else if (activeTab === 'security') {
           securityCtrl.refresh();
+        } else if (activeTab === 'holdings' || activeTab === 'wallet') {
+          holdingsCtrl.refresh({ force: activeTab === 'holdings' });
         }
       });
     });
     if (activeTab === 'security') {
       securityCtrl.wireEvents(modal);
+    }
+    if (activeTab === 'holdings' || activeTab === 'wallet') {
+      holdingsCtrl.wireEvents(modal);
     }
     modal.querySelector('#slxBtnRefreshWlModal')?.addEventListener('click', () => {
       refreshWalletAssocList();
@@ -1270,6 +1304,7 @@ export function mountSlxWalletHeader({
           ? `Connected imported keypair ${shortHex(imported.address)} (Identity HFS ${shortHex(verified.identityAddr)} verified on-chain)`
           : `Connected imported keypair ${shortHex(imported.address)} — no Identity HFS deployed on this chain yet`;
         if (onWalletSwitch) await onWalletSwitch(imported);
+        holdingsCtrl.refresh({ force: true });
         renderModal();
       } catch (err) {
         statusBanner = `⚠ ${err.message || 'Invalid private key'}`;
@@ -1293,6 +1328,7 @@ export function mountSlxWalletHeader({
             ? `Loaded keyfile ${shortHex(imported.address)} — previous Identity HFS (${shortHex(parsedJson.identity.identityAddr)}) is not deployed on this chain`
             : `Loaded keyfile: ${imported.address}`;
         if (onWalletSwitch) await onWalletSwitch(imported);
+        holdingsCtrl.refresh({ force: true });
         renderModal();
       } catch (err) {
         statusBanner = `⚠ ${err.message || 'Invalid keyfile JSON'}`;
@@ -1309,7 +1345,14 @@ export function mountSlxWalletHeader({
     modal.classList.add('is-open');
     renderModal();
     const cachedRpc = SlxHfsCache.load().rpcUrl || getDefaultNodeWsUrl();
-    wallet.resolveVerifiedIdentity?.(cachedRpc, { force: true }).then(() => renderModal()).catch(() => {});
+    wallet
+      .resolveVerifiedIdentity?.(cachedRpc, { force: true })
+      .then(() => {
+        renderModal();
+        return holdingsCtrl.refresh({ force: true });
+      })
+      .catch(() => {});
+    holdingsCtrl.refresh({ force: true });
   });
 
   wrap.querySelector('#slxWasmOpenBtn')?.addEventListener('click', () => {
