@@ -206,19 +206,82 @@ export function createIdentityHoldingsTabController({
     whitelistedCount: 0,
   };
 
-  async function sendIdentityExecTx(targetAddr, innerDataHex, extraTargets = [], fnLabel = 'execute') {
-    const rpcUrl = getRpcUrl();
-    let idRec = wallet.getIdentityRecord();
-    if (!idRec?.identityAddr && typeof wallet.ensureIdentityWithPrompt === 'function') {
-      idRec = await wallet.ensureIdentityWithPrompt({
-        rpcUrl,
-        appName: 'SuperLexicon Identity Holdings',
-      });
+  async function hydrateFaucetManifestState() {
+    if (state.canonicalPusdAddr && (state.instFaucetIdentity || state.pusdPoolAddr)) {
+      return;
     }
-    const myIdAddr = String(idRec?.identityAddr || '').toLowerCase();
-    if (!myIdAddr || myIdAddr === ZERO_ADDR) {
+    const { manifest } = await SlxHfsCache.hydrateWithManifest();
+    const inst = manifest?.institutional || {};
+    state.canonicalPusdAddr = String(
+      manifest?.canonicalPusdLedger ||
+        inst.fiatLedger ||
+        manifest?.lexiWorldCup?.pusdLedger ||
+        state.canonicalPusdAddr ||
+        ''
+    ).toLowerCase();
+    state.pusdPoolAddr = String(
+      manifest?.lexiWorldCup?.pusdPoolAddr || state.pusdPoolAddr || ''
+    ).toLowerCase();
+    state.instFaucetIdentity = String(
+      inst.faucetIdentity || state.instFaucetIdentity || ''
+    ).toLowerCase();
+    state.instFaucetPriv = String(inst.faucetPriv || state.instFaucetPriv || '');
+    state.instRegistry = String(inst.registry || state.instRegistry || '').toLowerCase();
+    state.instCorporateCharter = String(
+      inst.corporateCharter || state.instCorporateCharter || ''
+    ).toLowerCase();
+  }
+
+  async function ensureLiveSealedIdentity(rpcUrl, appLabel = 'SuperLexicon Identity Holdings') {
+    let idRec =
+      typeof wallet.resolveVerifiedIdentity === 'function'
+        ? await wallet.resolveVerifiedIdentity(rpcUrl, { force: true })
+        : wallet.getIdentityRecord();
+
+    if (!idRec?.identityAddr) {
+      const savedNick = String(
+        wallet.getPreferredNickname?.() || wallet.lastClearedIdentityNotice?.nickname || ''
+      ).trim();
+      if (savedNick && typeof wallet.deployUnifiedIdentityWithNickname === 'function') {
+        setStatus(
+          `♻️ Chain reset detected — automatically re-deploying your "${savedNick}" Identity HFS on Subnet 1…`
+        );
+        requestRender();
+        idRec = await wallet.deployUnifiedIdentityWithNickname(savedNick, {
+          rpcUrl,
+          waitForRegistrySeal: true,
+        });
+      } else if (typeof wallet.ensureIdentityWithPrompt === 'function') {
+        idRec = await wallet.ensureIdentityWithPrompt({
+          rpcUrl,
+          appName: appLabel,
+        });
+      }
+    }
+
+    const myId = String(idRec?.identityAddr || '').toLowerCase();
+    if (!myId || myId === ZERO_ADDR) {
       throw new Error('Create your on-chain Identity HFS first.');
     }
+
+    if (typeof wallet.awaitRegistrySeal === 'function') {
+      const sealedOk = await wallet.awaitRegistrySeal(myId, {
+        rpcUrl,
+        onSealing: () => {
+          setStatus('⏳ Sealing your Identity HFS in Subnet 1 IdentityRegistry…');
+          requestRender();
+        },
+      });
+      if (sealedOk === false) {
+        throw new Error('Identity HFS is not active on this chain; please re-create your Identity.');
+      }
+    }
+    return myId;
+  }
+
+  async function sendIdentityExecTx(targetAddr, innerDataHex, extraTargets = [], fnLabel = 'execute') {
+    const rpcUrl = getRpcUrl();
+    const myIdAddr = await ensureLiveSealedIdentity(rpcUrl, 'SuperLexicon Identity Holdings');
     const priv = wallet.keypair?.privateKey;
     if (!priv) throw new Error('Keypair not available.');
     const myEoa = computeAddress(priv).toLowerCase();
@@ -377,7 +440,14 @@ export function createIdentityHoldingsTabController({
   }
 
   async function refresh({ force = false } = {}) {
-    const idRec = wallet.getIdentityRecord();
+    await hydrateFaucetManifestState().catch(() => {});
+    const rpcUrlForVerify = getRpcUrl();
+    let idRec = wallet.getIdentityRecord();
+    if (idRec?.identityAddr && typeof wallet.resolveVerifiedIdentity === 'function') {
+      idRec = await wallet
+        .resolveVerifiedIdentity(rpcUrlForVerify, { force })
+        .catch(() => wallet.getIdentityRecord());
+    }
     const myId = String(idRec?.identityAddr || '').toLowerCase();
     if (!myId || myId === ZERO_ADDR) {
       state.loadedForIdentity = '';
@@ -1311,28 +1381,24 @@ export function createIdentityHoldingsTabController({
 
     modalEl.querySelectorAll('[data-hld-claim-pusd]').forEach((btn) => {
       btn.addEventListener('click', async () => {
-        if (!state.canonicalPusdAddr || state.busy) return;
+        if (state.busy) return;
         state.busy = true;
-        setStatus('⏳ Crediting +25,000.00 PUSD to your single canonical PaperUSD account…');
+        setStatus('⏳ Verifying your Identity HFS & crediting +25,000.00 PUSD…');
         requestRender();
         try {
           const rpcUrl = getRpcUrl();
-          let idRec = wallet.getIdentityRecord();
-          if (!idRec?.identityAddr && typeof wallet.ensureIdentityWithPrompt === 'function') {
-            idRec = await wallet.ensureIdentityWithPrompt({
-              rpcUrl,
-              appName: 'SuperLexicon PaperUSD Faucet',
-            });
+          await hydrateFaucetManifestState();
+          if (!state.canonicalPusdAddr) {
+            throw new Error('Canonical PaperUSD ledger address is not configured.');
           }
-          const myId = String(idRec?.identityAddr || '').toLowerCase();
-          if (!myId || myId === ZERO_ADDR) throw new Error('Create your on-chain Identity HFS first.');
-          await wallet.awaitRegistrySeal?.(myId);
+          const myId = await ensureLiveSealedIdentity(rpcUrl, 'SuperLexicon PaperUSD Faucet');
+          setStatus('⏳ Crediting +25,000.00 PUSD to your single canonical PaperUSD account…');
+          requestRender();
 
           if (state.instFaucetIdentity && state.instFaucetPriv) {
             const dec = Math.max(0, Math.min(9, Number(state.canonicalPusdDecimals ?? 4)));
             const atomicGrant = 25_000n * 10n ** BigInt(dec);
             const fEoa = computeAddress(state.instFaucetPriv).toLowerCase();
-            const fNonce = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [fEoa, 'latest']));
             const fData = encodeAbi('transferBankBalance(address,address,uint64)', [
               ['address', state.canonicalPusdAddr],
               ['address', myId],
@@ -1348,21 +1414,35 @@ export function createIdentityHoldingsTabController({
                 ].filter(Boolean)
               )
             );
-            const fSigned = signOrderedLexiconTx({
-              privateKey: state.instFaucetPriv,
-              nonce: fNonce,
-              to: state.instFaucetIdentity,
-              data: fData,
-              gasLimit: 6_500_000n,
-              extraTargets: fTargets,
-            });
-            const fHash = await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [fSigned.raw]);
-            const fRcpt = await slxWaitForReceipt((m, p) => slxNodeRpc(rpcUrl, m, p), fHash, {
-              timeoutMs: 40_000,
-              fallbackPollMs: 320,
-            });
-            if (!fRcpt || fRcpt.status !== '0x1') {
-              throw new Error(`Canonical PUSD faucet transfer reverted (${fHash})`);
+            let lastHash = '';
+            let succeeded = false;
+            for (let attempt = 0; attempt < 2; attempt++) {
+              const fNonce = BigInt(
+                await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [fEoa, 'latest'])
+              );
+              const fSigned = signOrderedLexiconTx({
+                privateKey: state.instFaucetPriv,
+                nonce: fNonce,
+                to: state.instFaucetIdentity,
+                data: fData,
+                gasLimit: 6_500_000n,
+                extraTargets: fTargets,
+              });
+              lastHash = await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [fSigned.raw]);
+              const fRcpt = await slxWaitForReceipt((m, p) => slxNodeRpc(rpcUrl, m, p), lastHash, {
+                timeoutMs: 40_000,
+                fallbackPollMs: 320,
+              });
+              if (fRcpt && fRcpt.status === '0x1') {
+                succeeded = true;
+                break;
+              }
+              if (attempt === 0) {
+                await wallet.awaitRegistrySeal?.(myId, { rpcUrl }).catch(() => {});
+              }
+            }
+            if (!succeeded) {
+              throw new Error(`Canonical PUSD faucet transfer reverted (${lastHash})`);
             }
           } else if (state.pusdPoolAddr) {
             await sendIdentityExecTx(

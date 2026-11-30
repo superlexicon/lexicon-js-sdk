@@ -311,7 +311,14 @@ export class SlxWalletManager {
   setPreferredNickname(nickname: string, eoaAddr?: string): void;
   saveIdentityRecord(record: Partial<IdentityRecord>, eoaAddr?: string): IdentityRecord;
   clearIdentityRecord(eoaAddr?: string): void;
-  awaitRegistrySeal(identityAddr?: string): Promise<void>;
+  awaitRegistrySeal(
+    identityAddr?: string,
+    opts?: {
+      rpcUrl?: string;
+      manifest?: any;
+      onSealing?: ((identityAddr: string) => void) | null;
+    }
+  ): Promise<boolean>;
   resolveVerifiedIdentity(
     rpcUrl?: string,
     opts?: { force?: boolean }

@@ -1022,39 +1022,53 @@ export const SlxHfsCache = {
     }
     const manifestReg = String(manifest?.hfsRegistry || '').toLowerCase();
     const cachedReg = String(cached.hfsRegistry || '').toLowerCase();
-    if (activeProf?.key === 'subnet1' && manifestReg && cachedReg !== manifestReg) {
-      if (typeof localStorage !== 'undefined') {
-        try {
-          // Preserve returning users' chosen nicknames before purging stale pre-reset chain caches
-          const prevIdsRaw = localStorage.getItem('slx_unified_identities_v1');
-          if (prevIdsRaw) {
-            const prevIds = JSON.parse(prevIdsRaw);
-            const prefRaw = localStorage.getItem('slx_preferred_nicknames_v1');
-            const prefMap = prefRaw ? JSON.parse(prefRaw) : {};
-            for (const [eoaKey, rec] of Object.entries(prevIds || {})) {
-              if (rec?.nickname && !prefMap[eoaKey.toLowerCase()]) {
-                prefMap[eoaKey.toLowerCase()] = String(rec.nickname).trim().slice(0, 24);
-              }
-            }
-            localStorage.setItem('slx_preferred_nicknames_v1', JSON.stringify(prefMap));
-          }
-          const keysToRemove = [];
-          for (let i = 0; i < localStorage.length; i++) {
-            const k = localStorage.key(i);
-            if (
-              k &&
-              k.startsWith('slx_') &&
-              k !== 'slx_wallet_keypair_v1' &&
-              k !== 'slx_preferred_nicknames_v1' &&
-              k !== 'slx_legal_consent_v1' &&
-              !k.startsWith('slx_game_guide_seen_')
-            ) {
-              keysToRemove.push(k);
+    const manifestFiat = String(
+      manifest?.canonicalPusdLedger || manifest?.institutional?.fiatLedger || ''
+    ).toLowerCase();
+    const cachedFiat = String(cached.fiatLedgerAddr || '').toLowerCase();
+    const manifestDeployedAt = String(manifest?.deployedAt || '');
+    const cachedDeployedAt = String(cached.deployedAt || '');
+    const purgePreResetLocalStorage = () => {
+      if (typeof localStorage === 'undefined') return;
+      try {
+        // Preserve returning users' chosen nicknames before purging stale pre-reset chain caches
+        const prevIdsRaw = localStorage.getItem('slx_unified_identities_v1');
+        if (prevIdsRaw) {
+          const prevIds = JSON.parse(prevIdsRaw);
+          const prefRaw = localStorage.getItem('slx_preferred_nicknames_v1');
+          const prefMap = prefRaw ? JSON.parse(prefRaw) : {};
+          for (const [eoaKey, rec] of Object.entries(prevIds || {})) {
+            if (rec?.nickname && !prefMap[eoaKey.toLowerCase()]) {
+              prefMap[eoaKey.toLowerCase()] = String(rec.nickname).trim().slice(0, 24);
             }
           }
-          for (const k of keysToRemove) localStorage.removeItem(k);
-        } catch (_) {}
-      }
+          localStorage.setItem('slx_preferred_nicknames_v1', JSON.stringify(prefMap));
+        }
+        const keysToRemove = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (
+            k &&
+            k.startsWith('slx_') &&
+            k !== 'slx_wallet_keypair_v1' &&
+            k !== 'slx_preferred_nicknames_v1' &&
+            k !== 'slx_legal_consent_v1' &&
+            !k.startsWith('slx_game_guide_seen_')
+          ) {
+            keysToRemove.push(k);
+          }
+        }
+        for (const k of keysToRemove) localStorage.removeItem(k);
+      } catch (_) {}
+    };
+    const isManifestReset =
+      activeProf?.key === 'subnet1' &&
+      ((manifestReg && cachedReg && cachedReg !== manifestReg) ||
+        (manifestReg && !cachedReg && cachedDeployedAt) ||
+        (manifestFiat && cachedFiat && cachedFiat !== manifestFiat) ||
+        (manifestDeployedAt && cachedDeployedAt && cachedDeployedAt !== manifestDeployedAt));
+    if (isManifestReset) {
+      purgePreResetLocalStorage();
       cached = {};
     }
     const defaultWs = getDefaultNodeWsUrl();

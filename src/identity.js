@@ -265,12 +265,213 @@ export class SlxWalletManager {
       : this._loadOrCreate();
   }
 
-  async awaitRegistrySeal(identityAddr) {
-    if (!identityAddr) return;
-    const p = this._pendingRegistrySeals.get(String(identityAddr).toLowerCase());
-    if (p) {
-      await p;
+  async awaitRegistrySeal(
+    identityAddr,
+    { rpcUrl = getDefaultNodeWsUrl(), manifest = null, onSealing = null } = {}
+  ) {
+    const low = String(identityAddr || '').toLowerCase();
+    if (!low || low === '0x' + '00'.repeat(20)) return false;
+
+    const existingPending = this._pendingRegistrySeals.get(low);
+    if (existingPending) {
+      await existingPending.catch(() => false);
     }
+
+    const resolvedManifest = manifest || (await SlxHfsCache.hydrateWithManifest()).manifest;
+    const inst = resolvedManifest?.institutional;
+    const authCodeHash = resolvedManifest?.codeHashes?.authorization;
+    if (!inst?.registry) return true;
+
+    const isSealedOnChain = async () => {
+      const raw = await slxNodeRpc(rpcUrl, 'eth_call', [
+        { to: inst.registry, data: encodeAbi('isValidIdentity(address)', [['address', low]]) },
+        'latest',
+      ]);
+      return decodeUintWord(raw) === 1;
+    };
+
+    if (await isSealedOnChain()) {
+      return true;
+    }
+
+    const chk = await checkIdentityDeployedOnChain(rpcUrl, low);
+    if (!chk.reachable) {
+      throw new Error(`Cannot reach Subnet 1 RPC (${rpcUrl}) to verify Identity HFS.`);
+    }
+    if (!chk.deployed) {
+      const curRec = this.getIdentityRecord();
+      if (curRec?.identityAddr && String(curRec.identityAddr).toLowerCase() === low) {
+        await this.resolveVerifiedIdentity(rpcUrl, { force: true }).catch(() => null);
+      }
+      return false;
+    }
+
+    if (!inst.keeperPriv || !inst.keeperIdentity || !authCodeHash) {
+      return false;
+    }
+
+    if (typeof onSealing === 'function') {
+      try {
+        onSealing(low);
+      } catch (_) {}
+    }
+
+    const sealed = await this._sealIdentityInRegistryOnChain(low, {
+      rpcUrl,
+      manifest: resolvedManifest,
+      existingAuthAddr: '',
+    });
+    if (!sealed) {
+      throw new Error(`Failed to seal Identity HFS (${shortHex(low)}) in IdentityRegistry.`);
+    }
+    return true;
+  }
+
+  _sealIdentityInRegistryOnChain(
+    identityAddr,
+    { rpcUrl = getDefaultNodeWsUrl(), manifest = null, existingAuthAddr = '' } = {}
+  ) {
+    const low = String(identityAddr || '').toLowerCase();
+    const inflight = this._pendingRegistrySeals.get(low);
+    if (inflight) return inflight;
+
+    const ZERO_LB = '0x' + '00'.repeat(32);
+    const sealPromise = (async () => {
+      const resolvedManifest = manifest || (await SlxHfsCache.hydrateWithManifest()).manifest;
+      const inst = resolvedManifest?.institutional;
+      const authCodeHash = resolvedManifest?.codeHashes?.authorization;
+      if (!inst?.registry || !inst?.keeperPriv || !inst?.keeperIdentity || !authCodeHash) {
+        return false;
+      }
+
+      const checkSealed = async () => {
+        const raw = await slxNodeRpc(rpcUrl, 'eth_call', [
+          { to: inst.registry, data: encodeAbi('isValidIdentity(address)', [['address', low]]) },
+          'latest',
+        ]);
+        return decodeUintWord(raw) === 1;
+      };
+
+      if (await checkSealed()) return true;
+
+      const regActionHash = await slxNodeRpc(rpcUrl, 'eth_call', [
+        {
+          to: inst.registry,
+          data: encodeAbi('hashRegisterIdentity(address)', [['address', low]]),
+        },
+        'latest',
+      ]);
+      const keeperEoa = computeAddress(inst.keeperPriv);
+
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          if (attempt > 0 && (await checkSealed())) return true;
+
+          const knBase = BigInt(
+            await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [keeperEoa, 'latest'])
+          );
+          let useExistingAuth = false;
+          const cleanExistingAuth = String(existingAuthAddr || '').toLowerCase();
+          if (attempt === 0 && cleanExistingAuth) {
+            const authCode = await slxNodeRpc(rpcUrl, 'eth_getCode', [
+              cleanExistingAuth,
+              'latest',
+            ]).catch(() => '0x');
+            if (authCode && authCode !== '0x' && authCode !== '0x0' && authCode.length > 4) {
+              useExistingAuth = true;
+            }
+          }
+
+          const txObjs = [];
+          let nonceCursor = knBase;
+          let prevLb = ZERO_LB;
+          let authAddr = cleanExistingAuth;
+
+          if (!useExistingAuth) {
+            authAddr = computeCreateAddress(keeperEoa, nonceCursor).toLowerCase();
+            const k0 = signOrderedLexiconTx({
+              privateKey: inst.keeperPriv,
+              nonce: nonceCursor,
+              to: null,
+              data: authCodeHash,
+              gasLimit: 4_000_000n,
+              extraTargets: [authAddr],
+              lowerBoundHashHex: prevLb,
+            });
+            txObjs.push(k0);
+            nonceCursor += 1n;
+            prevLb = k0.txHash;
+          }
+
+          const targets = [inst.keeperIdentity, inst.registry, authAddr, low];
+          const k1 = signOrderedLexiconTx({
+            privateKey: inst.keeperPriv,
+            nonce: nonceCursor,
+            to: inst.keeperIdentity,
+            data: encodeAbi('initOracleAuth(address,address,address,address,bytes32,uint64)', [
+              ['address', authAddr],
+              ['address', inst.registry],
+              ['address', inst.keeperIdentity],
+              ['address', inst.registry],
+              ['bytes32', regActionHash],
+              ['uint64', 100],
+            ]),
+            gasLimit: 4_800_000n,
+            extraTargets: targets,
+            lowerBoundHashHex: prevLb,
+          });
+          txObjs.push(k1);
+          nonceCursor += 1n;
+          prevLb = k1.txHash;
+
+          const k2 = signOrderedLexiconTx({
+            privateKey: inst.keeperPriv,
+            nonce: nonceCursor,
+            to: inst.keeperIdentity,
+            data: encodeAbi('approveAndFinalizeAuth(address)', [['address', authAddr]]),
+            gasLimit: 4_800_000n,
+            extraTargets: targets,
+            lowerBoundHashHex: prevLb,
+          });
+          txObjs.push(k2);
+          nonceCursor += 1n;
+          prevLb = k2.txHash;
+
+          const regInner = encodeAbi('registerIdentity(address,address)', [
+            ['address', low],
+            ['address', authAddr],
+          ]);
+          const k3 = signOrderedLexiconTx({
+            privateKey: inst.keeperPriv,
+            nonce: nonceCursor,
+            to: inst.keeperIdentity,
+            data: encodeAbi('execute(address,bytes)', [
+              ['address', inst.registry],
+              ['bytes', hexToBytes(regInner)],
+            ]),
+            gasLimit: 5_200_000n,
+            extraTargets: targets,
+            lowerBoundHashHex: prevLb,
+          });
+          txObjs.push(k3);
+
+          const kh = [];
+          for (const txObj of txObjs) {
+            kh.push(await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [txObj.raw]));
+          }
+          await waitReceiptsChecked(rpcUrl, kh, { timeoutMs: 35_000, fallbackPollMs: 240 });
+          if (await checkSealed()) return true;
+        } catch (_) {
+          if (await checkSealed().catch(() => false)) return true;
+        }
+      }
+      return await checkSealed().catch(() => false);
+    })().finally(() => {
+      this._pendingRegistrySeals.delete(low);
+    });
+
+    this._pendingRegistrySeals.set(low, sealPromise);
+    return sealPromise;
   }
 
   _loadOrCreate() {
@@ -662,7 +863,6 @@ export class SlxWalletManager {
     const canRegisterInst = Boolean(
       inst?.registry && inst?.keeperPriv && inst?.keeperIdentity && authCodeHash
     );
-    const keeperEoa = canRegisterInst ? computeAddress(inst.keeperPriv) : '';
 
     // 1. Fetch user's uncontended nonce and precompute deterministic CREATE addresses!
     const myNonce0 = BigInt(
@@ -735,6 +935,7 @@ export class SlxWalletManager {
     });
 
     const userRawTxs = [idInstSigned.raw, initSigned.raw];
+    let prevUserTxHash = initSigned.txHash;
     let nextNonceOffset = 2n;
     if (canRegisterInst) {
       const authInstSigned = signOrderedLexiconTx({
@@ -743,8 +944,11 @@ export class SlxWalletManager {
         to: null,
         data: authCodeHash,
         gasLimit: 4_000_000n,
+        extraTargets: [regAuthAddr],
+        lowerBoundHashHex: prevUserTxHash,
       });
       userRawTxs.push(authInstSigned.raw);
+      prevUserTxHash = authInstSigned.txHash;
       nextNonceOffset += 1n;
     }
 
@@ -768,7 +972,7 @@ export class SlxWalletManager {
         data: profAssocCd,
         gasLimit: 4_500_000n,
         extraTargets: [newIdAddr, PROFILE_VAULT_HFS_SENTINEL],
-        lowerBoundHashHex: initSigned.txHash,
+        lowerBoundHashHex: prevUserTxHash,
       });
       userRawTxs.push(profAssocSigned.raw);
       profileSealTxInfo = { signed: profAssocSigned, dataHex: profAssocCd };
@@ -832,86 +1036,24 @@ export class SlxWalletManager {
       ? (userRcpts[2]?.contractAddress || regAuthAddr).toLowerCase()
       : '';
 
-    // 4. Launch non-blocking post-commit IdentityRegistry oracle seal (tracked via `awaitRegistrySeal`
-    //    with automatic retry if backend `tx-load-sim` bumps `keeperEoa` nonce concurrently).
+    // 4. Launch non-blocking post-commit IdentityRegistry oracle seal (tracked & verified via `awaitRegistrySeal`).
     if (canRegisterInst && confirmedRegAuth) {
-      const sealPromise = (async () => {
-        const regActionHash = await slxNodeRpc(rpcUrl, 'eth_call', [
-          {
-            to: inst.registry,
-            data: encodeAbi('hashRegisterIdentity(address)', [['address', confirmedAddr]]),
-          },
-          'latest',
-        ]);
-        const targets = [inst.keeperIdentity, inst.registry, confirmedRegAuth, confirmedAddr];
-        for (let attempt = 0; attempt < 3; attempt++) {
-          try {
-            const knBase = BigInt(
-              await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [keeperEoa, 'latest'])
-            );
-            const k1 = signOrderedLexiconTx({
-              privateKey: inst.keeperPriv,
-              nonce: knBase,
-              to: inst.keeperIdentity,
-              data: encodeAbi('initOracleAuth(address,address,address,address,bytes32,uint64)', [
-                ['address', confirmedRegAuth],
-                ['address', inst.registry],
-                ['address', inst.keeperIdentity],
-                ['address', inst.registry],
-                ['bytes32', regActionHash],
-                ['uint64', 100],
-              ]),
-              gasLimit: 4_800_000n,
-              extraTargets: targets,
-              lowerBoundHashHex: ZERO_LB,
-            });
-            const k2 = signOrderedLexiconTx({
-              privateKey: inst.keeperPriv,
-              nonce: knBase + 1n,
-              to: inst.keeperIdentity,
-              data: encodeAbi('approveAndFinalizeAuth(address)', [['address', confirmedRegAuth]]),
-              gasLimit: 4_800_000n,
-              extraTargets: targets,
-              lowerBoundHashHex: k1.txHash,
-            });
-            const regInner = encodeAbi('registerIdentity(address,address)', [
-              ['address', confirmedAddr],
-              ['address', confirmedRegAuth],
-            ]);
-            const k3 = signOrderedLexiconTx({
-              privateKey: inst.keeperPriv,
-              nonce: knBase + 2n,
-              to: inst.keeperIdentity,
-              data: encodeAbi('execute(address,bytes)', [
-                ['address', inst.registry],
-                ['bytes', hexToBytes(regInner)],
-              ]),
-              gasLimit: 5_200_000n,
-              extraTargets: targets,
-              lowerBoundHashHex: k2.txHash,
-            });
-            const kh = [];
-            for (const txObj of [k1, k2, k3]) {
-              kh.push(await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [txObj.raw]));
-            }
-            await waitReceiptsChecked(rpcUrl, kh, { timeoutMs: 14_000, fallbackPollMs: 240 });
-            break;
-          } catch (_) {
-            if (attempt === 2) break;
-          }
-        }
-      })().finally(() => {
-        this._pendingRegistrySeals.delete(confirmedAddr);
+      const sealPromise = this._sealIdentityInRegistryOnChain(confirmedAddr, {
+        rpcUrl,
+        manifest: resolvedManifest,
+        existingAuthAddr: confirmedRegAuth,
       });
-
-      this._pendingRegistrySeals.set(confirmedAddr, sealPromise);
+      sealPromise.catch(() => false);
       if (waitForRegistrySeal) {
         emitStatus(`Sealing IdentityRegistry for ${shortHex(confirmedAddr)}…`, {
           pct: 91,
           awaitingBlock: true,
           identityAddr: confirmedAddr,
         });
-        await sealPromise;
+        const ok = await sealPromise;
+        if (!ok) {
+          throw new Error(`Failed to seal Identity ${shortHex(confirmedAddr)} in IdentityRegistry.`);
+        }
       }
     }
 

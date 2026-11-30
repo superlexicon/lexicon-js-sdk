@@ -1954,7 +1954,7 @@ export class SlxInstSession {
   async requestFiatTopUp(amount = 25000, onStatus, symbolLabel = '') {
     const qSym = normalizePaperFiatSymbol(symbolLabel || this.activeHfsEntry?.meta?.quoteSymbol || 'PUSD');
     const myId = await this.ensureMyIdentity(onStatus);
-    await this.wallet.awaitRegistrySeal?.(myId);
+    await this.wallet.awaitRegistrySeal?.(myId, { rpcUrl: this.rpcUrl });
     const scale = await this.getLedgerUnitScale(this.inst.fiatLedger);
     const atomicAmount = BigInt(Math.round(Number(amount) * scale));
     if (onStatus) onStatus(`Crediting +${fmtNum(amount)} ${qSym} from Subnet 1 PaperUSD Reserve…`);
@@ -1976,7 +1976,7 @@ export class SlxInstSession {
   async requestShareGrant(amount = 10000, onStatus, symbolLabel = '') {
     const bSym = symbolLabel || this.activeHfsEntry?.meta?.baseSymbol || 'NVDAX-EQ';
     const myId = await this.ensureMyIdentity(onStatus);
-    await this.wallet.awaitRegistrySeal?.(myId);
+    await this.wallet.awaitRegistrySeal?.(myId, { rpcUrl: this.rpcUrl });
     if (onStatus) onStatus(`Transferring +${fmtNum(amount)} ${bSym} units from Subnet 1 Reserve…`);
     await this.sendRawSigned({
       privateKey: this.inst.faucetPriv,
@@ -1995,7 +1995,7 @@ export class SlxInstSession {
 
   async sendAsMyIdentity(calldataHex, label, contractLabel = 'Identity(You)', extraTargets = [], gasLimit = 8_500_000n) {
     const myId = await this.ensureMyIdentity();
-    await this.wallet.awaitRegistrySeal?.(myId);
+    await this.wallet.awaitRegistrySeal?.(myId, { rpcUrl: this.rpcUrl });
     return this.sendRawSigned({
       privateKey: this.wallet.keypair.privateKey,
       to: myId,
@@ -2009,7 +2009,7 @@ export class SlxInstSession {
 
   async ensureMyIdentityEncryptionKeys() {
     const myId = await this.ensureMyIdentity();
-    await this.wallet.awaitRegistrySeal?.(myId);
+    await this.wallet.awaitRegistrySeal?.(myId, { rpcUrl: this.rpcUrl });
     const existing = await readOnChainIdentityEncryptionKeys(this.rpcUrl, myId);
     const derived = deriveIdentityEncryptionKeys(this.wallet.keypair.privateKey, myId);
     if (
