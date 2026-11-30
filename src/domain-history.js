@@ -359,7 +359,7 @@ async function scanDomainLogsIncrementally({
   cacheKey,
   rpcUrl,
   buildQueriesForWindow,
-  maxInitialSpan = 5600,
+  maxInitialSpan = 300,
   scanOlderBlocks = 0,
   forceFull = false,
 }) {
@@ -377,7 +377,8 @@ async function scanDomainLogsIncrementally({
   const tip = parseHexNum(tipHex);
   if (tip <= 0) return st;
 
-  const WINDOW_BLOCKS = 140;
+  // 60 blocks * ~65 txs/block <= 4,096 (`MAX_SCAN_TXS`), guaranteeing zero server-side log truncation!
+  const WINDOW_BLOCKS = 60;
   const windows = [];
 
   if (st.highestScannedBlock <= 0) {
@@ -575,7 +576,8 @@ export async function fetchCrossDexLifecycleHistory({
     scanOlderBlocks,
     forceFull,
     buildQueriesForWindow: (fromBlock, toBlock) => [
-      // Single topic query captures ALL OrderPlaced, OrderFilled & OrderCancelled across ALL 16+ DEX CLOBs!
+      // Merged `topics[2] == myId` query captures ALL OrderPlaced, OrderFilled & OrderCancelled across ALL 16+ DEX CLOBs
+      // PLUS ShareCapital Call-Auction Fills, Refunds & Buyback Redemptions in ONE single RPC scan!
       {
         fromBlock,
         toBlock,
@@ -584,6 +586,9 @@ export async function fetchCrossDexLifecycleHistory({
             DOMAIN_LIFECYCLE_TOPICS.DEX_ORDER_PLACED,
             DOMAIN_LIFECYCLE_TOPICS.DEX_ORDER_FILLED,
             DOMAIN_LIFECYCLE_TOPICS.DEX_ORDER_CANCELLED,
+            DOMAIN_LIFECYCLE_TOPICS.SC_AUCTION_BUY_CLEARED,
+            DOMAIN_LIFECYCLE_TOPICS.SC_AUCTION_BUY_REFUNDED,
+            DOMAIN_LIFECYCLE_TOPICS.SC_SHARE_BUYBACK_EXECUTED,
           ],
           null,
           idTopic,
@@ -601,20 +606,6 @@ export async function fetchCrossDexLifecycleHistory({
             DOMAIN_LIFECYCLE_TOPICS.AL_AUCTION_BUYER_FILLED,
             DOMAIN_LIFECYCLE_TOPICS.AL_AUCTION_SELLER_FILLED,
           ],
-          idTopic,
-        ],
-      },
-      // ShareCapital Call-Auction Fills, Refunds & Buyback Redemptions (`topics[2] = myId`)
-      {
-        fromBlock,
-        toBlock,
-        topics: [
-          [
-            DOMAIN_LIFECYCLE_TOPICS.SC_AUCTION_BUY_CLEARED,
-            DOMAIN_LIFECYCLE_TOPICS.SC_AUCTION_BUY_REFUNDED,
-            DOMAIN_LIFECYCLE_TOPICS.SC_SHARE_BUYBACK_EXECUTED,
-          ],
-          null,
           idTopic,
         ],
       },

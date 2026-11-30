@@ -689,8 +689,8 @@ async function scanLogsIncrementallyForIdentity(
   const tip = Number(BigInt(tipHex || '0x0'));
   if (tip <= 0) return st;
 
-  const WINDOW_BLOCKS = 140;
-  const MAX_INITIAL_SPAN = 5600; // ~40 windows (~7.6 hours of blocks) on initial scan
+  const WINDOW_BLOCKS = 60;
+  const MAX_INITIAL_SPAN = 300; // 5 x 60-block windows on initial scan (<= MAX_SCAN_TXS per window)
   const windows = [];
 
   if (st.highestScannedBlock <= 0) {
