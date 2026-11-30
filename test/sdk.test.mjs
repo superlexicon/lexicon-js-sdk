@@ -1578,6 +1578,7 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
     computeWorldCupMarketEventId,
     formatSoccerOddsFromBps,
     decodeTournamentStateHex,
+    decodeNationDynamicsHex,
   } = await import('../src/index.js');
 
   assert.equal(LEXI_WORLD_CUP_CODE_HASH.length, 66);
@@ -1613,12 +1614,12 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
     LexiWorldCupAbi.startCustomLineupMatch(40, 28, 5, false, [0, 1, 2, 10, 4, 5, 6, 7, 8, 9, 3], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]).startsWith('0x')
   );
 
-  // Verify 848-byte TournamentState wire payload decoding (Season #2, QF2 live = Fixture 25, Match #26/31)
-  const abiTourn = new Uint8Array(64 + 864);
+  // Verify 1,008-byte v2.1 TournamentState wire payload decoding (Season #2, QF2 live = Fixture 25, Match #26/31 + Dynamic ELO/Outright tail)
+  const abiTourn = new Uint8Array(64 + 1024);
   const tdv = new DataView(abiTourn.buffer);
   tdv.setUint32(28, 32, false); // ABI offset = 32
-  tdv.setUint32(60, 848, false); // ABI bytes len = 848
-  const tb = abiTourn.subarray(64, 64 + 848);
+  tdv.setUint32(60, 1008, false); // ABI bytes len = 1008
+  const tb = abiTourn.subarray(64, 64 + 1008);
   const bdv = new DataView(tb.buffer, tb.byteOffset, tb.byteLength);
   bdv.setBigUint64(0, 2n, false); // seasonId = 2
   bdv.setBigUint64(8, 1n, false); // completedSeasons = 1
@@ -1626,8 +1627,8 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
   tb[24] = 25; // currentFixtureIdx = 25 (Match 26/31)
   tb[25] = 4; // Quarter-Final
   tb[26] = 1; // hasQueuedCustom = true
-  tb[27] = 8; // lastChampionTeam (ARG)
-  tb[28] = 16; // lastRunnerUpTeam (FRA)
+  tb[27] = 8; // lastChampionTeam (BRA)
+  tb[28] = 16; // lastRunnerUpTeam (GER)
   tb[29] = 1; // champCount = 1
   for (let i = 0; i < 16; i++) {
     const off = 32 + i * 12;
@@ -1638,6 +1639,16 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
     tb[off + 9] = 9 - (i % 4) * 3;
     tb[off + 10] = (i % 4) + 1;
     tb[off + 11] = i % 4 < 2 ? 1 : 0;
+
+    const doff = 848 + i * 10;
+    const baseElo = 2000 - i * 15;
+    const liveElo = i === 0 ? 1941 : baseElo + 18; // Team 0 slumped -59 ELO
+    bdv.setUint16(doff, liveElo, false);
+    bdv.setUint16(doff + 2, baseElo, false);
+    bdv.setUint16(doff + 4, i === 0 ? 9580 : 10320, false); // Form 95.8% vs 103.2%
+    bdv.setUint16(doff + 6, i % 4 < 2 ? (i === 1 ? 2450 : 1078) : 0, false); // 8 QF survivors
+    tb[doff + 8] = i === 0 ? 9 : 2;
+    tb[doff + 9] = i === 0 ? 1 : 0;
   }
   for (let f = 0; f < 31; f++) {
     const off = 224 + f * 16;
@@ -1667,6 +1678,27 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
   assert.equal(decTourn.finalMatch.stageLabel, 'World Cup Final');
   assert.equal(decTourn.champions.length, 1);
   assert.equal(decTourn.champions[0].championTeam, 8);
+  assert.equal(decTourn.teams[0].eloDelta, -59);
+  assert.equal(decTourn.teams[0].formPct, 95.8);
+  assert.equal(decTourn.teams[0].suspendedCount, 1);
+  assert.equal(decTourn.outrightLeaderboard[0].teamId, 1);
+  assert.equal(decTourn.outrightLeaderboard[0].outrightWinBps, 2450);
+
+  // Verify 576-byte getNationDynamics() decoder
+  assert.ok(LexiWorldCupAbi.getNationDynamics().startsWith('0x'));
+  const abiDyn = new Uint8Array(64 + 576);
+  const ddv = new DataView(abiDyn.buffer);
+  ddv.setUint32(28, 32, false);
+  ddv.setUint32(60, 576, false);
+  ddv.setUint16(64 + 8 * 12, 1986, false);
+  ddv.setUint16(64 + 8 * 12 + 2, 2045, false);
+  ddv.setUint16(64 + 8 * 12 + 4, 9580, false);
+  ddv.setUint32(64 + 8 * 12 + 8, (1 << 2) >>> 0, false);
+  const dynRows = decodeNationDynamicsHex(bytesToHex(abiDyn));
+  assert.equal(dynRows.length, 48);
+  assert.equal(dynRows[8].eloDelta, -59);
+  assert.equal(dynRows[8].formPct, 95.8);
+  assert.equal(dynRows[8].suspendedCount, 1);
 }
 
 // 25. WeatherShield Parametric Insurance, Natural Disasters & Regime-Prior Cat-Bond SDK Helpers

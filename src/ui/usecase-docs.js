@@ -1450,24 +1450,25 @@ export const USECASE_DESCRIPTIONS = {
   'lexi-world-cup': {
     id: 'lexi-world-cup',
     icon: '⚽',
-    title: 'Lexi World Cup v2.0 — Continuous Sequential Tournament & Live Betting',
+    title: 'Lexi World Cup v2.1 — Dynamic Bayesian ELO, Tournament Form & Live Betting',
     href: '/lexi-world-cup.html',
     tagline:
-      'Full 31-Match Sequential World Cup Simulation (Groups A–D → Quarter-Finals → Semi-Finals → World Cup Final → Instant Season Rollover) in #![no_std] Fixed-Point WASM with 0 Parallel Matches & Live EventCLOB Betting.',
+      'Full 31-Match Sequential World Cup Simulation (Groups A–D → Quarter-Finals → Semi-Finals → Final → Auto-Next) with Live Cross-Match FIFA ELO + xG Bayesian Updating, Tournament Form & Red-Card Suspensions, Outright Cup Probabilities, and Live EventCLOB Betting.',
     featurePills: [
       { label: '31 Sequential Matches / Cup (0 Parallel)', tone: 'emerald' },
-      { label: 'Groups A–D → QF → SF → Final → Auto-Next', tone: 'cyan' },
-      { label: '60 Match-Seconds / Block VRF', tone: 'amber' },
-      { label: 'Quantized Q16.16 LSM + 7 PDFs', tone: 'violet' },
+      { label: 'Dynamic Cross-Match ELO + xG Form', tone: 'cyan' },
+      { label: 'Live Outright "To Win Cup" Odds', tone: 'amber' },
+      { label: '1-Match Red-Card Bans & ET Fatigue', tone: 'violet' },
       { label: 'Live Dixon-Coles & Knockout CLOB', tone: 'sky' },
       { label: '48 World Cup Squads (864 Players)', tone: 'indigo' },
     ],
     tabs: {
       codification: `
         <div class="slx-ucd-hero">
-          <div class="slx-ucd-hero-title">⚽ Perpetual Sequential World Cup Tournament &amp; 1-Block Live Betting</div>
+          <div class="slx-ucd-hero-title">⚽ Perpetual Sequential World Cup with Live Cross-Match Bayesian Updating</div>
           <p>
-            <code>lexi_world_cup.wasm</code> v2.0 runs a complete, uninterrupted <strong>31-match sequential World Cup</strong>—drawing <code>16</code> nations from the <code>48</code>-nation ELO-stratified FIFA pool (Pots 1–4) via Threshold ECVRF into <strong>Groups A–D</strong> (<code>24</code> round-robin matches), advancing the Top 2 per group via official FIFA tiebreakers into the <strong>Quarter-Finals</strong> (<code>4</code> ties), <strong>Semi-Finals</strong> (<code>2</code> ties), and the <strong>World Cup Final</strong> (<code>1</code> tie). Matches execute <strong>strictly one at a time (never in parallel)</strong>, and on the exact block the Final finishes, the Champion is archived and <strong>Season S+1</strong> draws &amp; kicks off immediately!
+            <code>lexi_world_cup.wasm</code> v2.1 runs a complete, uninterrupted <strong>31-match sequential World Cup</strong>—drawing <code>16</code> nations from the <code>48</code>-nation live-ELO-stratified FIFA pool (Pots 1–4) into <strong>Groups A–D</strong> (<code>24</code> matches), <strong>Quarter-Finals</strong> (<code>4</code>), <strong>Semi-Finals</strong> (<code>2</code>), and the <strong>World Cup Final</strong> (<code>1</code>), strictly <strong>one match at a time (0 parallel matches)</strong> with instant <strong>Season S+1</strong> rollover.
+            After every finished match, each nation's <strong>Live FIFA ELO</strong>, <strong>Tournament Form/Morale</strong> (<code>[86%..114%]</code>), <strong>1-match red-card suspensions</strong>, and <strong>120' Extra-Time / 33°C heat fatigue</strong> update on-chain from <code>65%</code> scoreboard result + <code>35%</code> xG share vs prior expectation—feeding directly into subsequent match probabilities, Coach AI tactics, and live <strong>To Win World Cup</strong> outright odds!
           </p>
         </div>
       `,
@@ -1475,16 +1476,16 @@ export const USECASE_DESCRIPTIONS = {
         <table class="slx-ucd-table">
           <thead><tr><th>Subroutine</th><th>Role</th></tr></thead>
           <tbody>
-            <tr><td><code>lexi_world_cup.wasm</code> (<code>107.3 KB</code>)</td><td>Full 31-match sequential tournament engine, 1-slot sequential sandbox queue, 48 phonetic squads, Coach AI, 3-pool stamina, Extra Time &amp; ABAB Penalties, and per-block Dixon-Coles odds.</td></tr>
+            <tr><td><code>lexi_world_cup.wasm</code> (<code>109.7 KB</code>)</td><td>Full 31-match sequential tournament engine, cross-match Bayesian ELO + xG form + red-card suspension carryover (<code>NationDynamicsBuf</code>), live Tournament Outright probabilities, Coach AI, 3-pool stamina, and per-block Dixon-Coles odds.</td></tr>
             <tr><td><code>vrf_beacon.wasm</code></td><td>Unbiasable 4-validator Chaum-Pedersen DLEQ + Lagrange Threshold ECVRF stepping 60 match-seconds per block and auto-chaining matches &amp; seasons inside <code>onVrfFulfilled</code>.</td></tr>
-            <tr><td><code>betting_exchange.wasm</code> + <code>event_oracle.wasm</code></td><td>100% fiat-prefunded Return-per-$1 CLOB &amp; 5-reporter BFT median oracle quoting <code>HOME_WIN_90</code>, <code>AWAY_WIN_90</code>, <code>OVER_25_90</code>, and knockout <code>HOME_ADVANCE</code> (open through ET &amp; Penalties).</td></tr>
+            <tr><td><code>betting_exchange.wasm</code> + <code>event_oracle.wasm</code></td><td>100% fiat-prefunded Return-per-$1 CLOB &amp; 5-reporter BFT median oracle quoting dynamically updated <code>HOME_WIN_90</code>, <code>AWAY_WIN_90</code>, <code>OVER_25_90</code>, and knockout <code>HOME_ADVANCE</code>.</td></tr>
           </tbody>
         </table>
       `,
       verification: `
         <div class="slx-ucd-card">
-          <h4>✅ Calibrated to FIFA World Cup Benchmarks &amp; Verified Across Multi-Season Rollovers</h4>
-          <p>Verified across full 31-match sequential World Cup seasons (Groups → QF → SF → Final → automatic Season S+1 draw) with strict <code>&lt;= 1</code> active match per block, ~2.87 goals/match, and continuous 65,000-market EventCLOB settlement.</p>
+          <h4>✅ Calibrated to FIFA World Cup Benchmarks &amp; Verified for Cross-Match Slump/Surge Updating</h4>
+          <p>Verified across full 31-match sequential World Cup seasons and tournament slump scenarios (e.g., a pre-tournament favourite losing &amp; drawing opening matches drops in Live ELO, Form%, next-match win probability, and Outright Cup probability) with 0 float ops on-chain.</p>
         </div>
       `,
     },

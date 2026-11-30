@@ -22,7 +22,7 @@ import { fetchRegisteredHfsByType } from './identity.js';
 
 export const HFS_TYPE_LEXI_WORLD_CUP = 'LEXI_WORLD_CUP';
 export const LEXI_WORLD_CUP_CODE_HASH =
-  '0x7eb79f1aa2f974d5a1f02c043c1a384bc0ee5a3da8cec37bc61c435a038d5f04';
+  '0xd82aaf018a7df0c19c959f6e9f4da580228b36832afeed96a4a46f78b03b99af';
 
 export const MATCH_PHASE = Object.freeze({
   UNINITIALIZED: 0,
@@ -267,6 +267,9 @@ export const LexiWorldCupAbi = Object.freeze({
   getTournamentState() {
     return encodeAbi('getTournamentState()', []);
   },
+  getNationDynamics() {
+    return encodeAbi('getNationDynamics()', []);
+  },
   getNationRoster(teamId) {
     return encodeAbi('getNationRoster(uint64)', [['uint64', BigInt(teamId)]]);
   },
@@ -297,6 +300,16 @@ function readFixedUtf8(bytes, offset, maxLen) {
   let end = sub.indexOf(0);
   if (end < 0) end = sub.length;
   return new TextDecoder().decode(sub.slice(0, end)).trim();
+}
+
+function countBits32(x) {
+  let v = x >>> 0;
+  let c = 0;
+  while (v) {
+    v &= v - 1;
+    c++;
+  }
+  return c;
 }
 
 export function formatPositionMask(mask) {
@@ -551,6 +564,20 @@ export function decodeMatchStateHex(hex) {
     lineupAway,
     vrfChainRoot: bytesToHex(b.slice(880, 912)),
     pendingVrfReq: bytesToHex(b.slice(912, 944)),
+    liveEloHome: dv.getUint16(944, false),
+    liveEloAway: dv.getUint16(946, false),
+    formHomeBps: dv.getUint16(948, false) || 10000,
+    formAwayBps: dv.getUint16(950, false) || 10000,
+    formHomePct: Number(((dv.getUint16(948, false) || 10000) / 100).toFixed(1)),
+    formAwayPct: Number(((dv.getUint16(950, false) || 10000) / 100).toFixed(1)),
+    fatigueHomeBps: dv.getUint16(952, false),
+    fatigueAwayBps: dv.getUint16(954, false),
+    fatigueHomePct: Math.round(dv.getUint16(952, false) / 100),
+    fatigueAwayPct: Math.round(dv.getUint16(954, false) / 100),
+    suspHomeMask: dv.getUint32(956, false),
+    suspAwayMask: dv.getUint32(960, false),
+    suspHomeCount: countBits32(dv.getUint32(956, false)),
+    suspAwayCount: countBits32(dv.getUint32(960, false)),
   };
 }
 
@@ -588,6 +615,14 @@ export function decodeNationRosterHex(hex) {
   const b = unwrapAbiBytes(hex);
   if (b.length < 632) return null;
   const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const hasDynTail = b.length >= 644;
+  const headerElo = dv.getUint16(2, false);
+  const baseElo = hasDynTail ? dv.getUint16(632, false) || headerElo : headerElo;
+  const liveElo = hasDynTail ? dv.getUint16(634, false) || headerElo : headerElo;
+  const formBps = hasDynTail ? dv.getUint16(636, false) || 10000 : 10000;
+  const fatigueBps = hasDynTail ? dv.getUint16(638, false) : 0;
+  const suspendedMask = hasDynTail ? dv.getUint32(640, false) : 0;
+
   const players = [];
   for (let i = 0; i < 18; i++) {
     const off = 56 + i * 32;
@@ -597,6 +632,7 @@ export function decodeNationRosterHex(hex) {
     players.push({
       squadIdx: i,
       isStarterDefault: i < 11,
+      isSuspended: (suspendedMask & (1 << i)) !== 0,
       name: readFixedUtf8(b, off, 24),
       primaryPosMask,
       posLabel: formatPositionMask(primaryPosMask),
@@ -616,12 +652,69 @@ export function decodeNationRosterHex(hex) {
     id: b[0],
     groupIdx,
     groupLetter: String.fromCharCode(65 + (groupIdx % 12)),
-    fifaElo: dv.getUint16(2, false),
+    fifaElo: liveElo,
+    baseElo,
+    liveElo,
+    eloDelta: liveElo - baseElo,
+    formBps,
+    formPct: Number((formBps / 100).toFixed(1)),
+    fatigueBps,
+    fatiguePct: Math.round(fatigueBps / 100),
+    suspendedMask,
+    suspendedCount: countBits32(suspendedMask),
     code: readFixedUtf8(b, 4, 4),
     name: readFixedUtf8(b, 8, 24),
     coachName: readFixedUtf8(b, 32, 24),
     players,
   };
+}
+
+export function decodeNationDynamicsHex(hex) {
+  const b = unwrapAbiBytes(hex);
+  if (b.length < 576) return [];
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const rows = [];
+  for (let t = 0; t < 48; t++) {
+    const o = t * 12;
+    const liveElo = dv.getUint16(o, false);
+    const baseElo = dv.getUint16(o + 2, false) || liveElo;
+    const formBps = dv.getUint16(o + 4, false) || 10000;
+    const fatigueBps = dv.getUint16(o + 6, false);
+    const suspendedMask = dv.getUint32(o + 8, false);
+    rows.push({
+      teamId: t,
+      liveElo,
+      baseElo,
+      eloDelta: liveElo - baseElo,
+      formBps,
+      formPct: Number((formBps / 100).toFixed(1)),
+      fatigueBps,
+      fatiguePct: Math.round(fatigueBps / 100),
+      suspendedMask,
+      suspendedCount: countBits32(suspendedMask),
+    });
+  }
+  return rows;
+}
+
+function applyDynamicsToRoster(roster, dynRow) {
+  if (!roster || !dynRow) return roster;
+  roster.fifaElo = dynRow.liveElo;
+  roster.liveElo = dynRow.liveElo;
+  roster.baseElo = dynRow.baseElo;
+  roster.eloDelta = dynRow.eloDelta;
+  roster.formBps = dynRow.formBps;
+  roster.formPct = dynRow.formPct;
+  roster.fatigueBps = dynRow.fatigueBps;
+  roster.fatiguePct = dynRow.fatiguePct;
+  roster.suspendedMask = dynRow.suspendedMask;
+  roster.suspendedCount = dynRow.suspendedCount;
+  if (Array.isArray(roster.players)) {
+    for (let i = 0; i < roster.players.length; i++) {
+      roster.players[i].isSuspended = (dynRow.suspendedMask & (1 << i)) !== 0;
+    }
+  }
+  return roster;
 }
 
 export const LWC_MARKET_LEGS = Object.freeze({
@@ -777,11 +870,27 @@ export function decodeTournamentStateHex(hex) {
   const lastRunnerUpTeam = b[28];
   const champCount = Math.min(8, b[29]);
 
+  const hasDyn = b.length >= 1008;
   const teams = [];
   for (let i = 0; i < 16; i++) {
     const off = 32 + i * 12;
     const gf = b[off + 7];
     const ga = b[off + 8];
+    let liveElo = 0;
+    let baseElo = 0;
+    let formBps = 10000;
+    let outrightWinBps = 0;
+    let fatiguePct = 0;
+    let suspendedCount = 0;
+    if (hasDyn) {
+      const doff = 848 + i * 10;
+      liveElo = dv.getUint16(doff, false);
+      baseElo = dv.getUint16(doff + 2, false) || liveElo;
+      formBps = dv.getUint16(doff + 4, false) || 10000;
+      outrightWinBps = dv.getUint16(doff + 6, false);
+      fatiguePct = b[doff + 8];
+      suspendedCount = b[doff + 9];
+    }
     teams.push({
       teamId: b[off],
       groupIdx: b[off + 1],
@@ -797,8 +906,21 @@ export function decodeTournamentStateHex(hex) {
       pts: b[off + 9],
       rank: b[off + 10],
       qualified: b[off + 11] !== 0,
+      liveElo,
+      baseElo,
+      eloDelta: liveElo - baseElo,
+      formBps,
+      formPct: Number((formBps / 100).toFixed(1)),
+      outrightWinBps,
+      outrightWinQuote: formatSoccerOddsFromBps(outrightWinBps),
+      fatiguePct,
+      suspendedCount,
+      isEliminated: hasDyn && outrightWinBps === 0,
     });
   }
+  const outrightLeaderboard = teams
+    .slice()
+    .sort((a, c) => (c.outrightWinBps || 0) - (a.outrightWinBps || 0) || (c.liveElo || 0) - (a.liveElo || 0));
 
   const fixtures = [];
   for (let f = 0; f < 31; f++) {
@@ -859,6 +981,7 @@ export function decodeTournamentStateHex(hex) {
     lastChampionTeam,
     lastRunnerUpTeam,
     teams,
+    outrightLeaderboard,
     fixtures,
     groupFixtures: fixtures.slice(0, 24),
     quarterFinals: fixtures.slice(24, 28),
@@ -968,7 +1091,7 @@ export class LexiWorldCupClient {
     await this.ensureResolved();
     if (!this.contractAddr) return null;
 
-    const [activeMsHex, weightsHash, standingsHex, tournHex] = await Promise.all([
+    const [activeMsHex, weightsHash, standingsHex, tournHex, dynHex] = await Promise.all([
       slxNodeRpc(this.rpcUrl, 'eth_call', [
         { to: this.contractAddr, data: LexiWorldCupAbi.getMatchState(0) },
         'latest',
@@ -985,7 +1108,20 @@ export class LexiWorldCupClient {
         { to: this.contractAddr, data: LexiWorldCupAbi.getTournamentState() },
         'latest',
       ]).catch(() => '0x'),
+      slxNodeRpc(this.rpcUrl, 'eth_call', [
+        { to: this.contractAddr, data: LexiWorldCupAbi.getNationDynamics() },
+        'latest',
+      ]).catch(() => '0x'),
     ]);
+
+    const nationDynamics = decodeNationDynamicsHex(dynHex);
+    if (nationDynamics.length === 48) {
+      for (const dynRow of nationDynamics) {
+        if (this._rosterCache.has(dynRow.teamId)) {
+          applyDynamicsToRoster(this._rosterCache.get(dynRow.teamId), dynRow);
+        }
+      }
+    }
 
     const latestMatch = decodeMatchStateHex(activeMsHex);
     const latestMatchId = latestMatch?.matchId || 0;
@@ -1026,8 +1162,8 @@ export class LexiWorldCupClient {
       highlights = decodeMatchHighlightsHex(hlHex);
       liveOdds = decodeLiveMatchOddsHex(oddsHex);
       oddsHistory = decodeMatchOddsHistoryHex(histHex);
-      homeRoster = hRos;
-      awayRoster = aRos;
+      homeRoster = applyDynamicsToRoster(hRos, nationDynamics[match.homeTeam]);
+      awayRoster = applyDynamicsToRoster(aRos, nationDynamics[match.awayTeam]);
     }
 
     return {
@@ -1041,6 +1177,7 @@ export class LexiWorldCupClient {
       highlights,
       homeRoster,
       awayRoster,
+      nationDynamics,
       standings: decodeGroupStandingsHex(standingsHex),
       tournament: decodeTournamentStateHex(tournHex),
     };
