@@ -149,6 +149,9 @@ const ordered2 = signOrderedLexiconTx({
   data: '0x12345678',
   lowerBoundHashHex: ordered1.txHash,
 });
+assert.ok(ordered1.raw.startsWith('0x53'), 'Default SuperLexicon tx must use 0x53 zero-gas typed envelope');
+assert.equal(ordered1.gasLimitUsed, 0n, 'Zero-gas envelope must not send user gasLimit');
+assert.ok(ordered2.raw.startsWith('0x53'), 'Ordered tx2 must use 0x53 zero-gas typed envelope');
 assert.ok(ordered2.txHash > ordered1.txHash, 'Ordered tx2 hash must strictly exceed tx1 hash');
 assert.equal(computeRawTxHash(signLexiconTx({
   privateKey: freshPriv,

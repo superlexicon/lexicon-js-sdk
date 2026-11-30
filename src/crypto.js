@@ -464,16 +464,32 @@ export function computeCreateAddress(senderAddr, nonce = 0n) {
   return bytesToHex(keccak256Bytes(rlp).slice(12), true).toLowerCase();
 }
 
+export const SLX_ZEROGAS_TX_TYPE = 0x53;
+
+function _shouldUseLegacyRlp(legacyRlp) {
+  if (legacyRlp === true) return true;
+  if (legacyRlp === false) return false;
+  if (
+    typeof globalThis !== 'undefined' &&
+    globalThis.window?.__SLX_ACTIVE_SUBNET__?.key === 'subnet2'
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function signLexiconTxSingle({
   privateKey,
   nonce,
   to = null,
   value = 0n,
   data = '0x',
+  salt = 0n,
   gasLimit = 5_000_000n,
   gasPrice = 1_000_000_000n,
   chainId = 1337n,
   extraTargets = [],
+  legacyRlp = undefined,
 }) {
   const toBytes = to ? hexToBytes(to) : new Uint8Array(0);
   const dataBytes = typeof data === 'string' ? hexToBytes(data) : data;
@@ -486,10 +502,43 @@ function signLexiconTxSingle({
   }
   const targetItems = targetSet.map((a) => hexToBytes(a));
 
-  const preimage = encodeRlpBytes([
+  if (_shouldUseLegacyRlp(legacyRlp)) {
+    const preimage = encodeRlpBytes([
+      bigIntToRlpItem(nonce),
+      bigIntToRlpItem(gasPrice),
+      bigIntToRlpItem(gasLimit),
+      toBytes,
+      bigIntToRlpItem(value),
+      dataBytes,
+      targetItems,
+      bigIntToRlpItem(chainId),
+      new Uint8Array(0),
+      new Uint8Array(0),
+    ]);
+    const digest = keccak256Bytes(preimage);
+    const sig = signSecp256k1(privateKey, digest);
+    const v = BigInt(sig.yParity) + BigInt(chainId) * 2n + 35n;
+    const rawTx = encodeRlpBytes([
+      bigIntToRlpItem(nonce),
+      bigIntToRlpItem(gasPrice),
+      bigIntToRlpItem(gasLimit),
+      toBytes,
+      bigIntToRlpItem(value),
+      dataBytes,
+      bigIntToRlpItem(v),
+      bigIntToRlpItem(sig.r),
+      bigIntToRlpItem(sig.s),
+      targetItems,
+    ]);
+    return bytesToHex(rawTx, true);
+  }
+
+  // SuperLexicon Zero-Gas Typed Envelope (`0x53 || rlp([nonce, salt, to, value, data, v, r, s, targetItems])`):
+  // No user-sent `gasPrice` or `gasLimit`; node estimates gas at mempool admission and enforces max VM budget.
+  const cleanSalt = BigInt(salt || 0n);
+  const rlpPre = encodeRlpBytes([
     bigIntToRlpItem(nonce),
-    bigIntToRlpItem(gasPrice),
-    bigIntToRlpItem(gasLimit),
+    bigIntToRlpItem(cleanSalt),
     toBytes,
     bigIntToRlpItem(value),
     dataBytes,
@@ -498,15 +547,17 @@ function signLexiconTxSingle({
     new Uint8Array(0),
     new Uint8Array(0),
   ]);
+  const preimage = new Uint8Array(1 + rlpPre.length);
+  preimage[0] = SLX_ZEROGAS_TX_TYPE;
+  preimage.set(rlpPre, 1);
 
   const digest = keccak256Bytes(preimage);
   const sig = signSecp256k1(privateKey, digest);
   const v = BigInt(sig.yParity) + BigInt(chainId) * 2n + 35n;
 
-  const rawTx = encodeRlpBytes([
+  const rlpWire = encodeRlpBytes([
     bigIntToRlpItem(nonce),
-    bigIntToRlpItem(gasPrice),
-    bigIntToRlpItem(gasLimit),
+    bigIntToRlpItem(cleanSalt),
     toBytes,
     bigIntToRlpItem(value),
     dataBytes,
@@ -515,14 +566,17 @@ function signLexiconTxSingle({
     bigIntToRlpItem(sig.s),
     targetItems,
   ]);
+  const rawTx = new Uint8Array(1 + rlpWire.length);
+  rawTx[0] = SLX_ZEROGAS_TX_TYPE;
+  rawTx.set(rlpWire, 1);
 
   return bytesToHex(rawTx, true);
 }
 
 /**
- * Sign a SuperLexicon transaction AND optionally enforce canonical intra-block `txHash` ordering
- * (`txHash > lowerBoundHashHex`) so dependent transactions execute sequentially in a single block!
- * Returns `{ raw, txHash, gasLimitUsed }`.
+ * Sign a SuperLexicon zero-gas transaction AND optionally enforce canonical intra-block `txHash`
+ * ordering (`txHash > lowerBoundHashHex`) via `salt` so dependent transactions execute sequentially
+ * in a single block! Returns `{ raw, txHash, saltUsed, gasLimitUsed }`.
  */
 export function signOrderedLexiconTx({
   privateKey,
@@ -537,8 +591,10 @@ export function signOrderedLexiconTx({
   lowerBoundHashHex = null,
   candidatePool = 12,
   maxSalt = 192n,
+  legacyRlp = undefined,
 }) {
-  const baseGas = BigInt(gasLimit);
+  const useLegacy = _shouldUseLegacyRlp(legacyRlp);
+  const baseGas = BigInt(gasLimit || 5_000_000n);
   const lb = lowerBoundHashHex ? String(lowerBoundHashHex).toLowerCase() : null;
   if (!lb) {
     const raw = signLexiconTxSingle({
@@ -547,12 +603,14 @@ export function signOrderedLexiconTx({
       to,
       value,
       data,
+      salt: 0n,
       gasLimit: baseGas,
       gasPrice,
       chainId,
       extraTargets,
+      legacyRlp: useLegacy,
     });
-    return { raw, txHash: computeRawTxHash(raw), gasLimitUsed: baseGas };
+    return { raw, txHash: computeRawTxHash(raw), saltUsed: 0n, gasLimitUsed: useLegacy ? baseGas : 0n };
   }
 
   let best = null;
@@ -560,22 +618,24 @@ export function signOrderedLexiconTx({
   const hardCap = BigInt(maxSalt) < 16384n ? 16384n : BigInt(maxSalt);
   for (let salt = 0n; salt < hardCap; salt++) {
     if (salt >= BigInt(maxSalt) && valid > 0) break;
-    const tryGas = baseGas + salt;
+    const tryGas = useLegacy ? baseGas + salt : 0n;
     const raw = signLexiconTxSingle({
       privateKey,
       nonce,
       to,
       value,
       data,
+      salt,
       gasLimit: tryGas,
       gasPrice,
       chainId,
       extraTargets,
+      legacyRlp: useLegacy,
     });
     const txHash = computeRawTxHash(raw);
     if (txHash > lb) {
       if (!best || txHash < best.txHash) {
-        best = { raw, txHash, gasLimitUsed: tryGas };
+        best = { raw, txHash, saltUsed: salt, gasLimitUsed: tryGas };
       }
       valid += 1;
       if (valid >= candidatePool) break;
@@ -589,12 +649,14 @@ export function signOrderedLexiconTx({
     to,
     value,
     data,
+    salt: 0n,
     gasLimit: baseGas,
     gasPrice,
     chainId,
     extraTargets,
+    legacyRlp: useLegacy,
   });
-  return { raw: fallback, txHash: computeRawTxHash(fallback), gasLimitUsed: baseGas };
+  return { raw: fallback, txHash: computeRawTxHash(fallback), saltUsed: 0n, gasLimitUsed: useLegacy ? baseGas : 0n };
 }
 
 /**
