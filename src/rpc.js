@@ -362,13 +362,27 @@ export const SlxSubnetManager = {
 
       const isKnownS2 = sid === String(meta.subnet2?.subnetId || '6eaa3da4').toLowerCase();
       const rmHz = Number(rm?.last_channel_hz || 0);
+      const rmName = String(rm?.name || '').trim().toLowerCase();
+      const rmManifest = String(rm?.manifest_url || '').trim().toLowerCase();
+      const rmHfsReg = String(rm?.hfs_registry || '').trim().toLowerCase();
+      const rmPubRpc = rm?.public_rpc_url ? _sanitizeSubnet2PublicUrl(rm.public_rpc_url, true) : '';
       if (
         !isKnownS2 &&
-        !rm?.name &&
-        !rm?.lan_rpc_url &&
-        !rm?.public_rpc_url &&
-        rmHz > 1 &&
-        result.some((r) => Number(r.channelHz) === rmHz)
+        result.some((r) => {
+          if (rmName && String(r.name || '').trim().toLowerCase() === rmName) return true;
+          if (rmManifest && String(r.manifestUrl || '').trim().toLowerCase() === rmManifest) return true;
+          if (rmHfsReg && String(r.hfsRegistry || '').trim().toLowerCase() === rmHfsReg) return true;
+          if (
+            rmPubRpc &&
+            (r.rpcUrl === rmPubRpc || (Array.isArray(r.publicRpcUrls) && r.publicRpcUrls.includes(rmPubRpc)))
+          ) {
+            return true;
+          }
+          if (!rmName && !rm?.lan_rpc_url && !rmPubRpc && rmHz > 1 && Number(r.channelHz) === rmHz) {
+            return true;
+          }
+          return false;
+        })
       ) {
         continue;
       }
@@ -775,9 +789,25 @@ export const SlxSubnetManager = {
               );
               const nextList = [];
               const ownSid = String(roam.this_subnet?.subnet_id || roam.subnet_id || '').toLowerCase();
+              const ownName = String(roam.this_subnet?.name || '').trim().toLowerCase();
+              const ownManifest = String(roam.this_subnet?.manifest_url || '').trim().toLowerCase();
+              const ownPubRpc = String(roam.this_subnet?.public_rpc_url || '').trim().toLowerCase();
+              const ownHfsReg = String(roam.this_subnet?.hfs_registry || '').trim().toLowerCase();
               for (const item of roam.world_map_subnets) {
                 const sid = String(item?.subnet_id || '').trim().toLowerCase();
                 if (!sid || sid === '00000000' || sid === '00000001' || sid === ownSid) continue;
+                const itName = String(item?.name || '').trim().toLowerCase();
+                const itManifest = String(item?.manifest_url || '').trim().toLowerCase();
+                const itPubRpc = String(item?.public_rpc_url || '').trim().toLowerCase();
+                const itHfsReg = String(item?.hfs_registry || '').trim().toLowerCase();
+                if (
+                  (ownName && itName === ownName) ||
+                  (ownManifest && itManifest === ownManifest) ||
+                  (ownPubRpc && itPubRpc === ownPubRpc) ||
+                  (ownHfsReg && itHfsReg === ownHfsReg)
+                ) {
+                  continue;
+                }
                 const prev = prevById.get(sid) || {};
                 nextList.push({
                   subnet_id: sid,
