@@ -2185,7 +2185,7 @@ export function mountSlxChainBar({
     explorerHref !== undefined
       ? explorerHref
       : isSlidesDeployment()
-      ? '/?view=explorer#slide-4'
+      ? '/?view=explorer#slide-3'
       : '/explorer.html';
   if (typeof document === 'undefined') return null;
   injectSlxUiStyles();
@@ -3756,7 +3756,7 @@ export function mountSlxUnifiedHeader({
     explorerHref !== undefined
       ? explorerHref
       : slidesMode
-      ? '/?view=explorer#slide-4'
+      ? '/?view=explorer#slide-3'
       : '/explorer.html';
   const effectiveAppsList = (appsList || SLX_PLATFORM_APPS).filter(
     (app) => slidesMode || app.id !== 'deck'
@@ -4222,11 +4222,13 @@ export function mountSlxUnifiedHeader({
       const path = window.location?.pathname || '';
       if (
         (path === '/' || path.endsWith('/index.html')) &&
-        String(effectiveExplorerHref).includes('#slide-4')
+        String(effectiveExplorerHref).includes('view=explorer')
       ) {
         ev.preventDefault();
         closeHamburgerMenu();
-        if (typeof window.goToSlide === 'function') window.goToSlide(3);
+        const expSec = document.getElementById('testnet-dashboard-root')?.closest('.slide-section');
+        const expIdx = expSec ? Number(expSec.getAttribute('data-slide')) : 2;
+        if (typeof window.goToSlide === 'function') window.goToSlide(expIdx);
         window.dispatchEvent(new CustomEvent('slx:open-explorer'));
         return;
       }
