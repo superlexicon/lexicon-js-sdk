@@ -2204,5 +2204,144 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
   assert.ok(!renderedBlotter.includes('data-blotter-scan-older'));
 }
 
-console.log('✅ @superlexicon/sdk unit test suite passed (27/27 test groups)!');
+// 28. Past World Cups Event-Log Archive & Full Knockout Bracket Reconstruction (including interleaved Exhibition + Penalty Shootout)
+{
+  const {
+    LEXI_WORLD_CUP_TOPICS,
+    decodeMatchStartedLog,
+    decodeMatchFinalizedLog,
+    decodeWorldCupCompletedLog,
+    reconstructPastWorldCupsFromLogs,
+  } = await import('../src/lexi-world-cup.js');
+
+  const mkStartLog = (matchId, home, away, venueId, blk) => {
+    const b = new Uint8Array(64);
+    const dv = new DataView(b.buffer);
+    dv.setBigUint64(0, BigInt(matchId), false);
+    dv.setBigUint64(8, BigInt(home), false);
+    dv.setBigUint64(16, BigInt(away), false);
+    dv.setBigUint64(24, BigInt(venueId), false);
+    b.fill(0xab, 32, 64);
+    return {
+      address: '0x16def07bcfe2d67805cd050ebf4c7147629ed2e5',
+      topics: [LEXI_WORLD_CUP_TOPICS.MatchStarted],
+      data: bytesToHex(b),
+      blockNumber: `0x${blk.toString(16)}`,
+      logIndex: '0x0',
+      transactionHash: `0x${String(matchId).padStart(64, '0')}`,
+    };
+  };
+
+  const mkFinLog = (matchId, home, away, sh, sa, ph, pa, blk) => {
+    const b = new Uint8Array(88);
+    const dv = new DataView(b.buffer);
+    dv.setBigUint64(0, BigInt(matchId), false);
+    dv.setBigUint64(8, BigInt(home), false);
+    dv.setBigUint64(16, BigInt(away), false);
+    dv.setBigUint64(24, BigInt(sh), false);
+    dv.setBigUint64(32, BigInt(sa), false);
+    dv.setBigUint64(40, BigInt(ph), false);
+    dv.setBigUint64(48, BigInt(pa), false);
+    b.fill(0xcd, 56, 88);
+    return {
+      address: '0x16def07bcfe2d67805cd050ebf4c7147629ed2e5',
+      topics: [LEXI_WORLD_CUP_TOPICS.MatchFinalized],
+      data: bytesToHex(b),
+      blockNumber: `0x${blk.toString(16)}`,
+      logIndex: '0x1',
+      transactionHash: `0x${String(1000 + matchId).padStart(64, '0')}`,
+    };
+  };
+
+  const mkWcDoneLog = (seasonId, champ, runnerUp, finalMid, blk) => {
+    const b = new Uint8Array(64);
+    const dv = new DataView(b.buffer);
+    dv.setBigUint64(0, BigInt(seasonId), false);
+    dv.setBigUint64(8, BigInt(champ), false);
+    dv.setBigUint64(16, BigInt(runnerUp), false);
+    dv.setBigUint64(24, BigInt(finalMid), false);
+    b.fill(0xef, 32, 64);
+    return {
+      address: '0x16def07bcfe2d67805cd050ebf4c7147629ed2e5',
+      topics: [LEXI_WORLD_CUP_TOPICS.WorldCupCompleted],
+      data: bytesToHex(b),
+      blockNumber: `0x${blk.toString(16)}`,
+      logIndex: '0x2',
+      transactionHash: `0x${String(9000 + seasonId).padStart(64, '0')}`,
+    };
+  };
+
+  const logs = [];
+  const mdPairs = [
+    [[0, 1], [2, 3]],
+    [[0, 2], [1, 3]],
+    [[3, 0], [1, 2]],
+  ];
+  let mid = 1;
+  let gIdx = 0;
+  for (let md = 0; md < 3; md++) {
+    for (let g = 0; g < 4; g++) {
+      for (let p = 0; p < 2; p++) {
+        const [sh, sa] = mdPairs[md][p];
+        const hTeam = g * 4 + sh;
+        const aTeam = g * 4 + sa;
+        const venueId = (gIdx + 1 * 3) % 16;
+        // Lower team index wins 2-0 so pot 0 = Rank 1, pot 1 = Rank 2 in each group
+        const scH = hTeam < aTeam ? 2 : 0;
+        const scA = hTeam < aTeam ? 0 : 2;
+        logs.push(mkStartLog(mid, hTeam, aTeam, venueId, 100 + mid * 10));
+        logs.push(mkFinLog(mid, hTeam, aTeam, scH, scA, 0, 0, 105 + mid * 10));
+        mid++;
+        gIdx++;
+      }
+    }
+  }
+
+  // Insert an interleaved mid-season Exhibition match (`mid = 25`, non-tournament!)
+  logs.push(mkStartLog(mid, 40, 41, 2, 360));
+  logs.push(mkFinLog(mid, 40, 41, 5, 4, 0, 0, 368));
+  mid++;
+
+  // Quarter-Finals (`mid = 26..29`): QF1(0 v 5 -> 5 wins), QF2(8 v 13 -> 8 wins), QF3(4 v 1 -> 4 wins), QF4(12 v 9 -> 12 wins 5-4p!)
+  const koSpec = [
+    [0, 5, 6, 1, 3, 0, 0],   // QF1: 5 beats 0
+    [8, 13, 14, 2, 0, 0, 0], // QF2: 8 beats 13
+    [4, 1, 8, 2, 1, 0, 0],   // QF3: 4 beats 1
+    [12, 9, 15, 1, 1, 5, 4], // QF4: 12 beats 9 on penalties (5-4p)
+    [5, 8, 7, 3, 0, 0, 0],   // SF1: 5 beats 8
+    [4, 12, 9, 1, 0, 0, 0],  // SF2: 4 beats 12
+    [5, 4, 5, 0, 4, 0, 0],   // Final: 4 beats 5 (0-4!)
+  ];
+  for (const [h, a, v, sh, sa, ph, pa] of koSpec) {
+    logs.push(mkStartLog(mid, h, a, v, 400 + mid * 10));
+    logs.push(mkFinLog(mid, h, a, sh, sa, ph, pa, 405 + mid * 10));
+    mid++;
+  }
+  const finalMatchId = mid - 1; // 32
+  logs.push(mkWcDoneLog(1, 4, 5, finalMatchId, 405 + finalMatchId * 10));
+
+  assert.equal(decodeMatchStartedLog(logs[0]).venueId, 3);
+  assert.equal(decodeMatchFinalizedLog(logs[logs.length - 2]).scoreAway, 4);
+  assert.equal(decodeWorldCupCompletedLog(logs[logs.length - 1]).championTeam, 4);
+
+  const archive = reconstructPastWorldCupsFromLogs(logs);
+  assert.equal(archive.length, 1);
+  const s1 = archive[0];
+  assert.equal(s1.seasonId, 1);
+  assert.equal(s1.championTeam, 4);
+  assert.equal(s1.runnerUpTeam, 5);
+  assert.equal(s1.semiLoser1, 8);
+  assert.equal(s1.semiLoser2, 12);
+  assert.equal(s1.totalMatches, 31); // Interleaved exhibition match #25 cleanly excluded!
+  assert.equal(s1.shootoutCount, 1);
+  assert.equal(s1.quarterFinals[3].pensHome, 5);
+  assert.equal(s1.quarterFinals[3].pensAway, 4);
+  assert.equal(s1.finalMatch.matchId, 32);
+  assert.equal(s1.finalScoreHome, 0);
+  assert.equal(s1.finalScoreAway, 4);
+  assert.equal(s1.teams.length, 16);
+  assert.equal(s1.championPath.length, 3);
+}
+
+console.log('✅ @superlexicon/sdk unit test suite passed (28/28 test groups)!');
 process.exit(0);

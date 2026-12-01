@@ -1057,6 +1057,506 @@ export function decodeTournamentStateHex(hex) {
   };
 }
 
+function readBeU64Number(bytes, off) {
+  if (!bytes || off + 8 > bytes.length) return 0;
+  const dv = new DataView(bytes.buffer, bytes.byteOffset + off, 8);
+  return Number(dv.getBigUint64(0, false));
+}
+
+function parseHexIntSafe(v) {
+  if (typeof v === 'number') return v;
+  const s = String(v || '0x0');
+  const n = s.startsWith('0x') || s.startsWith('0X') ? parseInt(s, 16) : parseInt(s, 10);
+  return Number.isFinite(n) ? n : 0;
+}
+
+export function decodeMatchStartedLog(lg) {
+  if (!lg || String(lg.topics?.[0] || '').toLowerCase() !== LEXI_WORLD_CUP_TOPICS.MatchStarted) {
+    return null;
+  }
+  const b = hexToBytes(lg.data || '0x');
+  if (b.length < 64) return null;
+  const venueId = readBeU64Number(b, 24);
+  return {
+    matchId: readBeU64Number(b, 0),
+    homeTeam: readBeU64Number(b, 8),
+    awayTeam: readBeU64Number(b, 16),
+    venueId,
+    venue: VENUES_2026[venueId % 16] || VENUES_2026[5],
+    vrfRequestId: bytesToHex(b.slice(32, 64)),
+    blockNumber: parseHexIntSafe(lg.blockNumber),
+    transactionIndex: parseHexIntSafe(lg.transactionIndex),
+    logIndex: parseHexIntSafe(lg.logIndex),
+    transactionHash: String(lg.transactionHash || ''),
+  };
+}
+
+export function decodeMatchFinalizedLog(lg) {
+  if (!lg || String(lg.topics?.[0] || '').toLowerCase() !== LEXI_WORLD_CUP_TOPICS.MatchFinalized) {
+    return null;
+  }
+  const b = hexToBytes(lg.data || '0x');
+  if (b.length < 88) return null;
+  return {
+    matchId: readBeU64Number(b, 0),
+    homeTeam: readBeU64Number(b, 8),
+    awayTeam: readBeU64Number(b, 16),
+    scoreHome: readBeU64Number(b, 24),
+    scoreAway: readBeU64Number(b, 32),
+    pensHome: readBeU64Number(b, 40),
+    pensAway: readBeU64Number(b, 48),
+    vrfChainRoot: bytesToHex(b.slice(56, 88)),
+    blockNumber: parseHexIntSafe(lg.blockNumber),
+    transactionIndex: parseHexIntSafe(lg.transactionIndex),
+    logIndex: parseHexIntSafe(lg.logIndex),
+    transactionHash: String(lg.transactionHash || ''),
+  };
+}
+
+export function decodeWorldCupCompletedLog(lg) {
+  if (!lg || String(lg.topics?.[0] || '').toLowerCase() !== LEXI_WORLD_CUP_TOPICS.WorldCupCompleted) {
+    return null;
+  }
+  const b = hexToBytes(lg.data || '0x');
+  if (b.length < 64) return null;
+  return {
+    seasonId: readBeU64Number(b, 0),
+    championTeam: readBeU64Number(b, 8),
+    runnerUpTeam: readBeU64Number(b, 16),
+    finalMatchId: readBeU64Number(b, 24),
+    vrfChainRoot: bytesToHex(b.slice(32, 64)),
+    blockNumber: parseHexIntSafe(lg.blockNumber),
+    transactionIndex: parseHexIntSafe(lg.transactionIndex),
+    logIndex: parseHexIntSafe(lg.logIndex),
+    transactionHash: String(lg.transactionHash || ''),
+  };
+}
+
+function koWinnerOfMatch(m) {
+  if (!m) return 0xff;
+  if (m.scoreHome > m.scoreAway) return m.homeTeam;
+  if (m.scoreAway > m.scoreHome) return m.awayTeam;
+  return m.pensHome >= m.pensAway ? m.homeTeam : m.awayTeam;
+}
+
+function selectGroupSubsequence24(grpCand, seasonId) {
+  if (grpCand.length <= 24) return grpCand;
+  const expectedVenues = Array.from({ length: 24 }, (_, idx) => (idx + seasonId * 3) % 16);
+  // Dynamic programming to pick the highest-matching 24-element subsequence in chronological order
+  const n = grpCand.length;
+  const k = 24;
+  const dp = Array.from({ length: k + 1 }, () => new Int32Array(n + 1).fill(-1_000_000));
+  const take = Array.from({ length: k + 1 }, () => new Uint8Array(n + 1));
+  for (let j = 0; j <= n; j++) dp[0][j] = 0;
+  for (let i = 1; i <= k; i++) {
+    for (let j = i; j <= n; j++) {
+      const skipScore = dp[i][j - 1];
+      const matchBonus = grpCand[j - 1].venueId === expectedVenues[i - 1] ? 10 : 1;
+      const pickScore = dp[i - 1][j - 1] + matchBonus;
+      if (pickScore >= skipScore) {
+        dp[i][j] = pickScore;
+        take[i][j] = 1;
+      } else {
+        dp[i][j] = skipScore;
+      }
+    }
+  }
+  const chosen = [];
+  let ci = k;
+  let cj = n;
+  while (ci > 0 && cj > 0) {
+    if (take[ci][cj]) {
+      chosen.push(grpCand[cj - 1]);
+      ci--;
+    }
+    cj--;
+  }
+  chosen.reverse();
+  return chosen.length === 24 ? chosen : grpCand.slice(0, 24);
+}
+
+/**
+ * Reconstructs every completed World Cup edition (`Season #1..#N`) — including full Knockout
+ * Bracket (`QF1..QF4`, `SF1..SF2`, `World Cup Final`), 24 Group Stage fixtures (`Groups A–D`),
+ * 16 drawn nation standings, penalty shootouts, and Champion's Road to Glory — purely from
+ * indexed HFS Event Logs (`WorldCupCompleted`, `MatchFinalized`, `MatchStarted`), with zero
+ * unbounded WASM contract storage growth.
+ */
+export function reconstructPastWorldCupsFromLogs(logs = [], { currentTournament = null } = {}) {
+  const startedByMatch = new Map();
+  const finalizedByMatch = new Map();
+  const completedBySeason = new Map();
+
+  for (const lg of logs || []) {
+    const ms = decodeMatchStartedLog(lg);
+    if (ms && ms.matchId > 0) {
+      startedByMatch.set(ms.matchId, ms);
+      continue;
+    }
+    const mf = decodeMatchFinalizedLog(lg);
+    if (mf && mf.matchId > 0) {
+      finalizedByMatch.set(mf.matchId, mf);
+      continue;
+    }
+    const wc = decodeWorldCupCompletedLog(lg);
+    if (wc && wc.seasonId > 0) {
+      completedBySeason.set(wc.seasonId, wc);
+    }
+  }
+
+  const allFinalized = Array.from(finalizedByMatch.values())
+    .sort((a, b) => a.matchId - b.matchId)
+    .map((m) => {
+      const st = startedByMatch.get(m.matchId);
+      const venueId = st ? st.venueId : 5;
+      return {
+        ...m,
+        venueId,
+        venue: VENUES_2026[venueId % 16] || VENUES_2026[5],
+        startedBlock: st?.blockNumber || 0,
+      };
+    });
+
+  const completedList = Array.from(completedBySeason.values()).sort((a, b) => a.seasonId - b.seasonId);
+  const seasons = [];
+  let prevFinalMatchId = 0;
+
+  for (const wc of completedList) {
+    const seasonId = wc.seasonId;
+    const cand = allFinalized.filter(
+      (m) => m.matchId > prevFinalMatchId && m.matchId <= wc.finalMatchId
+    );
+    prevFinalMatchId = Math.max(prevFinalMatchId, wc.finalMatchId);
+
+    let seasonMatches31 = null;
+    if (cand.length === 31) {
+      seasonMatches31 = cand;
+    } else if (cand.length > 31) {
+      // Backward-chain exact 7 Knockout ties from Final -> SF2/SF1 -> QF4..QF1 (filtering out any Exhibition matches!)
+      const ko = new Array(7).fill(null);
+      const findLatestBefore = (upperIdx, winnerTeam, prefVenue) => {
+        for (let pass = 0; pass < 2; pass++) {
+          for (let i = upperIdx - 1; i >= 0; i--) {
+            const m = cand[i];
+            if (koWinnerOfMatch(m) !== winnerTeam) continue;
+            if (pass === 0 && prefVenue != null && m.venueId !== prefVenue) continue;
+            return i;
+          }
+        }
+        return Math.max(0, upperIdx - 1);
+      };
+
+      let idxFinal = cand.findIndex((m) => m.matchId === wc.finalMatchId);
+      if (idxFinal < 0) idxFinal = cand.length - 1;
+      ko[6] = cand[idxFinal];
+
+      const idxSf2 = findLatestBefore(idxFinal, ko[6].awayTeam, 9);
+      ko[5] = cand[idxSf2];
+      const idxSf1 = findLatestBefore(idxSf2, ko[6].homeTeam, 7);
+      ko[4] = cand[idxSf1];
+
+      const idxQf4 = findLatestBefore(idxSf1, ko[5].awayTeam, 15);
+      ko[3] = cand[idxQf4];
+      const idxQf3 = findLatestBefore(idxQf4, ko[5].homeTeam, 8);
+      ko[2] = cand[idxQf3];
+      const idxQf2 = findLatestBefore(idxQf3, ko[4].awayTeam, 14);
+      ko[1] = cand[idxQf2];
+      const idxQf1 = findLatestBefore(idxQf2, ko[4].homeTeam, 6);
+      ko[0] = cand[idxQf1];
+
+      const grpCand = cand.slice(0, idxQf1);
+      const grp24 = selectGroupSubsequence24(grpCand, seasonId);
+      if (grp24.length === 24 && ko.every(Boolean)) {
+        seasonMatches31 = [...grp24, ...ko];
+      }
+    }
+
+    const KO_STAGE_CODES = [4, 4, 4, 4, 5, 5, 7];
+    const KO_TIE_INDICES = [0, 1, 2, 3, 0, 1, 0];
+    const fixtures = [];
+
+    if (seasonMatches31 && seasonMatches31.length === 31) {
+      for (let f = 0; f < 31; f++) {
+        const m = seasonMatches31[f];
+        const isGroup = f < 24;
+        const stageCode = isGroup ? 1 : KO_STAGE_CODES[f - 24];
+        const groupOrTie = isGroup ? Math.floor((f % 8) / 2) : KO_TIE_INDICES[f - 24];
+        const winnerTeam = isGroup
+          ? m.scoreHome > m.scoreAway
+            ? m.homeTeam
+            : m.scoreAway > m.scoreHome
+            ? m.awayTeam
+            : 0xff
+          : koWinnerOfMatch(m);
+        const venueId = m.venueId ?? (isGroup ? (f + seasonId * 3) % 16 : 5);
+        fixtures.push({
+          fixtureIdx: f,
+          matchNumber: f + 1,
+          stageCode,
+          stageLabel: STAGE_LABELS[stageCode] || 'Match',
+          status: 2, // Finished
+          groupOrTie,
+          homeTeam: m.homeTeam,
+          awayTeam: m.awayTeam,
+          venueId,
+          venue: VENUES_2026[venueId % 16] || VENUES_2026[5],
+          scoreHome: m.scoreHome,
+          scoreAway: m.scoreAway,
+          pensHome: m.pensHome,
+          pensAway: m.pensAway,
+          winnerTeam,
+          matchId: m.matchId,
+          completedBlock: m.blockNumber,
+          vrfChainRoot: m.vrfChainRoot,
+        });
+      }
+    } else if (cand.length > 0) {
+      // Partial fallback if logs started mid-season: still populate available KO ties ending at Final
+      const tail = cand.slice(-7);
+      const padOffset = 31 - tail.length;
+      for (let k = 0; k < tail.length; k++) {
+        const f = padOffset + k;
+        const m = tail[k];
+        const stageCode = f < 24 ? 1 : KO_STAGE_CODES[f - 24];
+        const groupOrTie = f < 24 ? Math.floor((f % 8) / 2) : KO_TIE_INDICES[f - 24];
+        fixtures.push({
+          fixtureIdx: f,
+          matchNumber: f + 1,
+          stageCode,
+          stageLabel: STAGE_LABELS[stageCode] || 'Match',
+          status: 2,
+          groupOrTie,
+          homeTeam: m.homeTeam,
+          awayTeam: m.awayTeam,
+          venueId: m.venueId ?? 5,
+          venue: m.venue || VENUES_2026[5],
+          scoreHome: m.scoreHome,
+          scoreAway: m.scoreAway,
+          pensHome: m.pensHome,
+          pensAway: m.pensAway,
+          winnerTeam: f < 24 && m.scoreHome === m.scoreAway ? 0xff : koWinnerOfMatch(m),
+          matchId: m.matchId,
+          completedBlock: m.blockNumber,
+          vrfChainRoot: m.vrfChainRoot,
+        });
+      }
+    }
+
+    const groupFixtures = fixtures.filter((fx) => fx.fixtureIdx < 24);
+    const quarterFinals = [24, 25, 26, 27].map(
+      (idx) => fixtures.find((fx) => fx.fixtureIdx === idx) || null
+    );
+    const semiFinals = [28, 29].map(
+      (idx) => fixtures.find((fx) => fx.fixtureIdx === idx) || null
+    );
+    const finalMatch = fixtures.find((fx) => fx.fixtureIdx === 30) || null;
+
+    // Reconstruct exact 16-nation Group A–D standings & exact Top-2 qualifiers from QF1..QF4
+    const teamsById = new Map();
+    if (groupFixtures.length === 24) {
+      for (let g = 0; g < 4; g++) {
+        const m0 = groupFixtures[g * 2];
+        const m1 = groupFixtures[g * 2 + 1];
+        const potTeams = [m0.homeTeam, m0.awayTeam, m1.homeTeam, m1.awayTeam];
+        potTeams.forEach((tid, potIdx) => {
+          teamsById.set(tid, {
+            teamId: tid,
+            groupIdx: g,
+            groupLetter: String.fromCharCode(65 + g),
+            pot: potIdx + 1,
+            played: 0,
+            won: 0,
+            drawn: 0,
+            lost: 0,
+            gf: 0,
+            ga: 0,
+            gd: 0,
+            pts: 0,
+            rank: potIdx + 1,
+            qualified: false,
+          });
+        });
+      }
+
+      for (const gfx of groupFixtures) {
+        const th = teamsById.get(gfx.homeTeam);
+        const ta = teamsById.get(gfx.awayTeam);
+        if (th) {
+          th.played++;
+          th.gf += gfx.scoreHome;
+          th.ga += gfx.scoreAway;
+          th.gd = th.gf - th.ga;
+          if (gfx.scoreHome > gfx.scoreAway) {
+            th.won++;
+            th.pts += 3;
+          } else if (gfx.scoreHome === gfx.scoreAway) {
+            th.drawn++;
+            th.pts += 1;
+          } else {
+            th.lost++;
+          }
+        }
+        if (ta) {
+          ta.played++;
+          ta.gf += gfx.scoreAway;
+          ta.ga += gfx.scoreHome;
+          ta.gd = ta.gf - ta.ga;
+          if (gfx.scoreAway > gfx.scoreHome) {
+            ta.won++;
+            ta.pts += 3;
+          } else if (gfx.scoreAway === gfx.scoreHome) {
+            ta.drawn++;
+            ta.pts += 1;
+          } else {
+            ta.lost++;
+          }
+        }
+      }
+
+      // Pin exact Top-2 group winners & runners-up from Quarter-Final seeding (`QF1: 1A v 2B`, `QF2: 1C v 2D`, `QF3: 1B v 2A`, `QF4: 1D v 2C`)
+      const exactRank1 = [
+        quarterFinals[0]?.homeTeam,
+        quarterFinals[2]?.homeTeam,
+        quarterFinals[1]?.homeTeam,
+        quarterFinals[3]?.homeTeam,
+      ];
+      const exactRank2 = [
+        quarterFinals[2]?.awayTeam,
+        quarterFinals[0]?.awayTeam,
+        quarterFinals[3]?.awayTeam,
+        quarterFinals[1]?.awayTeam,
+      ];
+
+      for (let g = 0; g < 4; g++) {
+        const grpRows = Array.from(teamsById.values()).filter((t) => t.groupIdx === g);
+        const r1 = exactRank1[g];
+        const r2 = exactRank2[g];
+        const rest = grpRows
+          .filter((t) => t.teamId !== r1 && t.teamId !== r2)
+          .sort((a, b) => b.pts - a.pts || b.gd - a.gd || b.gf - a.gf || a.teamId - b.teamId);
+        const ordered = [
+          grpRows.find((t) => t.teamId === r1),
+          grpRows.find((t) => t.teamId === r2),
+          ...rest,
+        ].filter(Boolean);
+        ordered.forEach((row, idx) => {
+          row.rank = idx + 1;
+          row.qualified = idx < 2;
+        });
+      }
+    }
+
+    const sf1Loser =
+      semiFinals[0]
+        ? semiFinals[0].winnerTeam === semiFinals[0].homeTeam
+          ? semiFinals[0].awayTeam
+          : semiFinals[0].homeTeam
+        : 0xff;
+    const sf2Loser =
+      semiFinals[1]
+        ? semiFinals[1].winnerTeam === semiFinals[1].homeTeam
+          ? semiFinals[1].awayTeam
+          : semiFinals[1].homeTeam
+        : 0xff;
+
+    const totalGoals = fixtures.reduce((acc, fx) => acc + fx.scoreHome + fx.scoreAway, 0);
+    const shootoutCount = fixtures.filter((fx) => (fx.pensHome || 0) + (fx.pensAway || 0) > 0).length;
+
+    const championPath = [
+      ...quarterFinals.filter((fx) => fx && (fx.homeTeam === wc.championTeam || fx.awayTeam === wc.championTeam)),
+      ...semiFinals.filter((fx) => fx && (fx.homeTeam === wc.championTeam || fx.awayTeam === wc.championTeam)),
+      ...(finalMatch ? [finalMatch] : []),
+    ];
+
+    seasons.push({
+      seasonId,
+      isCompleted: true,
+      completedBlock: wc.blockNumber,
+      completedTxHash: wc.transactionHash,
+      vrfChainRoot: wc.vrfChainRoot,
+      finalMatchId: wc.finalMatchId,
+      championTeam: wc.championTeam,
+      runnerUpTeam: wc.runnerUpTeam,
+      semiLoser1: sf1Loser,
+      semiLoser2: sf2Loser,
+      finalScoreHome: finalMatch ? finalMatch.scoreHome : 0,
+      finalScoreAway: finalMatch ? finalMatch.scoreAway : 0,
+      finalPensHome: finalMatch ? finalMatch.pensHome : 0,
+      finalPensAway: finalMatch ? finalMatch.pensAway : 0,
+      finalHomeTeam: finalMatch ? finalMatch.homeTeam : wc.championTeam,
+      finalAwayTeam: finalMatch ? finalMatch.awayTeam : wc.runnerUpTeam,
+      totalMatches: fixtures.length,
+      totalGoals,
+      goalsPerMatch: fixtures.length > 0 ? Number((totalGoals / fixtures.length).toFixed(2)) : 0,
+      shootoutCount,
+      teams: Array.from(teamsById.values()),
+      fixtures,
+      groupFixtures,
+      quarterFinals,
+      semiFinals,
+      finalMatch,
+      championPath,
+    });
+  }
+
+  // Merge any ring-buffer `currentTournament.champions` fallback if logs were unavailable
+  if (currentTournament?.champions?.length) {
+    const known = new Set(seasons.map((s) => s.seasonId));
+    for (const ch of currentTournament.champions) {
+      if (ch.seasonId > 0 && !known.has(ch.seasonId)) {
+        seasons.push({
+          seasonId: ch.seasonId,
+          isCompleted: true,
+          completedBlock: 0,
+          completedTxHash: '',
+          vrfChainRoot: '',
+          finalMatchId: ch.finalMatchId,
+          championTeam: ch.championTeam,
+          runnerUpTeam: ch.runnerUpTeam,
+          semiLoser1: ch.semiLoser1,
+          semiLoser2: ch.semiLoser2,
+          finalScoreHome: ch.scoreHome,
+          finalScoreAway: ch.scoreAway,
+          finalPensHome: ch.pensHome,
+          finalPensAway: ch.pensAway,
+          finalHomeTeam: ch.scoreHome > ch.scoreAway || (ch.scoreHome === ch.scoreAway && ch.pensHome >= ch.pensAway) ? ch.championTeam : ch.runnerUpTeam,
+          finalAwayTeam: ch.scoreHome > ch.scoreAway || (ch.scoreHome === ch.scoreAway && ch.pensHome >= ch.pensAway) ? ch.runnerUpTeam : ch.championTeam,
+          totalMatches: 31,
+          totalGoals: ch.scoreHome + ch.scoreAway,
+          goalsPerMatch: 0,
+          shootoutCount: ch.pensHome + ch.pensAway > 0 ? 1 : 0,
+          teams: [],
+          fixtures: [],
+          groupFixtures: [],
+          quarterFinals: [null, null, null, null],
+          semiFinals: [null, null],
+          finalMatch: {
+            fixtureIdx: 30,
+            matchNumber: 31,
+            stageCode: 7,
+            stageLabel: STAGE_LABELS[7],
+            status: 2,
+            groupOrTie: 0,
+            homeTeam: ch.scoreHome > ch.scoreAway || (ch.scoreHome === ch.scoreAway && ch.pensHome >= ch.pensAway) ? ch.championTeam : ch.runnerUpTeam,
+            awayTeam: ch.scoreHome > ch.scoreAway || (ch.scoreHome === ch.scoreAway && ch.pensHome >= ch.pensAway) ? ch.runnerUpTeam : ch.championTeam,
+            venueId: (ch.seasonId & 1) === 0 ? 0 : 5,
+            venue: VENUES_2026[(ch.seasonId & 1) === 0 ? 0 : 5],
+            scoreHome: ch.scoreHome,
+            scoreAway: ch.scoreAway,
+            pensHome: ch.pensHome,
+            pensAway: ch.pensAway,
+            winnerTeam: ch.championTeam,
+            matchId: ch.finalMatchId,
+          },
+          championPath: [],
+        });
+      }
+    }
+  }
+
+  return seasons.sort((a, b) => b.seasonId - a.seasonId);
+}
+
 export const WorldCupPaperPoolAbi = Object.freeze({
   initialize: (idReg, pusdLedger, lwcAddr, escrowId) =>
     encodeAbi('initialize(address,address,address,address)', [
@@ -1227,6 +1727,13 @@ export class LexiWorldCupClient {
     this.pusdEscrowAddr = '';
     this._rosterCache = new Map();
     this._manifestLoaded = false;
+    this._archiveCache = {
+      key: '',
+      lastBlock: 0,
+      completedSeasons: -1,
+      logsByKey: new Map(),
+      seasons: [],
+    };
   }
 
   get rpcUrl() {
@@ -1348,6 +1855,83 @@ export class LexiWorldCupClient {
     return ids.map((id) => this._rosterCache.get(id)).filter(Boolean);
   }
 
+  async fetchTournamentArchive({ currentTournament = null, forceRefresh = false } = {}) {
+    await this.ensureResolved();
+    if (!this.contractAddr) return [];
+
+    const cacheKey = `${this.rpcUrl}|${this.contractAddr}`;
+    if (this._archiveCache.key !== cacheKey) {
+      this._archiveCache = {
+        key: cacheKey,
+        lastBlock: 0,
+        completedSeasons: -1,
+        logsByKey: new Map(),
+        seasons: [],
+      };
+    }
+
+    const expectedCompleted = Number(currentTournament?.completedSeasons ?? -1);
+    if (
+      !forceRefresh &&
+      expectedCompleted >= 0 &&
+      this._archiveCache.completedSeasons === expectedCompleted &&
+      this._archiveCache.seasons.length === expectedCompleted
+    ) {
+      return this._archiveCache.seasons;
+    }
+
+    if (expectedCompleted === 0 && !forceRefresh) {
+      this._archiveCache.completedSeasons = 0;
+      this._archiveCache.seasons = [];
+      return [];
+    }
+
+    try {
+      let cursor = Math.max(1, this._archiveCache.lastBlock || 1);
+      const topics = [
+        [
+          LEXI_WORLD_CUP_TOPICS.WorldCupCompleted,
+          LEXI_WORLD_CUP_TOPICS.MatchStarted,
+          LEXI_WORLD_CUP_TOPICS.MatchFinalized,
+        ],
+      ];
+
+      // Page cleanly through indexed CF_LOG_INDEX (`1,000` logs/page) so 100+ World Cup seasons work effortlessly
+      for (let page = 0; page < 24; page++) {
+        const batch = await slxNodeRpc(this.rpcUrl, 'eth_getLogs', [
+          {
+            fromBlock: `0x${cursor.toString(16)}`,
+            toBlock: 'latest',
+            address: this.contractAddr,
+            topics,
+          },
+        ]);
+        const arr = Array.isArray(batch) ? batch : [];
+        let maxBlk = cursor;
+        for (const lg of arr) {
+          const blk = parseHexIntSafe(lg.blockNumber);
+          if (blk > maxBlk) maxBlk = blk;
+          const uid = `${lg.transactionHash || ''}:${parseHexIntSafe(lg.logIndex)}:${blk}`;
+          this._archiveCache.logsByKey.set(uid, lg);
+        }
+        this._archiveCache.lastBlock = Math.max(this._archiveCache.lastBlock, maxBlk);
+        if (arr.length < 1000 || maxBlk <= cursor) break;
+        cursor = maxBlk;
+      }
+
+      const seasons = reconstructPastWorldCupsFromLogs(
+        Array.from(this._archiveCache.logsByKey.values()),
+        { currentTournament }
+      );
+      this._archiveCache.seasons = seasons;
+      this._archiveCache.completedSeasons =
+        expectedCompleted >= 0 ? expectedCompleted : seasons.length;
+      return seasons;
+    } catch (_) {
+      return reconstructPastWorldCupsFromLogs([], { currentTournament });
+    }
+  }
+
   async fetchLiveBundle(requestedMatchId = 0, forecasterAddr = '', identityAddr = '') {
     await this.ensureResolved();
     if (!this.contractAddr) return null;
@@ -1447,6 +2031,11 @@ export class LexiWorldCupClient {
       awayRoster = applyDynamicsToRoster(aRos, nationDynamics[match.awayTeam]);
     }
 
+    const tournament = decodeTournamentStateHex(tournHex);
+    const pastWorldCups = await this.fetchTournamentArchive({ currentTournament: tournament }).catch(
+      () => []
+    );
+
     return {
       contractAddr: this.contractAddr,
       vrfBeaconAddr: this.vrfBeaconAddr,
@@ -1465,7 +2054,8 @@ export class LexiWorldCupClient {
       awayRoster,
       nationDynamics,
       standings: decodeGroupStandingsHex(standingsHex),
-      tournament: decodeTournamentStateHex(tournHex),
+      tournament,
+      pastWorldCups,
     };
   }
 
