@@ -353,11 +353,14 @@ export function decodeWeatherIndemnityLog(lg) {
   };
 }
 
-// ─── Incremental 140-Block Window Log Scanner ────────────────────────────────
+// ─── Validator-Indexed (`slx_getIdentityLogs`) + Fallback Log Scanner ────────
 
 async function scanDomainLogsIncrementally({
   cacheKey,
   rpcUrl,
+  myId = '',
+  indexedTopic0s = [],
+  indexedAddresses = [],
   buildQueriesForWindow,
   maxInitialSpan = 300,
   scanOlderBlocks = 0,
@@ -371,6 +374,72 @@ async function scanDomainLogsIncrementally({
       logsByKey: new Map(),
     };
     _domainScanCache.set(cacheKey, st);
+  }
+
+  const ingestLogs = (arr) => {
+    for (const lg of arr || []) {
+      if (!lg?.transactionHash) continue;
+      const dedupKey = `${String(lg.transactionHash).toLowerCase()}:${parseHexNum(lg.logIndex)}`;
+      st.logsByKey.set(dedupKey, lg);
+    }
+  };
+
+  // Primary Fast Path: Validator RocksDB `CF_LOG_INDEX` (`slx_getIdentityLogs`) — scans Block #1..latest in <2ms!
+  if (myId && myId !== ZERO_ADDR) {
+    const baseFilter = {
+      identity: myId,
+      limit: 600,
+      ...(indexedTopic0s?.length ? { topic0s: indexedTopic0s } : {}),
+      ...(indexedAddresses?.length ? { addresses: indexedAddresses } : {}),
+    };
+
+    if (st.highestScannedBlock <= 0) {
+      const idxRes = await slxNodeRpc(rpcUrl, 'slx_getIdentityLogs', [
+        { ...baseFilter, fromBlock: '0x1', toBlock: 'latest' },
+      ]).catch(() => null);
+      if (idxRes && idxRes.indexed === true && Array.isArray(idxRes.logs)) {
+        ingestLogs(idxRes.logs);
+        const latestBlk = parseHexNum(idxRes.latestBlock) || 1;
+        st.highestScannedBlock = latestBlk;
+        st.lowestScannedBlock =
+          idxRes.hasMore && idxRes.nextToBlock
+            ? Math.max(2, parseHexNum(idxRes.nextToBlock) + 1)
+            : 1;
+        return st;
+      }
+    } else {
+      const newRes = await slxNodeRpc(rpcUrl, 'slx_getIdentityLogs', [
+        {
+          ...baseFilter,
+          fromBlock: '0x' + (st.highestScannedBlock + 1).toString(16),
+          toBlock: 'latest',
+        },
+      ]).catch(() => null);
+      if (newRes && newRes.indexed === true && Array.isArray(newRes.logs)) {
+        ingestLogs(newRes.logs);
+        const latestBlk = parseHexNum(newRes.latestBlock);
+        if (latestBlk > st.highestScannedBlock) {
+          st.highestScannedBlock = latestBlk;
+        }
+        if (scanOlderBlocks > 0 && st.lowestScannedBlock > 1) {
+          const olderRes = await slxNodeRpc(rpcUrl, 'slx_getIdentityLogs', [
+            {
+              ...baseFilter,
+              fromBlock: '0x1',
+              toBlock: '0x' + (st.lowestScannedBlock - 1).toString(16),
+            },
+          ]).catch(() => null);
+          if (olderRes && olderRes.indexed === true && Array.isArray(olderRes.logs)) {
+            ingestLogs(olderRes.logs);
+            st.lowestScannedBlock =
+              olderRes.hasMore && olderRes.nextToBlock
+                ? Math.max(2, parseHexNum(olderRes.nextToBlock) + 1)
+                : 1;
+          }
+        }
+        return st;
+      }
+    }
   }
 
   const tipHex = await slxNodeRpc(rpcUrl, 'eth_blockNumber', []);
@@ -573,6 +642,21 @@ export async function fetchCrossDexLifecycleHistory({
   const scanState = await scanDomainLogsIncrementally({
     cacheKey: `dex|${String(rpcUrl || '').toLowerCase()}|${cleanMyId}`,
     rpcUrl,
+    myId: cleanMyId,
+    indexedTopic0s: [
+      DOMAIN_LIFECYCLE_TOPICS.DEX_ORDER_PLACED,
+      DOMAIN_LIFECYCLE_TOPICS.DEX_ORDER_FILLED,
+      DOMAIN_LIFECYCLE_TOPICS.DEX_ORDER_CANCELLED,
+      DOMAIN_LIFECYCLE_TOPICS.SC_AUCTION_BUY_CLEARED,
+      DOMAIN_LIFECYCLE_TOPICS.SC_AUCTION_BUY_REFUNDED,
+      DOMAIN_LIFECYCLE_TOPICS.SC_SHARE_BUYBACK_EXECUTED,
+      DOMAIN_LIFECYCLE_TOPICS.AUTH_BUY_ORDER_PLACED,
+      DOMAIN_LIFECYCLE_TOPICS.AUTH_BUY_ORDER_CANCELLED,
+      DOMAIN_LIFECYCLE_TOPICS.SC_ESOP_OPTIONS_EXERCISED,
+      DOMAIN_LIFECYCLE_TOPICS.AL_AUCTION_BUYER_FILLED,
+      DOMAIN_LIFECYCLE_TOPICS.AL_AUCTION_SELLER_FILLED,
+      DOMAIN_LIFECYCLE_TOPICS.SC_ISSUANCE_SHARES_CLAIMED,
+    ],
     scanOlderBlocks,
     forceFull,
     buildQueriesForWindow: (fromBlock, toBlock) => [
@@ -1153,6 +1237,15 @@ export async function fetchWorldCupCrossMatchHistory({
   const scanState = await scanDomainLogsIncrementally({
     cacheKey: `lwc|${String(rpcUrl || '').toLowerCase()}|${cleanMyId}|${cleanLwc}`,
     rpcUrl,
+    myId: cleanMyId,
+    indexedAddresses: [cleanPool, cleanBx].filter(Boolean),
+    indexedTopic0s: [
+      DOMAIN_LIFECYCLE_TOPICS.WC_POOL_ALLOC_PLACED,
+      DOMAIN_LIFECYCLE_TOPICS.WC_POOL_ALLOC_SETTLED,
+      DOMAIN_LIFECYCLE_TOPICS.BX_ORDER_PLACED,
+      DOMAIN_LIFECYCLE_TOPICS.BX_ORDER_CANCELLED,
+      DOMAIN_LIFECYCLE_TOPICS.BX_PAYOUT_CLAIMED,
+    ],
     scanOlderBlocks,
     forceFull,
     buildQueriesForWindow: (fromBlock, toBlock) => {
@@ -1733,6 +1826,13 @@ export async function fetchEventExchangeLifecycleHistory({
   const scanState = await scanDomainLogsIncrementally({
     cacheKey: `bx|${String(rpcUrl || '').toLowerCase()}|${cleanMyId}|${cleanBx}`,
     rpcUrl,
+    myId: cleanMyId,
+    indexedAddresses: [cleanBx].filter(Boolean),
+    indexedTopic0s: [
+      DOMAIN_LIFECYCLE_TOPICS.BX_ORDER_PLACED,
+      DOMAIN_LIFECYCLE_TOPICS.BX_ORDER_CANCELLED,
+      DOMAIN_LIFECYCLE_TOPICS.BX_PAYOUT_CLAIMED,
+    ],
     scanOlderBlocks,
     forceFull,
     buildQueriesForWindow: (fromBlock, toBlock) => [
@@ -1950,6 +2050,13 @@ export async function fetchWeatherLifecycleHistory({
   const scanState = await scanDomainLogsIncrementally({
     cacheKey: `wx|${String(rpcUrl || '').toLowerCase()}|${cleanMyId}|${cleanWx}`,
     rpcUrl,
+    myId: cleanMyId,
+    indexedAddresses: [cleanWx].filter(Boolean),
+    indexedTopic0s: [
+      DOMAIN_LIFECYCLE_TOPICS.WX_ORDER_PLACED,
+      DOMAIN_LIFECYCLE_TOPICS.WX_ORDER_CANCELLED,
+      DOMAIN_LIFECYCLE_TOPICS.WX_INDEMNITY_PAID,
+    ],
     scanOlderBlocks,
     forceFull,
     buildQueriesForWindow: (fromBlock, toBlock) => [

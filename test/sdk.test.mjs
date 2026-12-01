@@ -2200,6 +2200,8 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
   });
   assert.ok(renderedBlotter.includes('Order #4 Fulfilled'));
   assert.ok(!renderedBlotter.includes('Order #1 • BUY NVDAX-EQ'));
+  // When `slx_getIdentityLogs` indexes from Genesis Block #1 (`lowestScannedBlock === 1`), no older-blocks pager is needed:
+  assert.ok(!renderedBlotter.includes('data-blotter-scan-older'));
 }
 
 console.log('✅ @superlexicon/sdk unit test suite passed (27/27 test groups)!');
