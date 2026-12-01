@@ -1128,6 +1128,7 @@ function wcPoolMarketLabel(marketCode, homeCode, awayCode) {
 
 function wcLegLabel(leg, homeCode, awayCode) {
   if (leg === LWC_MARKET_LEGS.HOME_WIN_90) return `${homeCode} 90m Win`;
+  if (leg === LWC_MARKET_LEGS.DRAW_90) return `${homeCode}–${awayCode} 90m Draw`;
   if (leg === LWC_MARKET_LEGS.AWAY_WIN_90) return `${awayCode} 90m Win`;
   if (leg === LWC_MARKET_LEGS.OVER_25_90) return `3+ Goals (90m)`;
   if (leg === LWC_MARKET_LEGS.HOME_ADVANCE) return `🏆 ${homeCode} To Advance`;
@@ -1223,6 +1224,7 @@ export async function fetchWorldCupCrossMatchHistory({
   const minMid = 1;
   const allLegs = [
     LWC_MARKET_LEGS.HOME_WIN_90,
+    LWC_MARKET_LEGS.DRAW_90,
     LWC_MARKET_LEGS.AWAY_WIN_90,
     LWC_MARKET_LEGS.OVER_25_90,
     LWC_MARKET_LEGS.HOME_ADVANCE,

@@ -33,10 +33,12 @@ import { slxWaitForReceipt } from './events.js';
 import { fetchRegisteredHfsByType } from './identity.js';
 
 export const EVENT_ORACLE_CODE_HASH =
-  '0x26ba0e487f9de99e4fac87b7ecf37a3decada296e973e14bd8e8ad04057ca453';
+  '0x5f3110cbd148e7d64357ab45e1c57804b5df233d7eb788e088517d3ff1caa814';
 
 export const BETTING_EXCHANGE_CODE_HASH =
-  '0x6152ae4f67529df38b5884c3699f540b42603540639a3165b4f242c931662442';
+  '0xdfb99e543d22b67cc1775f85d678b5ee30f8c9f33e2c65b623e1de50f979e56b';
+
+export const ORDER_FLAG_KEEP_IN_PLAY = 1;
 
 export const LOT_PAYOUT_UNITS = 10_000; // $1.00 per contract lot (4 ledger decimals)
 export const PRICE_MIN_BPS = 100; // 1.00% ($0.0100)
@@ -93,9 +95,11 @@ export const BETTING_EXCHANGE_TOPICS = Object.freeze({
   ),
   MARKET_SETTLED: eventTopic('BetMarketSettled(bytes32,uint8,uint64,uint64)'),
   PAYOUT_CLAIMED: eventTopic('BetPayoutDistributed(bytes32,address,uint8,uint64)'),
+  SHOCK_SWEPT: eventTopic('BetMarketShockSwept(bytes32,uint64,uint64,uint64)'),
   ORACLE_PROB_UPDATED: eventTopic(
     'OracleProbabilityUpdated(bytes32,address,uint64,uint64,uint64)'
   ),
+  ORACLE_MATERIAL_SHOCK: eventTopic('OracleMaterialShock(bytes32,address,uint64,uint64)'),
   ORACLE_FINALIZED: eventTopic('OracleEventFinalized(bytes32,uint64,uint64,uint64)'),
 });
 
@@ -215,6 +219,12 @@ export const EventOracleAbi = Object.freeze({
       ['uint64', BigInt(probBps)],
       ['bytes32', evidenceHash],
     ]),
+  reportMaterialShock: (eventId, shockKind, evidenceHash) =>
+    encodeAbi('reportMaterialShock(bytes32,uint64,bytes32)', [
+      ['bytes32', eventId],
+      ['uint64', BigInt(shockKind)],
+      ['bytes32', evidenceHash],
+    ]),
   submitOutcomeVote: (eventId, outcome, proofHash) =>
     encodeAbi('submitOutcomeVote(bytes32,uint64,bytes32)', [
       ['bytes32', eventId],
@@ -225,6 +235,8 @@ export const EventOracleAbi = Object.freeze({
     encodeAbi('finalizeEventOutcome(bytes32)', [['bytes32', eventId]]),
   getEventVerification: (eventId) =>
     encodeAbi('getEventVerification(bytes32)', [['bytes32', eventId]]),
+  getEventShockBlock: (eventId) =>
+    encodeAbi('getEventShockBlock(bytes32)', [['bytes32', eventId]]),
   getEventDetails: (eventId) =>
     encodeAbi('getEventDetails(bytes32)', [['bytes32', eventId]]),
   getEventsSlice: (offset = 0, limit = 24) =>
@@ -235,6 +247,106 @@ export const EventOracleAbi = Object.freeze({
   bondLedger: () => encodeAbi('bondLedger()', []),
   bondEscrowIdentity: () => encodeAbi('bondEscrowIdentity()', []),
 });
+
+export const CB_REASONS = Object.freeze({
+  NONE: 0,
+  PRICE_CRASH_DOWN: 1,
+  PRICE_SPIKE_UP: 2,
+  GOVERNANCE_EMERGENCY: 3,
+  MATCH_GOAL: 4,
+  MATCH_RED_CARD: 5,
+  MATCH_PENALTY: 6,
+  ORACLE_JUMP: 7,
+});
+
+export const CB_REASON_LABELS = Object.freeze({
+  0: 'Normal (Armed)',
+  1: '📉 LULD Market Crash (-Band)',
+  2: '📈 LULD Volatility Spike (+Band)',
+  3: '🛑 Governance Emergency Halt',
+  4: '⚽ Match Shock: Goal Scored',
+  5: '🟥 Match Shock: Red Card',
+  6: '🎯 Match Shock: Penalty Kick',
+  7: '⚡ Oracle Consensus Jump',
+});
+
+export function formatCircuitBreakerReason(reasonCode) {
+  return CB_REASON_LABELS[Number(reasonCode || 0)] || `Circuit Breaker #${reasonCode}`;
+}
+
+export const DexCircuitBreakerAbi = Object.freeze({
+  dexAdmin: () => encodeAbi('dexAdmin()', []),
+  setDexAdmin: (newAdmin) => encodeAbi('setDexAdmin(address)', [['address', newAdmin]]),
+  getCircuitBreakerStatus: () => encodeAbi('getCircuitBreakerStatus()', []),
+  configureCircuitBreaker: (enabled, maxDropBps, maxSpikeBps, cooldownBlocks) =>
+    encodeAbi('configureCircuitBreaker(bool,uint64,uint64,uint64)', [
+      ['bool', Boolean(enabled)],
+      ['uint64', BigInt(maxDropBps)],
+      ['uint64', BigInt(maxSpikeBps)],
+      ['uint64', BigInt(cooldownBlocks)],
+    ]),
+  triggerCircuitBreaker: (cooldownBlocks = 0, reasonCode = 3) =>
+    encodeAbi('triggerCircuitBreaker(uint64,uint64)', [
+      ['uint64', BigInt(cooldownBlocks)],
+      ['uint64', BigInt(reasonCode)],
+    ]),
+  resumeTrading: () => encodeAbi('resumeTrading()', []),
+  resetCircuitBreakerAnchor: (newRefPrice) =>
+    encodeAbi('resetCircuitBreakerAnchor(uint64)', [['uint64', BigInt(newRefPrice)]]),
+});
+
+export function decodeCircuitBreakerStatusHex(hex) {
+  const b = decodeAbiBytesHex(hex);
+  if (!b || b.length < 72) {
+    return {
+      supported: false,
+      isHalted: false,
+      enabled: false,
+      manualHalt: false,
+      lastReason: 0,
+      lastReasonLabel: CB_REASON_LABELS[0],
+      maxDropBps: 0,
+      maxSpikeBps: 0,
+      cooldownBlocks: 0,
+      tripCount: 0,
+      currentBlock: 0,
+      lastTripBlock: 0,
+      haltUntilBlock: 0,
+      remainingBlocks: 0,
+      referencePrice: 0,
+      lastTriggerPrice: 0,
+      lastSweptOrders: 0,
+      lastExternalShockBlock: 0,
+    };
+  }
+  const currentBlock = Number(readU64BE(b, 16));
+  const haltUntilRaw = readU64BE(b, 32);
+  const isManualIndef = b[2] !== 0 && haltUntilRaw > 0xffffffffffffn;
+  const haltUntilBlock = isManualIndef ? 0 : Number(haltUntilRaw);
+  const lastReason = b[3];
+  return {
+    supported: true,
+    isHalted: b[0] !== 0,
+    enabled: b[1] !== 0,
+    manualHalt: b[2] !== 0,
+    lastReason,
+    lastReasonLabel: formatCircuitBreakerReason(lastReason),
+    maxDropBps: readU16BE(b, 4),
+    maxSpikeBps: readU16BE(b, 6),
+    cooldownBlocks:
+      ((b[8] << 24) >>> 0) + (b[9] << 16) + (b[10] << 8) + b[11],
+    tripCount:
+      ((b[12] << 24) >>> 0) + (b[13] << 16) + (b[14] << 8) + b[15],
+    currentBlock,
+    lastTripBlock: Number(readU64BE(b, 24)),
+    haltUntilBlock,
+    remainingBlocks: isManualIndef ? -1 : Math.max(0, haltUntilBlock - currentBlock),
+    referencePrice: Number(readU64BE(b, 40)),
+    lastTriggerPrice: Number(readU64BE(b, 48)),
+    lastSweptOrders: Number(readU64BE(b, 56)),
+    lastExternalShockBlock: Number(readU64BE(b, 64)),
+  };
+}
 
 export const BettingExchangeAbi = Object.freeze({
   initialize: (reg, hfsReg, quoteLedger, escrowId) =>
@@ -250,6 +362,19 @@ export const BettingExchangeAbi = Object.freeze({
       ['bytes32', eventId],
       ['address', oracleAddr],
     ]),
+  listEventMarketWithSource: (eventId, oracleAddr, shockSourceAddr, shockMatchId) =>
+    encodeAbi('listEventMarketWithSource(bytes32,address,address,uint64)', [
+      ['bytes32', eventId],
+      ['address', oracleAddr],
+      ['address', shockSourceAddr],
+      ['uint64', BigInt(shockMatchId)],
+    ]),
+  setMarketShockSource: (eventId, shockSourceAddr, shockMatchId) =>
+    encodeAbi('setMarketShockSource(bytes32,address,uint64)', [
+      ['bytes32', eventId],
+      ['address', shockSourceAddr],
+      ['uint64', BigInt(shockMatchId)],
+    ]),
   syncOracleProbability: (eventId) =>
     encodeAbi('syncOracleProbability(bytes32)', [['bytes32', eventId]]),
   placeBidByReturn: (eventId, minNetReturnBps, lots) =>
@@ -264,6 +389,20 @@ export const BettingExchangeAbi = Object.freeze({
       ['uint64', BigInt(maxNetReturnBps)],
       ['uint64', BigInt(lots)],
     ]),
+  placeBidByReturnWithFlags: (eventId, minNetReturnBps, lots, keepInPlay = false) =>
+    encodeAbi('placeBidByReturnWithFlags(bytes32,uint64,uint64,bool)', [
+      ['bytes32', eventId],
+      ['uint64', BigInt(minNetReturnBps)],
+      ['uint64', BigInt(lots)],
+      ['bool', Boolean(keepInPlay)],
+    ]),
+  placeAskByReturnWithFlags: (eventId, maxNetReturnBps, lots, keepInPlay = false) =>
+    encodeAbi('placeAskByReturnWithFlags(bytes32,uint64,uint64,bool)', [
+      ['bytes32', eventId],
+      ['uint64', BigInt(maxNetReturnBps)],
+      ['uint64', BigInt(lots)],
+      ['bool', Boolean(keepInPlay)],
+    ]),
   placeBid: (eventId, priceBps, lots) =>
     encodeAbi('placeBid(bytes32,uint64,uint64)', [
       ['bytes32', eventId],
@@ -275,6 +414,20 @@ export const BettingExchangeAbi = Object.freeze({
       ['bytes32', eventId],
       ['uint64', BigInt(priceBps)],
       ['uint64', BigInt(lots)],
+    ]),
+  placeBidWithFlags: (eventId, priceBps, lots, keepInPlay = false) =>
+    encodeAbi('placeBidWithFlags(bytes32,uint64,uint64,bool)', [
+      ['bytes32', eventId],
+      ['uint64', BigInt(priceBps)],
+      ['uint64', BigInt(lots)],
+      ['bool', Boolean(keepInPlay)],
+    ]),
+  placeAskWithFlags: (eventId, priceBps, lots, keepInPlay = false) =>
+    encodeAbi('placeAskWithFlags(bytes32,uint64,uint64,bool)', [
+      ['bytes32', eventId],
+      ['uint64', BigInt(priceBps)],
+      ['uint64', BigInt(lots)],
+      ['bool', Boolean(keepInPlay)],
     ]),
   sellBoughtWager: (eventId, minSalePriceBps, lots) =>
     encodeAbi('sellBoughtWager(bytes32,uint64,uint64)', [
@@ -306,6 +459,31 @@ export const BettingExchangeAbi = Object.freeze({
   escrowIdentity: () => encodeAbi('escrowIdentity()', []),
   identityRegistry: () => encodeAbi('identityRegistry()', []),
   hfsRegistry: () => encodeAbi('hfsRegistry()', []),
+  getMarketCircuitBreaker: (eventId) =>
+    encodeAbi('getMarketCircuitBreaker(bytes32)', [['bytes32', eventId]]),
+  getGlobalCircuitBreaker: () => encodeAbi('getGlobalCircuitBreaker()', []),
+  configureMarketCircuitBreaker: (eventId, enabled, maxDropBps, maxSpikeBps, cooldownBlocks) =>
+    encodeAbi('configureMarketCircuitBreaker(bytes32,bool,uint64,uint64,uint64)', [
+      ['bytes32', eventId],
+      ['bool', Boolean(enabled)],
+      ['uint64', BigInt(maxDropBps)],
+      ['uint64', BigInt(maxSpikeBps)],
+      ['uint64', BigInt(cooldownBlocks)],
+    ]),
+  triggerMarketCircuitBreaker: (eventId, cooldownBlocks = 0, reasonCode = 3) =>
+    encodeAbi('triggerMarketCircuitBreaker(bytes32,uint64,uint64)', [
+      ['bytes32', eventId],
+      ['uint64', BigInt(cooldownBlocks)],
+      ['uint64', BigInt(reasonCode)],
+    ]),
+  resumeMarketTrading: (eventId) =>
+    encodeAbi('resumeMarketTrading(bytes32)', [['bytes32', eventId]]),
+  triggerGlobalCircuitBreaker: (cooldownBlocks = 0, reasonCode = 3) =>
+    encodeAbi('triggerGlobalCircuitBreaker(uint64,uint64)', [
+      ['uint64', BigInt(cooldownBlocks)],
+      ['uint64', BigInt(reasonCode)],
+    ]),
+  resumeGlobalTrading: () => encodeAbi('resumeGlobalTrading()', []),
   identityExecute: (targetAddr, innerHex) =>
     encodeAbi('execute(address,bytes)', [
       ['address', targetAddr],
@@ -407,6 +585,13 @@ export function decodeReporterBondHex(hex) {
 }
 
 function decodeMarketSummaryRowBytes(b, off) {
+  const lastSweptShockBlock =
+    ((b[off + 60] << 24) >>> 0) +
+    (b[off + 61] << 16) +
+    (b[off + 62] << 8) +
+    b[off + 63];
+  const flagsByte = b[off + 7];
+  const cbReason = (flagsByte >> 4) & 0x0f;
   return {
     marketIdx: readU16BE(b, off),
     status: b[off + 2],
@@ -414,6 +599,11 @@ function decodeMarketSummaryRowBytes(b, off) {
     oracleReporterCount: b[off + 4],
     oracleQuorumM: b[off + 5],
     oracleStatus: b[off + 6],
+    hasShockGuard: (flagsByte & 0x01) !== 0,
+    cbHalted: (flagsByte & 0x02) !== 0,
+    cbReason,
+    cbReasonLabel: formatCircuitBreakerReason(cbReason),
+    lastSweptShockBlock,
     eventId: bytesToHex(b.slice(off + 8, off + 40)).toLowerCase(),
     oracleAddr: bytesToHex(b.slice(off + 40, off + 60)).toLowerCase(),
     oracleProbBps: Number(readU64BE(b, off + 64)),
@@ -486,6 +676,8 @@ export function decodeMarketSnapshotHex(hex) {
       orderId: Number(readU64BE(b, pos)),
       trader: bytesToHex(b.slice(pos + 8, pos + 28)).toLowerCase(),
       side: b[pos + 28],
+      flags: b[pos + 29],
+      keepInPlay: (b[pos + 29] & ORDER_FLAG_KEEP_IN_PLAY) !== 0,
       priceBps: Number(readU64BE(b, pos + 32)),
       remLots: Number(readU64BE(b, pos + 40)),
       closeLots: Number(readU64BE(b, pos + 48)),
@@ -533,6 +725,8 @@ export function decodeTraderPortfolioHex(hex) {
       orderId: Number(readU64BE(b, pos + 32)),
       side: b[pos + 40],
       status: b[pos + 41],
+      flags: b[pos + 42],
+      keepInPlay: (b[pos + 42] & ORDER_FLAG_KEEP_IN_PLAY) !== 0,
       priceBps: Number(readU64BE(b, pos + 48)),
       origLots: Number(readU64BE(b, pos + 56)),
       remLots: Number(readU64BE(b, pos + 64)),
@@ -579,18 +773,26 @@ export class BettingExchangeClient {
     if (!addr) return null;
     if (this.staticCfg && this.staticCfg.addr === addr) return this.staticCfg;
     const rpc = this.rpcUrlFn();
-    const [qHex, eHex, rHex, hHex] = await Promise.all([
+    const [qHex, eHex, rHex, hHex, lwcList] = await Promise.all([
       slxNodeRpc(rpc, 'eth_call', [{ to: addr, data: BettingExchangeAbi.quoteLedger() }, 'latest']),
       slxNodeRpc(rpc, 'eth_call', [{ to: addr, data: BettingExchangeAbi.escrowIdentity() }, 'latest']),
       slxNodeRpc(rpc, 'eth_call', [{ to: addr, data: BettingExchangeAbi.identityRegistry() }, 'latest']),
       slxNodeRpc(rpc, 'eth_call', [{ to: addr, data: BettingExchangeAbi.hfsRegistry() }, 'latest']),
+      fetchRegisteredHfsByType('LEXI_WORLD_CUP', { rpcUrl: rpc }).catch(() => []),
     ]);
+    const activeLwc = (lwcList || []).filter((x) => x.status === 1);
+    const chosenLwc =
+      activeLwc.length > 0 ? activeLwc[activeLwc.length - 1] : (lwcList || [])[lwcList.length - 1];
     this.staticCfg = {
       addr,
       quoteLedger: decodeAddrWord(qHex),
       escrowIdentity: decodeAddrWord(eHex),
       identityRegistry: decodeAddrWord(rHex),
       hfsRegistry: decodeAddrWord(hHex),
+      lexiWorldCupAddr:
+        chosenLwc?.primaryAddr && chosenLwc.primaryAddr !== ZERO_ADDR
+          ? chosenLwc.primaryAddr.toLowerCase()
+          : '',
     };
     return this.staticCfg;
   }
@@ -778,6 +980,7 @@ export class BettingExchangeClient {
           cfg.hfsRegistry,
           cfg.quoteLedger,
           cfg.escrowIdentity,
+          cfg.lexiWorldCupAddr,
           ...extraTargets,
         ]
           .filter((x) => x && x !== ZERO_ADDR)
@@ -805,7 +1008,7 @@ export class BettingExchangeClient {
     return { txHash, receipt: rcpt, identityAddr: myId };
   }
 
-  async triggerMatchMarket(wallet, eventId, oracleAddr = '') {
+  async triggerMatchMarket(wallet, eventId, oracleAddr = '', { extraTargets = [] } = {}) {
     const rpc = this.rpcUrlFn();
     const cfg = await this.ensureStaticConfig();
     if (!cfg) throw new Error('BettingExchange HFS address not resolved');
@@ -813,13 +1016,21 @@ export class BettingExchangeClient {
     const myEoa = computeAddress(myPriv);
     const nonce = BigInt(await slxNodeRpc(rpc, 'eth_getTransactionCount', [myEoa, 'latest']));
 
-    const targets = [
-      cfg.addr,
-      cfg.identityRegistry,
-      cfg.quoteLedger,
-      cfg.escrowIdentity,
-      oracleAddr,
-    ].filter((x) => x && x !== ZERO_ADDR);
+    const targets = Array.from(
+      new Set(
+        [
+          cfg.addr,
+          cfg.identityRegistry,
+          cfg.quoteLedger,
+          cfg.escrowIdentity,
+          cfg.lexiWorldCupAddr,
+          oracleAddr,
+          ...extraTargets,
+        ]
+          .filter((x) => x && x !== ZERO_ADDR)
+          .map((x) => x.toLowerCase())
+      )
+    );
 
     const signed = signOrderedLexiconTx({
       privateKey: myPriv,

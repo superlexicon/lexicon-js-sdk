@@ -2343,5 +2343,134 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
   assert.equal(s1.championPath.length, 3);
 }
 
-console.log('✅ @superlexicon/sdk unit test suite passed (28/28 test groups)!');
+// 29. v3.0 Generational Squad Roster, Scouting Fog-of-War, Cohort Event Logs & Shock-Guarded CLOB Flags
+{
+  const {
+    LEXI_WORLD_CUP_TOPICS,
+    LWC_MARKET_LEGS,
+    decodeNationRosterHex,
+    decodeSquadCohortEvolvedLog,
+    computeWorldCupMarketEventId,
+    BettingExchangeAbi,
+    decodeTraderPortfolioHex,
+  } = await import('../src/index.js');
+
+  assert.equal(LWC_MARKET_LEGS.DRAW_90, 'DRAW_90');
+  const drawEvId = computeWorldCupMarketEventId(
+    '0x1111111111111111111111111111111111111111',
+    12,
+    LWC_MARKET_LEGS.DRAW_90
+  );
+  assert.equal(drawEvId.length, 66);
+
+  // Build synthetic 868-byte v3.0 `getNationRoster` ABI payload
+  const raw = new Uint8Array(868);
+  const dv = new DataView(raw.buffer);
+  raw[0] = 8; // Brazil
+  raw[1] = 2; // Group C
+  dv.setUint16(2, 2048, false);
+  raw.set(utf8ToBytes('BRA'), 4);
+  raw.set(utf8ToBytes('Brazil'), 8);
+  raw.set(utf8ToBytes('Karlo Ancheloti'), 32);
+  // Player #0: Uncapped 18-yr-old Academy Wonderkid under Scouting Fog-of-War (`77–85`, `35%` confidence)
+  raw.set(utf8ToBytes('Caio Ribeiro'), 56);
+  dv.setUint16(56 + 24, 1 << 11, false); // ST
+  raw[56 + 26] = 16; // Poacher
+  raw[56 + 27] = 81; // scouted midpoint
+  raw[56 + 28] = 181;
+  raw[56 + 29] = 75;
+  raw[56 + 30] = 18;
+  raw[56 + 31] = 0;
+
+  dv.setUint16(632, 2045, false);
+  dv.setUint16(634, 2048, false);
+  dv.setUint16(636, 10120, false);
+  dv.setUint32(644, 3, false); // Generation #3
+  raw[648] = 31; // academy depth x10
+  raw[649] = 1; // Lusophone Pyramid
+
+  // v3 player #0 entry at offset 652
+  dv.setUint32(652, 1420, false); // playerUid
+  raw[652 + 4] = 77; // ovrLow
+  raw[652 + 5] = 85; // ovrHigh
+  raw[652 + 6] = 35; // confidence 35%
+  raw[652 + 7] = (4 << 4) | 0x06; // S+ tier + Wonderkid + AcademyGrad
+  dv.setUint16(652 + 8, 0, false); // 0 WC minutes
+  raw[652 + 10] = 0; // caps
+  raw[652 + 11] = 0; // goals
+
+  const abiWrap = new Uint8Array(64 + raw.length);
+  abiWrap[31] = 32;
+  new DataView(abiWrap.buffer).setUint32(60, raw.length, false);
+  abiWrap.set(raw, 64);
+
+  const ros = decodeNationRosterHex(bytesToHex(abiWrap));
+  assert.equal(ros.generationSeq, 3);
+  assert.equal(ros.cultureLabel, 'Lusophone Pyramid');
+  assert.equal(ros.wonderkidCount, 1);
+  assert.equal(ros.academyGradCount, 1);
+  assert.equal(ros.players[0].playerUid, 1420);
+  assert.equal(ros.players[0].isFullyScouted, false);
+  assert.equal(ros.players[0].ovrBandLabel, '77–85');
+  assert.equal(ros.players[0].scoutingConfidencePct, 35);
+  assert.equal(ros.players[0].potentialGrade, 'S+');
+
+  // Verify `SquadCohortEvolved` log decoder
+  const evData = new Uint8Array(40);
+  const edv = new DataView(evData.buffer);
+  evData[0] = 6; // graduated
+  evData[1] = 6; // retired
+  evData[2] = 2; // wonderkids
+  evData[3] = 19; // star age
+  edv.setUint16(4, 248, false); // avgAge 24.8
+  edv.setUint16(6, 824, false); // avgOvr 82.4
+  edv.setUint32(8, 1420, false);
+  evData[12] = 83;
+  evData[13] = 92;
+  edv.setUint16(14, 1 << 11, false);
+  evData.set(utf8ToBytes('Caio Ribeiro'), 16);
+
+  const parsedEv = decodeSquadCohortEvolvedLog({
+    topics: [
+      LEXI_WORLD_CUP_TOPICS.SquadCohortEvolved,
+      '0x0000000000000000000000000000000000000000000000000000000000000004',
+      '0x0000000000000000000000000000000000000000000000000000000000000008',
+    ],
+    data: bytesToHex(evData),
+    blockNumber: '0x1234',
+    transactionHash: '0xabcd',
+  });
+  assert.equal(parsedEv.seasonId, 4);
+  assert.equal(parsedEv.teamId, 8);
+  assert.equal(parsedEv.graduatedCount, 6);
+  assert.equal(parsedEv.wonderkidCount, 2);
+  assert.equal(parsedEv.starName, 'Caio Ribeiro');
+  assert.equal(parsedEv.starPotentialOvr, 92);
+
+  // Verify `BettingExchangeAbi` keepInPlay flags & portfolio decoding
+  const cdFlags = BettingExchangeAbi.placeBidWithFlags(drawEvId, 3100, 15, true);
+  assert.ok(cdFlags.startsWith('0x') && cdFlags.length === 2 + 8 + 64 * 4);
+  const portRaw = new Uint8Array(16 + 88);
+  const pdv = new DataView(portRaw.buffer);
+  pdv.setBigUint64(0, 500_000n, false);
+  pdv.setUint16(8, 0, false);
+  pdv.setUint16(10, 1, false);
+  portRaw.set(hexToBytes(drawEvId), 16);
+  pdv.setBigUint64(16 + 32, 99n, false);
+  portRaw[16 + 40] = 1; // BID
+  portRaw[16 + 41] = 1; // ACTIVE
+  portRaw[16 + 42] = 1; // keepInPlay = true
+  pdv.setBigUint64(16 + 48, 3100n, false);
+  pdv.setBigUint64(16 + 56, 15n, false);
+  pdv.setBigUint64(16 + 64, 15n, false);
+  const portWrap = new Uint8Array(64 + portRaw.length);
+  portWrap[31] = 32;
+  new DataView(portWrap.buffer).setUint32(60, portRaw.length, false);
+  portWrap.set(portRaw, 64);
+  const decPort = decodeTraderPortfolioHex(bytesToHex(portWrap));
+  assert.equal(decPort.openOrders.length, 1);
+  assert.equal(decPort.openOrders[0].keepInPlay, true);
+}
+
+console.log('✅ @superlexicon/sdk unit test suite passed (29/29 test groups)!');
 process.exit(0);
