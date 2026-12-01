@@ -758,6 +758,7 @@ export function mountSlxSubnetWorldMap({
   tileApiKey = '',
   initialMode = 'auto-fit', // 'auto-fit' (World -> auto-zoom to fit all subnets) | 'fit-immediate' | 'global-only'
   initialView = 'phase', // 'phase' (1st: Animated RF Consensus & Bridge) | 'map' (2nd: Global Subnet World Map)
+  stageOnly = false,
   showCloseButton = false,
   onClose = null,
   onSelectSubnet = null,
@@ -765,6 +766,7 @@ export function mountSlxSubnetWorldMap({
   if (typeof document === 'undefined' || !mountContainer) return null;
   injectSubnetWorldMapStyles();
   const effectiveTileKey = resolveCartoTileKey(tileApiKey);
+  const effStageOnly = Boolean(stageOnly || mountContainer.getAttribute?.('data-stage-only') === '1');
 
   const state = {
     view: initialView === 'map' ? 'map' : 'phase',
@@ -794,37 +796,8 @@ export function mountSlxSubnetWorldMap({
     destroyed: false,
   };
 
-  mountContainer.innerHTML = `
-    <div class="slx-swm-card" role="region" aria-label="SuperLexicon Live Consensus Animation &amp; Global Subnet World Map">
-      <div class="slx-swm-hdr">
-        <div class="slx-swm-title-wrap">
-          <div class="slx-swm-seg" role="tablist" aria-label="Subnet Visualization View">
-            <button type="button" class="slx-swm-seg-btn active" data-swm-view="phase" role="tab" aria-selected="true">⚡ 1. Live RF Consensus &amp; Bridge</button>
-            <button type="button" class="slx-swm-seg-btn" data-swm-view="map" role="tab" aria-selected="false">🌍 2. Global Subnet World Map</button>
-          </div>
-          <span class="slx-swm-pill" data-swm="summary-pill">Connecting SubnetRegistry HFS…</span>
-          <button type="button" class="slx-swm-btn" data-swm="hfs-badge" title="Click to copy On-Chain SubnetRegistry HFS contract address" style="padding:2px 8px;font-size:0.63rem;color:#7dd3fc;border-color:rgba(56,189,248,0.45);">⛓️ HFS Registry</button>
-        </div>
-        <div class="slx-swm-controls">
-          <span class="slx-swm-coords" data-swm="coords">—</span>
-          <span data-swm="map-tools" style="display:none;align-items:center;gap:5px;flex-wrap:wrap;">
-            <button type="button" class="slx-swm-btn active" data-swm-act="global" title="Zoom out to Full World Map">🌍 World</button>
-            <button type="button" class="slx-swm-btn" data-swm-act="fit" title="Auto-zoom &amp; center so all subnets maximally fill the map">🎯 Fit All Subnets</button>
-            <button type="button" class="slx-swm-btn" data-swm-act="zoom-in" title="Zoom In">➕</button>
-            <button type="button" class="slx-swm-btn" data-swm-act="zoom-out" title="Zoom Out">➖</button>
-            <button type="button" class="slx-swm-btn" data-swm-act="replay-fly" title="Replay World Map → Fit Subnets Fly-In">🎬</button>
-          </span>
-          <button type="button" class="slx-swm-btn" data-swm-act="advertise-forming" style="border-color:rgba(251,191,36,0.55);color:#fde68a;background:rgba(245,158,11,0.14);" title="Advertise a single waiting node's GPS &amp; RF frequency so nearby peers can join &amp; auto-start at 3 validators ($0.00 gas)">📡 Advertise Waiting Node</button>
-          <button type="button" class="slx-swm-btn cta" data-swm-act="register-hfs" title="Register a new subnet &amp; validator stats URLs on-chain in SubnetRegistry HFS ($0.00 gas)">⛓️ + Register Subnet</button>
-          ${
-            showCloseButton
-              ? `<button type="button" class="slx-swm-btn" data-swm-act="close" title="Close World Map">✕ Close</button>`
-              : ''
-          }
-        </div>
-      </div>
-
-      <div class="slx-swm-stage" data-swm="stage">
+  const stageHtml = `
+      <div class="slx-swm-stage" data-swm="stage" ${effStageOnly ? 'style="border-radius:14px;border:1.5px solid rgba(56,189,248,0.45);box-shadow:0 14px 36px rgba(0,0,0,0.45);"' : ''}>
         <!-- Obvious Left/Right Edge Carousel Paddles -->
         <button type="button" class="slx-swm-paddle prev" data-swm="nav-prev" style="display:none;" title="Swipe right or click to view Live 4-Phase RF Consensus &amp; Bridge Animation">
           <span class="slx-swm-paddle-chev">‹</span>
@@ -891,6 +864,41 @@ export function mountSlxSubnetWorldMap({
           </div>
         </div>
       </div>
+  `;
+
+  mountContainer.innerHTML = effStageOnly
+    ? stageHtml
+    : `
+    <div class="slx-swm-card" role="region" aria-label="SuperLexicon Live Consensus Animation &amp; Global Subnet World Map">
+      <div class="slx-swm-hdr">
+        <div class="slx-swm-title-wrap">
+          <div class="slx-swm-seg" role="tablist" aria-label="Subnet Visualization View">
+            <button type="button" class="slx-swm-seg-btn active" data-swm-view="phase" role="tab" aria-selected="true">⚡ 1. Live RF Consensus &amp; Bridge</button>
+            <button type="button" class="slx-swm-seg-btn" data-swm-view="map" role="tab" aria-selected="false">🌍 2. Global Subnet World Map</button>
+          </div>
+          <span class="slx-swm-pill" data-swm="summary-pill">Connecting SubnetRegistry HFS…</span>
+          <button type="button" class="slx-swm-btn" data-swm="hfs-badge" title="Click to copy On-Chain SubnetRegistry HFS contract address" style="padding:2px 8px;font-size:0.63rem;color:#7dd3fc;border-color:rgba(56,189,248,0.45);">⛓️ HFS Registry</button>
+        </div>
+        <div class="slx-swm-controls">
+          <span class="slx-swm-coords" data-swm="coords">—</span>
+          <span data-swm="map-tools" style="display:none;align-items:center;gap:5px;flex-wrap:wrap;">
+            <button type="button" class="slx-swm-btn active" data-swm-act="global" title="Zoom out to Full World Map">🌍 World</button>
+            <button type="button" class="slx-swm-btn" data-swm-act="fit" title="Auto-zoom &amp; center so all subnets maximally fill the map">🎯 Fit All Subnets</button>
+            <button type="button" class="slx-swm-btn" data-swm-act="zoom-in" title="Zoom In">➕</button>
+            <button type="button" class="slx-swm-btn" data-swm-act="zoom-out" title="Zoom Out">➖</button>
+            <button type="button" class="slx-swm-btn" data-swm-act="replay-fly" title="Replay World Map → Fit Subnets Fly-In">🎬</button>
+          </span>
+          <button type="button" class="slx-swm-btn" data-swm-act="advertise-forming" style="border-color:rgba(251,191,36,0.55);color:#fde68a;background:rgba(245,158,11,0.14);" title="Advertise a single waiting node's GPS &amp; RF frequency so nearby peers can join &amp; auto-start at 3 validators ($0.00 gas)">📡 Advertise Waiting Node</button>
+          <button type="button" class="slx-swm-btn cta" data-swm-act="register-hfs" title="Register a new subnet &amp; validator stats URLs on-chain in SubnetRegistry HFS ($0.00 gas)">⛓️ + Register Subnet</button>
+          ${
+            showCloseButton
+              ? `<button type="button" class="slx-swm-btn" data-swm-act="close" title="Close World Map">✕ Close</button>`
+              : ''
+          }
+        </div>
+      </div>
+
+      ${stageHtml}
 
       <div class="slx-swm-strip" data-swm="strip"></div>
       <div class="slx-swm-inspector" data-swm="inspector"></div>

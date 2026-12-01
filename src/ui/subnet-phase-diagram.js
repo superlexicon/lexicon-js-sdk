@@ -95,7 +95,7 @@ export function mountSlxSubnetPhaseDiagram({
   mountContainer.innerHTML = `
     <div class="slx-spd-wrap" style="position:relative;width:100%;height:100%;display:flex;flex-direction:column;background:radial-gradient(ellipse at 50% 48%, #0b1930 0%, #050b17 70%, #030712 100%);">
       <svg class="slx-spd-svg" viewBox="0 0 ${DIAG_W} ${DIAG_H}" preserveAspectRatio="xMidYMid meet" style="width:100%;height:100%;display:block;"></svg>
-      <div class="slx-spd-cta-bar" style="position:absolute;right:10px;bottom:10px;display:flex;flex-wrap:wrap;gap:6px;z-index:3;">
+      <div class="slx-spd-cta-bar" style="position:absolute;right:10px;bottom:44px;display:flex;flex-wrap:wrap;gap:6px;z-index:3;">
         <button type="button" class="slx-swm-btn" data-spd-send="RF_TO_TCP" style="border-color:rgba(56,189,248,0.68);background:rgba(8,22,42,0.9);color:#bae6fd;padding:4px 9px;font-size:0.64rem;">
           📡➔🔌 Bridge RF→TCP Tx
         </button>
@@ -153,21 +153,21 @@ export function mountSlxSubnetPhaseDiagram({
     }
     if (count === 3) {
       return {
-        roamer: { x: 600, y: 365 },
+        roamer: { x: 600, y: 432 },
         rings: [
-          { cx: 235, cy: 405, r: 132, valR: 92 },
-          { cx: 965, cy: 405, r: 132, valR: 92 },
-          { cx: 600, cy: 148, r: 118, valR: 82 },
+          { cx: 228, cy: 444, r: 124, valR: 86 },
+          { cx: 972, cy: 444, r: 124, valR: 86 },
+          { cx: 600, cy: 196, r: 106, valR: 72 },
         ],
       };
     }
     return {
-      roamer,
+      roamer: { x: 600, y: 356 },
       rings: [
-        { cx: 235, cy: 205, r: 120, valR: 84 },
-        { cx: 965, cy: 205, r: 120, valR: 84 },
-        { cx: 235, cy: 485, r: 120, valR: 84 },
-        { cx: 965, cy: 485, r: 120, valR: 84 },
+        { cx: 235, cy: 214, r: 108, valR: 74 },
+        { cx: 965, cy: 214, r: 108, valR: 74 },
+        { cx: 235, cy: 498, r: 108, valR: 74 },
+        { cx: 965, cy: 498, r: 108, valR: 74 },
       ],
     };
   }
@@ -281,11 +281,11 @@ export function mountSlxSubnetPhaseDiagram({
         })
         .join('');
 
-      const headerY = rg.cy - rg.r - 48;
+      const headerY = rg.cy - rg.r - 36;
       ringsSvg += `
         <g data-spd-ring="${idx}">
           <!-- Header Banner above Ring -->
-          <g transform="translate(${rg.cx}, ${Math.max(30, headerY)})">
+          <g transform="translate(${rg.cx}, ${Math.max(52, headerY)})">
             <rect x="-148" y="-16" width="296" height="32" rx="8" fill="rgba(5,12,26,0.92)" stroke="${themeCol}" stroke-width="1.3" />
             <text x="0" y="4" text-anchor="middle" fill="${isTcp ? '#f3e8ff' : '#e0f2fe'}" font-size="11.5" font-weight="800" font-family="JetBrains Mono, monospace">
               ${esc(s.icon || (isTcp ? '🔌' : '📡'))} ${esc((s.shortLabel || s.name).slice(0, 22))} (${esc(s.subnetId)})
