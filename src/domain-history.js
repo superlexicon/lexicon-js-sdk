@@ -112,6 +112,8 @@ export const DOMAIN_LIFECYCLE_TOPICS = Object.freeze({
   BX_ORDER_CANCELLED: BETTING_EXCHANGE_TOPICS.ORDER_CANCELLED.toLowerCase(),
   BX_MARKET_MATCHED: BETTING_EXCHANGE_TOPICS.MARKET_MATCHED.toLowerCase(),
   BX_PAYOUT_CLAIMED: BETTING_EXCHANGE_TOPICS.PAYOUT_CLAIMED.toLowerCase(),
+  BX_MARKET_SETTLED: BETTING_EXCHANGE_TOPICS.MARKET_SETTLED.toLowerCase(),
+  ASSET_TRANSFER: keccak256Hex(utf8ToBytes('Transfer(address,address,uint64)')).toLowerCase(),
 
   // WeatherInsurance (`weather_insurance.wasm`)
   WX_ORDER_PLACED: WEATHER_INSURANCE_TOPICS.ORDER_PLACED.toLowerCase(),
@@ -1211,13 +1213,14 @@ export async function fetchWorldCupCrossMatchHistory({
 
   // Precompute deterministic `[WC]` EventIds across recent & tournament match IDs
   const wcEventMetaById = new Map();
+  const _settleRcptCache = _lwcMatchStateCache;
   const maxMid = Math.max(
     Number(latestMatchId || 0),
     activeMatch?.matchId || 0,
     ...Array.from(matchInfoById.keys()),
-    32
+    256
   );
-  const minMid = Math.max(1, maxMid - 96);
+  const minMid = 1;
   const allLegs = [
     LWC_MARKET_LEGS.HOME_WIN_90,
     LWC_MARKET_LEGS.AWAY_WIN_90,
@@ -1238,13 +1241,13 @@ export async function fetchWorldCupCrossMatchHistory({
     cacheKey: `lwc|${String(rpcUrl || '').toLowerCase()}|${cleanMyId}|${cleanLwc}`,
     rpcUrl,
     myId: cleanMyId,
-    indexedAddresses: [cleanPool, cleanBx].filter(Boolean),
     indexedTopic0s: [
       DOMAIN_LIFECYCLE_TOPICS.WC_POOL_ALLOC_PLACED,
       DOMAIN_LIFECYCLE_TOPICS.WC_POOL_ALLOC_SETTLED,
       DOMAIN_LIFECYCLE_TOPICS.BX_ORDER_PLACED,
       DOMAIN_LIFECYCLE_TOPICS.BX_ORDER_CANCELLED,
       DOMAIN_LIFECYCLE_TOPICS.BX_PAYOUT_CLAIMED,
+      DOMAIN_LIFECYCLE_TOPICS.ASSET_TRANSFER,
     ],
     scanOlderBlocks,
     forceFull,
@@ -1295,6 +1298,7 @@ export async function fetchWorldCupCrossMatchHistory({
   const bxPlacedByOid = new Map();
   const bxCancelledByOid = new Map();
   const bxPayoutLogs = [];
+  const inboundTransferLogs = [];
 
   for (const lg of scanState.logsByKey.values()) {
     const t0 = String(lg.topics?.[0] || '').toLowerCase();
@@ -1319,7 +1323,70 @@ export async function fetchWorldCupCrossMatchHistory({
       if (dec && dec.trader === cleanMyId && wcEventMetaById.has(dec.eventId)) {
         bxPayoutLogs.push(dec);
       }
+    } else if (t0 === DOMAIN_LIFECYCLE_TOPICS.ASSET_TRANSFER && lg.topics?.length >= 3) {
+      const toAddr = topicToAddr(lg.topics[2]);
+      if (toAddr === cleanMyId) {
+        const b = hexToBytes(lg.data || '0x');
+        if (b.length >= 8) {
+          inboundTransferLogs.push({
+            txHash: String(lg.transactionHash || '').toLowerCase(),
+            blockNumber: parseHexNum(lg.blockNumber),
+            logIndex: parseHexNum(lg.logIndex),
+            amountUnits: readU64BE(b, 0),
+          });
+        }
+      }
     }
+  }
+
+  // Detect unfilled `[WC]` resting orders auto-refunded at `BetMarketSettled` (emits PUSD `Transfer` without `BetOrderCancelled`)
+  const knownExplicitRefundTxs = new Set([
+    ...Array.from(poolSettledByTid.values()).map((x) => x.txHash),
+    ...Array.from(bxCancelledByOid.values()).map((x) => x.txHash),
+  ]);
+  const payoutSumByTx = new Map();
+  for (const py of bxPayoutLogs) {
+    payoutSumByTx.set(py.txHash, (payoutSumByTx.get(py.txHash) || 0) + py.payoutUnits);
+  }
+  const bxSettledRefundByEventId = new Map();
+  if (cleanBx && bxPlacedByOid.size > 0 && inboundTransferLogs.length > 0) {
+    const candTransfers = inboundTransferLogs.filter(
+      (tr) => tr.txHash && !knownExplicitRefundTxs.has(tr.txHash)
+    );
+    const uniqTxHashes = Array.from(new Set(candTransfers.map((t) => t.txHash))).slice(0, 24);
+    await Promise.all(
+      uniqTxHashes.map(async (th) => {
+        const ck = `rcpt:${th}`;
+        let rcpt = _settleRcptCache.get(ck);
+        if (!rcpt) {
+          rcpt = await slxNodeRpc(rpcUrl, 'eth_getTransactionReceipt', [th]).catch(() => null);
+          if (rcpt) _settleRcptCache.set(ck, rcpt);
+        }
+        if (!rcpt?.logs) return;
+        const settledLog = rcpt.logs.find(
+          (l) =>
+            String(l.address || '').toLowerCase() === cleanBx &&
+            String(l.topics?.[0] || '').toLowerCase() === DOMAIN_LIFECYCLE_TOPICS.BX_MARKET_SETTLED
+        );
+        if (!settledLog) return;
+        const evId = String(settledLog.topics?.[1] || '').toLowerCase();
+        if (!wcEventMetaById.has(evId)) return;
+        const totalInTx = candTransfers
+          .filter((t) => t.txHash === th)
+          .reduce((s, t) => s + t.amountUnits, 0);
+        const alreadyPayout = payoutSumByTx.get(th) || 0;
+        const refundUnits = Math.max(0, totalInTx - alreadyPayout);
+        if (refundUnits > 0) {
+          bxSettledRefundByEventId.set(evId, {
+            eventId: evId,
+            refundUnits,
+            txHash: th,
+            blockNumber: parseHexNum(settledLog.blockNumber),
+            logIndex: parseHexNum(settledLog.logIndex),
+          });
+        }
+      })
+    );
   }
 
   // Hydrate missing `matchId` team codes via `getMatchState(matchId)` (cached permanently per matchId)
@@ -1565,18 +1632,35 @@ export async function fetchWorldCupCrossMatchHistory({
 
     const openRem = openOrd ? openOrd.remLots : 0;
     const cancelledLots = cancelLog ? cancelLog.refundLots : 0;
-    const marketSettled = pos?.marketStatus === BET_MARKET_STATUS.SETTLED;
+    const settledRefund = bxSettledRefundByEventId.get(ordLog.eventId);
+    const perLotEscrow =
+      ordLog.origLots > 0 && ordLog.escrowedUnits > 0
+        ? ordLog.escrowedUnits / ordLog.origLots
+        : isBid
+          ? ordLog.priceBps
+          : Math.max(1, 10_000 - ordLog.priceBps);
+    const settledRefundLots =
+      settledRefund && perLotEscrow > 0
+        ? Math.min(ordLog.origLots, Math.round(settledRefund.refundUnits / perLotEscrow))
+        : 0;
+    const marketSettled = Boolean(settledRefund) || pos?.marketStatus === BET_MARKET_STATUS.SETTLED;
     const filledLots = !marketSettled
       ? Math.max(0, ordLog.origLots - openRem - cancelledLots)
       : openOrd
         ? 0
-        : Math.max(0, ordLog.origLots - cancelledLots);
+        : Math.max(0, ordLog.origLots - cancelledLots - settledRefundLots);
 
     let statusBadge = 'RESTING';
     let statusTone = 'cyan';
     if (cancelLog && filledLots === 0) {
       statusBadge = 'CANCELLED';
       statusTone = 'rose';
+    } else if (settledRefundLots > 0 && filledLots === 0) {
+      statusBadge = 'UNFILLED • REFUNDED';
+      statusTone = 'slate';
+    } else if (settledRefundLots > 0 && filledLots > 0) {
+      statusBadge = `PARTIAL (${filledLots}/${ordLog.origLots}u)`;
+      statusTone = 'emerald';
     } else if (openOrd) {
       statusBadge =
         openOrd.status === BET_ORDER_STATUS.PENDING
@@ -1756,6 +1840,41 @@ export async function fetchWorldCupCrossMatchHistory({
       logIndex: cn.logIndex + 0.3,
       txHash: cn.txHash,
       actions: [],
+    });
+  }
+
+  for (const sr of bxSettledRefundByEventId.values()) {
+    const evMeta = wcEventMetaById.get(sr.eventId);
+    if (!evMeta) continue;
+    const mScope = formatMatchScope(evMeta.matchId);
+    const legTitle = wcLegLabel(evMeta.leg, mScope.hCode, mScope.aCode);
+    items.push({
+      id: `wc-bx-settlerefund:${sr.txHash}:${sr.logIndex}`,
+      stage: DOMAIN_LIFECYCLE_STAGES.REDEMPTION,
+      scopeKey: mScope.scopeKey,
+      scopeLabel: mScope.scopeLabel,
+      scopeShortLabel: mScope.scopeShortLabel,
+      icon: '💰',
+      title: `CLOB Unfilled Order Escrow Refunded (${legTitle})`,
+      subtitle: `${mScope.scopeLabel} • Auto-refunded to Identity HFS at Match Settlement`,
+      qtyText: 'Escrow Refund',
+      priceText: 'Match Ended',
+      pusdDeltaText: `+${formatEventPusdUnits(sr.refundUnits)}`,
+      pusdDeltaPositive: true,
+      assetDeltaText: '',
+      statusBadge: 'REFUNDED',
+      statusTone: 'cyan',
+      blockNumber: sr.blockNumber,
+      logIndex: sr.logIndex + 0.35,
+      txHash: sr.txHash,
+      actions: [
+        {
+          kind: 'select-wc-match',
+          label: `⚽ Match #${evMeta.matchId}`,
+          tone: 'sky',
+          attrs: { 'data-blotter-pick-match': String(evMeta.matchId) },
+        },
+      ],
     });
   }
 

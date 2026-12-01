@@ -23,8 +23,33 @@ import {
   readU64BE,
 } from '../abi.js';
 import { slxNodeRpc } from '../rpc.js';
+import {
+  LWC_MARKET_LEGS,
+  computeWorldCupMarketEventId,
+} from '../lexi-world-cup.js';
 
 const PUSD_SCALE = 10_000;
+
+const _wcEventMapCache = new Map();
+function getWcEventMapForLwc(lwcAddr) {
+  const clean = String(lwcAddr || '').toLowerCase();
+  if (!clean || clean === ZERO_ADDR) return null;
+  if (_wcEventMapCache.has(clean)) return _wcEventMapCache.get(clean);
+  const m = new Map();
+  const legs = [
+    LWC_MARKET_LEGS.HOME_WIN_90,
+    LWC_MARKET_LEGS.AWAY_WIN_90,
+    LWC_MARKET_LEGS.OVER_25_90,
+    LWC_MARKET_LEGS.HOME_ADVANCE,
+  ];
+  for (let mid = 1; mid <= 512; mid++) {
+    for (const leg of legs) {
+      m.set(computeWorldCupMarketEventId(clean, mid, leg), { matchId: mid, leg });
+    }
+  }
+  _wcEventMapCache.set(clean, m);
+  return m;
+}
 
 const TOPIC_CREDITED = keccak256Hex('Credited(address,uint64,uint64)').toLowerCase();
 const TOPIC_DEBITED = keccak256Hex('Debited(address,uint64,uint64)').toLowerCase();
@@ -935,6 +960,8 @@ export async function fetchUnifiedIdentityTxHistory({
   const faucetId = String(manifest?.institutional?.faucetIdentity || '').toLowerCase();
   const escrowId = String(manifest?.institutional?.dexEscrowIdentity || '').toLowerCase();
   const merchantVaultId = String(manifest?.institutional?.merchantRevenueIdentity || '').toLowerCase();
+  const bettingExAddr = String(manifest?.bettingExchange?.contractAddr || '').toLowerCase();
+  const wcEventMap = getWcEventMapForLwc(manifest?.lexiWorldCup?.contractAddr);
 
   const unifiedItems = [];
 
@@ -968,6 +995,17 @@ export async function fetchUnifiedIdentityTxHistory({
       const ucInfo = addrMap.get(em);
       if (ucInfo && (!bestUseCaseMatch || ucInfo.priority > bestUseCaseMatch.priority)) {
         bestUseCaseMatch = { ...ucInfo, addr: em };
+      }
+      if (em && em === bettingExAddr && wcEventMap && lg.topics?.length >= 2) {
+        const wcMeta = wcEventMap.get(String(lg.topics[1] || '').toLowerCase());
+        if (wcMeta) {
+          bestUseCaseMatch = {
+            appKey: 'lexi-world-cup',
+            sublabel: `Match #${wcMeta.matchId} • World Cup P2P Exchange`,
+            priority: 30,
+            addr: em,
+          };
+        }
       }
 
       if (em === canonPusd && cleanMyId) {
