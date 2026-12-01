@@ -100,34 +100,31 @@ function escapeHtmlText(s) {
 
 const FALLBACK_CSS = `
 .slx-sticky-top-stack{position:sticky;top:0;z-index:45;display:flex;flex-direction:column;width:100%;flex-shrink:0}
-.slx-chain-bar{display:flex;align-items:center;justify-content:space-between;gap:.75rem;width:100%;height:40px;min-height:40px;padding:0 1.2rem;background:linear-gradient(90deg,#040914 0%,#071226 50%,#040914 100%);border-bottom:1px solid rgba(56,189,248,.28);font-family:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.76rem;color:#dbeafe;white-space:nowrap;overflow-x:auto;scrollbar-width:none;flex-shrink:0;z-index:50}
-.slx-chain-bar.embedded{height:38px;min-height:38px;padding:0 1.25rem;background:rgba(4,9,20,.94);border-top:1px solid rgba(56,189,248,.24);border-bottom:none;font-size:.76rem}
+.slx-chain-bar{display:flex;align-items:center;justify-content:space-between;gap:.65rem;width:100%;height:36px;min-height:36px;padding:0 1.1rem;background:linear-gradient(90deg,#040914 0%,#071226 50%,#040914 100%);border-bottom:1px solid rgba(56,189,248,.28);font-family:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.73rem;color:#cbd5e1;white-space:nowrap;overflow-x:auto;scrollbar-width:none;flex-shrink:0;z-index:50}
+.slx-chain-bar.embedded{display:inline-flex;width:auto;max-width:100%;height:auto;min-height:0;padding:0;background:transparent;border:none;font-size:.73rem;color:#94a3b8;overflow-x:auto}
 .slx-chain-bar::-webkit-scrollbar{display:none}
-.slx-cb-group{display:inline-flex;align-items:center;gap:.52rem;flex-shrink:0}
-.slx-cb-sep{color:rgba(100,116,139,.45);user-select:none}
-.slx-cb-net{display:inline-flex;align-items:center;gap:.42rem;font-size:.78rem;font-weight:800;color:#ecfdf5;letter-spacing:.03em}
-.slx-cb-dot{width:8.5px;height:8.5px;border-radius:999px;background:#f59e0b;box-shadow:0 0 7px #f59e0b;display:inline-block;transition:all .2s ease}
-.slx-cb-dot.live{background:#10b981;box-shadow:0 0 9px #10b981}
-.slx-cb-chip{display:inline-flex;align-items:center;gap:.32rem;padding:.18rem .56rem;border-radius:.42rem;background:rgba(15,23,42,.94);border:1px solid rgba(71,85,105,.58);color:#f1f5f9;font-family:inherit;font-size:.74rem;font-weight:700;line-height:1.25}
+.slx-cb-group{display:inline-flex;align-items:center;gap:.44rem;flex-shrink:0}
+.slx-cb-sep{color:rgba(148,163,184,.42);user-select:none;font-weight:700}
+.slx-cb-metric{display:inline-flex;align-items:center;gap:.26rem;color:#cbd5e1;font-size:.72rem;font-weight:600;line-height:1.2}
+.slx-cb-net{display:inline-flex;align-items:center;gap:.36rem;font-size:.72rem;font-weight:800;color:#e2e8f0;letter-spacing:.02em}
+.slx-cb-dot{width:7.5px;height:7.5px;border-radius:999px;background:#f59e0b;box-shadow:0 0 6px #f59e0b;display:inline-block;transition:all .2s ease}
+.slx-cb-dot.live{background:#10b981;box-shadow:0 0 8px #10b981}
+.slx-cb-chip{display:inline-flex;align-items:center;gap:.3rem;padding:.14rem .48rem;border-radius:.38rem;background:rgba(15,23,42,.92);border:1px solid rgba(71,85,105,.55);color:#f1f5f9;font-family:inherit;font-size:.72rem;font-weight:700;line-height:1.2}
 .slx-cb-chip.clickable{cursor:pointer;transition:all .14s ease}
 .slx-cb-chip.clickable:hover{border-color:#38bdf8;color:#fff;background:rgba(14,165,233,.16)}
 .slx-cb-chip.emerald{border-color:rgba(52,211,153,.45);background:rgba(6,78,59,.35);color:#6ee7b7}
 .slx-cb-chip.cyan{border-color:rgba(56,189,248,.45);background:rgba(12,74,110,.32);color:#7dd3fc}
-.slx-cb-blk{font-size:.82rem;font-weight:800;color:#38bdf8;transition:color .18s ease,transform .18s ease;display:inline-block}
+.slx-cb-blk{font-size:.75rem;font-weight:800;color:#38bdf8;transition:color .18s ease,transform .18s ease;display:inline-block}
 .slx-cb-blk.bump{color:#6ee7b7;transform:translateY(-1px)}
-.slx-cb-phases{display:inline-flex;align-items:center;gap:3px;padding:2px;border-radius:.42rem;background:rgba(2,6,23,.88);border:1px solid rgba(51,65,85,.7)}
-.slx-cb-phase{padding:.15rem .44rem;border-radius:.3rem;font-size:.69rem;font-weight:700;color:#64748b;transition:all .12s ease}
-.slx-cb-phase.active{background:rgba(56,189,248,.24);color:#bae6fd;box-shadow:inset 0 0 0 1px rgba(56,189,248,.6)}
-.slx-cb-phase.active.p4{background:rgba(16,185,129,.26);color:#6ee7b7;box-shadow:inset 0 0 0 1px rgba(52,211,153,.65)}
-.slx-cb-link{display:inline-flex;align-items:center;gap:.28rem;padding:.18rem .56rem;border-radius:.42rem;border:1px solid rgba(56,189,248,.46);background:rgba(14,165,233,.14);color:#7dd3fc;text-decoration:none;font-weight:700;font-size:.74rem;transition:all .14s ease}
-.slx-cb-link:hover{background:rgba(14,165,233,.24);border-color:#38bdf8;color:#fff}
+.slx-cb-phases{display:inline-flex;align-items:center;gap:2px}
+.slx-cb-phase{padding:.08rem .34rem;border-radius:.28rem;font-size:.66rem;font-weight:700;color:#64748b;transition:all .12s ease}
+.slx-cb-phase.active{background:rgba(56,189,248,.18);color:#bae6fd;box-shadow:inset 0 0 0 1px rgba(56,189,248,.48)}
+.slx-cb-phase.active.p4{background:rgba(16,185,129,.2);color:#6ee7b7;box-shadow:inset 0 0 0 1px rgba(52,211,153,.52)}
 .slx-wallet-pill-group{display:inline-flex;align-items:center;gap:.4rem;flex-wrap:wrap}
-.slx-wallet-btn{display:inline-flex;align-items:center;gap:.45rem;padding:.44rem .82rem;border-radius:.65rem;background:linear-gradient(135deg,rgba(16,185,129,.2),rgba(14,165,233,.2));border:1.5px solid rgba(52,211,153,.65);color:#ecfdf5;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.78rem;font-weight:700;cursor:pointer}
-.slx-wallet-dot{width:8px;height:8px;border-radius:999px;background:#34d399;box-shadow:0 0 8px #34d399;display:inline-block}
+.slx-wallet-btn{display:inline-flex;align-items:center;gap:.45rem;padding:.42rem .78rem;border-radius:.62rem;background:linear-gradient(135deg,rgba(16,185,129,.2),rgba(14,165,233,.2));border:1.5px solid rgba(52,211,153,.65);color:#ecfdf5;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.76rem;font-weight:700;cursor:pointer}
+.slx-wallet-dot{width:8px;height:8px;border-radius:999px;background:#34d399;box-shadow:0 0 8px #34d399;display:inline-block;flex-shrink:0}
 .slx-wallet-btn.spectator{background:linear-gradient(135deg,rgba(14,165,233,.16),rgba(30,41,59,.92));border-color:rgba(56,189,248,.58);color:#e0f2fe}
 .slx-wallet-dot.spectator{background:#38bdf8;box-shadow:0 0 8px #38bdf8}
-.slx-wasm-proof-pill{display:inline-flex;align-items:center;gap:.38rem;padding:.42rem .72rem;border-radius:.65rem;background:rgba(15,23,42,.92);border:1px solid rgba(56,189,248,.52);color:#bae6fd;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.76rem;font-weight:700;cursor:pointer}
-.slx-wasm-proof-pill.tx-pulse{border-color:#34d399;background:rgba(6,78,59,.65);color:#a7f3d0}
 .slx-hfs-selector-bar{display:inline-flex;align-items:center;gap:.38rem;padding:.32rem .6rem;border-radius:999px;background:rgba(15,23,42,.92);border:1px solid rgba(56,189,248,.45);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.77rem;color:#e2e8f0}
 .slx-hfs-select{background:transparent;border:none;color:#f8fafc;font-family:inherit;font-size:.77rem;font-weight:700;max-width:270px;cursor:pointer;outline:none}
 .slx-hfs-select option,.slx-hfs-select optgroup{background:#0f172a;color:#f8fafc}
@@ -166,21 +163,16 @@ const FALLBACK_CSS = `
 .slx-input-field{flex:1;min-width:200px;padding:.45rem .65rem;border-radius:.5rem;border:1px solid rgba(100,116,139,.65);background:#050a14;color:#f8fafc;font-family:monospace;font-size:.74rem}
 .slx-tx-item{padding:.52rem .65rem;border-radius:.55rem;background:#060b16;border:1px solid rgba(52,211,153,.35);font-family:monospace;font-size:.7rem;display:flex;flex-direction:column;gap:.24rem}
 .slx-social-pill-group{display:inline-flex;align-items:center;gap:.38rem;flex-wrap:wrap}
-.slx-social-btn{display:inline-flex;align-items:center;gap:.4rem;padding:.42rem .76rem;border-radius:.65rem;background:rgba(15,23,42,.94);border:1px solid rgba(168,85,247,.58);color:#e9d5ff;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.77rem;font-weight:700;cursor:pointer;transition:all .16s ease;white-space:nowrap}
-.slx-social-btn:hover{border-color:#c084fc;background:rgba(88,28,135,.36);color:#fff}
-.slx-social-btn.msgs{border-color:rgba(56,189,248,.55);color:#bae6fd}
-.slx-social-btn.msgs:hover{border-color:#38bdf8;background:rgba(14,165,233,.22);color:#fff}
-.slx-social-badge{display:inline-flex;align-items:center;justify-content:center;min-width:19px;height:19px;padding:0 .36rem;border-radius:999px;font-size:.68rem;font-weight:800;line-height:1}
+.slx-social-btn{display:inline-flex;align-items:center;gap:.4rem;padding:.42rem .76rem;border-radius:.65rem;background:rgba(15,23,42,.94);border:1px solid rgba(56,189,248,.55);color:#bae6fd;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.77rem;font-weight:700;cursor:pointer;transition:all .16s ease;white-space:nowrap}
+.slx-social-btn:hover{border-color:#38bdf8;background:rgba(14,165,233,.22);color:#fff}
+.slx-social-badge{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 .34rem;border-radius:999px;font-size:.66rem;font-weight:800;line-height:1}
 .slx-social-badge.violet{background:rgba(168,85,247,.28);border:1px solid rgba(192,132,252,.65);color:#f3e8ff}
 .slx-social-badge.amber{background:rgba(245,158,11,.28);border:1px solid rgba(251,191,36,.85);color:#fde68a;box-shadow:0 0 8px rgba(245,158,11,.45)}
 .slx-social-badge.cyan{background:rgba(14,165,233,.28);border:1px solid rgba(56,189,248,.8);color:#e0f2fe}
-.slx-social-drawer-backdrop{position:fixed;top:var(--slx-unified-hdr-h,114px);right:0;bottom:0;left:0;z-index:9850;background:rgba(2,6,23,.48);backdrop-filter:blur(3px);display:none;justify-content:flex-end}
+.slx-social-drawer-backdrop{position:fixed;top:var(--slx-unified-hdr-h,72px);right:0;bottom:0;left:0;z-index:9850;background:rgba(2,6,23,.52);backdrop-filter:blur(3px);display:none;justify-content:flex-end}
 .slx-social-drawer-backdrop.is-open{display:flex}
 .slx-social-drawer{width:min(450px,96vw);height:100%;background:linear-gradient(180deg,#080f1e 0%,#0b1326 100%);border-left:1.5px solid rgba(56,189,248,.45);box-shadow:-20px 0 56px rgba(0,0,0,.78);color:#f1f5f9;font-family:Inter,system-ui,-apple-system,sans-serif;display:flex;flex-direction:column;overflow:hidden}
-.slx-soc-hdr{padding:.8rem 1rem .65rem;background:#060b17;border-bottom:1px solid rgba(71,85,105,.45);display:flex;flex-direction:column;gap:.55rem;flex-shrink:0}
-.slx-soc-mode-tabs{display:grid;grid-template-columns:1fr 1fr;gap:.4rem}
-.slx-soc-mode-btn{display:inline-flex;align-items:center;justify-content:center;gap:.38rem;padding:.45rem .65rem;border-radius:.5rem;border:1px solid rgba(71,85,105,.55);background:rgba(15,23,42,.75);color:#94a3b8;font-family:monospace;font-size:.75rem;font-weight:700;cursor:pointer}
-.slx-soc-mode-btn.active{background:rgba(14,165,233,.18);border-color:rgba(56,189,248,.75);color:#f8fafc}
+.slx-soc-hdr{padding:.8rem 1rem .65rem;background:#060b17;border-bottom:1px solid rgba(71,85,105,.45);display:flex;flex-direction:column;gap:.5rem;flex-shrink:0}
 .slx-soc-subtabs{display:flex;gap:.35rem;padding:.48rem 1rem;background:#081020;border-bottom:1px solid rgba(51,65,85,.55);flex-shrink:0}
 .slx-soc-subtab{flex:1;padding:.35rem .48rem;border-radius:.42rem;border:1px solid transparent;background:rgba(15,23,42,.65);color:#94a3b8;font-family:monospace;font-size:.7rem;font-weight:700;cursor:pointer;text-align:center}
 .slx-soc-subtab.active{background:rgba(16,185,129,.18);border-color:rgba(52,211,153,.6);color:#6ee7b7}
@@ -192,36 +184,52 @@ const FALLBACK_CSS = `
 .slx-soc-msg-bubble{padding:.52rem .68rem;border-radius:.6rem;background:rgba(15,23,42,.92);border:1px solid rgba(71,85,105,.5);display:flex;flex-direction:column;gap:.22rem;font-size:.78rem}
 .slx-soc-msg-bubble.mine{background:rgba(12,74,110,.38);border-color:rgba(56,189,248,.55);margin-left:1.1rem}
 .slx-soc-composer{padding:.7rem 1rem;background:#060b17;border-top:1px solid rgba(71,85,105,.48);display:flex;gap:.45rem;align-items:center;flex-shrink:0}
-.slx-unified-header{position:sticky;top:0;z-index:60;display:flex;flex-direction:column;width:100%;flex-shrink:0;background:linear-gradient(180deg,#0d172b 0%,#091122 100%);border-bottom:1px solid rgba(56,189,248,.34);box-shadow:0 8px 28px rgba(0,0,0,.45);color:#f8fafc;font-family:Inter,system-ui,-apple-system,sans-serif}
-.slx-uh-main-row{display:flex;align-items:center;justify-content:space-between;gap:1rem;min-height:76px;padding:.55rem 1.25rem;flex-wrap:nowrap}
-@media(max-width:960px){.slx-uh-main-row{flex-wrap:wrap}}
+.slx-unified-header{position:sticky;top:0;z-index:60;display:flex;flex-direction:column;width:100%;flex-shrink:0;background:linear-gradient(180deg,#0d172b 0%,#091122 100%);border-bottom:1px solid rgba(56,189,248,.3);box-shadow:0 6px 24px rgba(0,0,0,.42);color:#f8fafc;font-family:Inter,system-ui,-apple-system,sans-serif}
+.slx-uh-main-row{display:flex;align-items:center;justify-content:space-between;gap:1rem;min-height:68px;padding:.48rem 1.25rem;flex-wrap:nowrap}
 .slx-uh-left{display:flex;align-items:center;gap:.95rem;min-width:0;flex:1 1 0%;overflow:hidden}
 .slx-uh-logo-link{display:inline-flex;align-items:center;flex-shrink:0;text-decoration:none;transition:opacity .15s ease,transform .15s ease}
 .slx-uh-logo-link:hover{opacity:.94;transform:translateY(-1px)}
-.slx-uh-logo{height:66px;width:auto;object-fit:contain;display:block}
-@media(max-width:1024px){.slx-uh-logo{height:52px}}
-@media(max-width:640px){.slx-uh-logo{height:40px}}
-.slx-uh-divider{width:1.5px;height:46px;background:rgba(100,116,139,.5);flex-shrink:0}
-.slx-uh-titles{display:flex;flex-direction:column;min-width:0;flex:1 1 0%;overflow:hidden;gap:3px}
-.slx-uh-title{font-size:1.18rem;font-weight:800;color:#f8fafc;letter-spacing:-.015em;line-height:1.22;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.slx-uh-subtitle{font-family:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.78rem;color:#94a3b8;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-@media(max-width:900px){.slx-uh-subtitle{display:none}}
+.slx-uh-logo{height:54px;width:auto;object-fit:contain;display:block}
+@media(max-width:1024px){.slx-uh-logo{height:44px}}
+@media(max-width:640px){.slx-uh-logo{height:34px}}
+.slx-uh-divider{width:1.5px;height:42px;background:rgba(100,116,139,.45);flex-shrink:0}
+.slx-uh-titles{display:flex;flex-direction:column;min-width:0;flex:1 1 0%;overflow:hidden;gap:4px}
+.slx-uh-title{font-size:1.14rem;font-weight:800;color:#f8fafc;letter-spacing:-.015em;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.slx-uh-telemetry-inline{display:flex;align-items:center;min-width:0;overflow-x:auto;scrollbar-width:none}
+.slx-uh-telemetry-inline::-webkit-scrollbar{display:none}
 .slx-uh-context{display:inline-flex;align-items:center;gap:.55rem;flex-wrap:wrap}
 .slx-uh-right{display:inline-flex;align-items:center;gap:.45rem;flex-wrap:nowrap;flex-shrink:0}
-@media(max-width:960px){.slx-uh-right{flex-wrap:wrap}}
 .slx-uh-extra{display:inline-flex;align-items:center;gap:.45rem;flex-wrap:wrap;margin-left:auto}
-.slx-uh-app-bar{display:none;align-items:center;justify-content:space-between;gap:.75rem;min-height:44px;padding:.38rem 1.25rem;background:linear-gradient(90deg,#071021 0%,#0a162d 50%,#071021 100%);border-top:1px solid rgba(56,189,248,.24);flex-wrap:wrap}
+.slx-uh-app-bar{display:none;align-items:center;justify-content:space-between;gap:.75rem;min-height:42px;padding:.34rem 1.25rem;background:linear-gradient(90deg,#071021 0%,#0a162d 50%,#071021 100%);border-top:1px solid rgba(56,189,248,.2);flex-wrap:wrap}
 .slx-uh-app-bar.has-items{display:flex}
-.slx-uh-apps-wrap{position:relative;display:inline-flex}
-.slx-uh-apps-btn{display:inline-flex;align-items:center;gap:.42rem;padding:.42rem .8rem;border-radius:.65rem;background:rgba(14,165,233,.16);border:1px solid rgba(56,189,248,.58);color:#e0f2fe;font-family:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.78rem;font-weight:700;cursor:pointer;transition:all .15s ease;white-space:nowrap}
-.slx-uh-apps-btn:hover,.slx-uh-apps-btn[aria-expanded='true']{background:rgba(14,165,233,.26);border-color:#38bdf8;color:#fff}
-.slx-uh-apps-menu{position:absolute;top:calc(100% + 6px);right:0;width:348px;max-height:82vh;overflow-y:auto;padding:.55rem;border-radius:.85rem;background:#0a1224;border:1.5px solid rgba(56,189,248,.52);box-shadow:0 20px 48px rgba(0,0,0,.78);display:none;flex-direction:column;gap:.22rem;z-index:9930}
-.slx-uh-apps-menu.is-open{display:flex}
-.slx-uh-apps-group-lbl{padding:.3rem .52rem .14rem;font-family:monospace;font-size:.66rem;font-weight:800;text-transform:uppercase;letter-spacing:.06em;color:#64748b}
-.slx-uh-app-item{display:flex;align-items:center;justify-content:space-between;gap:.55rem;padding:.48rem .6rem;border-radius:.55rem;border:1px solid transparent;color:#e2e8f0;text-decoration:none;transition:all .13s ease}
+.slx-uh-burger-btn{position:relative;display:inline-flex;align-items:center;justify-content:center;width:40px;height:40px;padding:0;border-radius:.62rem;background:rgba(15,23,42,.75);border:1px solid rgba(56,189,248,.48);color:#e2e8f0;cursor:pointer;transition:all .16s ease;flex-shrink:0}
+.slx-uh-burger-btn:hover,.slx-uh-burger-btn[aria-expanded='true']{background:rgba(14,165,233,.22);border-color:#38bdf8;color:#fff}
+.slx-uh-burger-svg line{transition:transform .18s ease,opacity .16s ease;transform-origin:12px 12px}
+.slx-uh-burger-btn[aria-expanded='true'] .b-line-1{transform:translateY(5.5px) rotate(45deg)}
+.slx-uh-burger-btn[aria-expanded='true'] .b-line-2{opacity:0}
+.slx-uh-burger-btn[aria-expanded='true'] .b-line-3{transform:translateY(-5.5px) rotate(-45deg)}
+.slx-uh-burger-dot{position:absolute;top:-3px;right:-3px;width:10px;height:10px;border-radius:999px;background:#38bdf8;border:2px solid #091122;box-shadow:0 0 8px rgba(56,189,248,.8)}
+.slx-uh-burger-dot.amber{background:#f59e0b;box-shadow:0 0 8px rgba(245,158,11,.85)}
+.slx-uh-menu-backdrop{position:fixed;inset:0;z-index:9940;background:rgba(2,6,23,.55);backdrop-filter:blur(4px);display:none;justify-content:flex-end}
+.slx-uh-menu-backdrop.is-open{display:flex}
+.slx-uh-menu-drawer{width:min(380px,94vw);height:100%;background:linear-gradient(180deg,#081020 0%,#0b1428 100%);border-left:1.5px solid rgba(56,189,248,.45);box-shadow:-22px 0 56px rgba(0,0,0,.8);color:#f1f5f9;font-family:Inter,system-ui,-apple-system,sans-serif;display:flex;flex-direction:column;overflow:hidden}
+.slx-uh-account-hdr{padding:.9rem 1rem .85rem;background:linear-gradient(145deg,#070e1d 0%,#0c1931 100%);border-bottom:1px solid rgba(56,189,248,.28);display:flex;flex-direction:column;gap:.65rem;flex-shrink:0}
+.slx-uh-account-top{display:flex;align-items:flex-start;justify-content:space-between;gap:.6rem}
+.slx-uh-account-id{display:flex;align-items:center;gap:.6rem;min-width:0;flex:1}
+.slx-uh-account-avatar{width:36px;height:36px;border-radius:.65rem;background:linear-gradient(135deg,rgba(16,185,129,.22),rgba(14,165,233,.22));border:1px solid rgba(52,211,153,.55);display:inline-flex;align-items:center;justify-content:center;font-size:1.05rem;flex-shrink:0;position:relative}
+.slx-uh-account-avatar.spectator{background:rgba(15,23,42,.9);border-color:rgba(56,189,248,.48)}
+.slx-uh-account-avatar .slx-wallet-dot{position:absolute;bottom:-2px;right:-2px;width:9px;height:9px;border:2px solid #081020}
+.slx-uh-account-actions{display:grid;grid-template-columns:1fr 1fr;gap:.45rem}
+.slx-uh-acct-btn{display:inline-flex;align-items:center;justify-content:center;gap:.38rem;padding:.44rem .6rem;border-radius:.55rem;border:1px solid rgba(56,189,248,.48);background:rgba(14,165,233,.15);color:#e0f2fe;font-family:'JetBrains Mono',ui-monospace,monospace;font-size:.72rem;font-weight:700;cursor:pointer;transition:all .14s ease;white-space:nowrap}
+.slx-uh-acct-btn:hover{background:rgba(14,165,233,.26);border-color:#38bdf8;color:#fff}
+.slx-uh-acct-btn.wallet{border-color:rgba(52,211,153,.55);background:rgba(16,185,129,.16);color:#d1fae5}
+.slx-uh-acct-btn.wallet:hover{background:rgba(16,185,129,.26);border-color:#34d399;color:#fff}
+.slx-uh-menu-body{flex:1;overflow-y:auto;padding:.65rem .75rem;display:flex;flex-direction:column;gap:.25rem}
+.slx-uh-menu-footer{padding:.6rem .9rem;background:#060c18;border-top:1px solid rgba(51,65,85,.55);display:flex;align-items:center;justify-content:space-between;gap:.5rem;font-family:'JetBrains Mono',ui-monospace,monospace;font-size:.66rem;color:#94a3b8;flex-shrink:0}
+.slx-uh-apps-group-lbl{padding:.35rem .5rem .16rem;font-family:monospace;font-size:.63rem;font-weight:800;text-transform:uppercase;letter-spacing:.06em;color:#64748b}
+.slx-uh-app-item{display:flex;align-items:center;justify-content:space-between;gap:.55rem;padding:.48rem .6rem;border-radius:.55rem;border:1px solid transparent;background:transparent;color:#e2e8f0;text-decoration:none;font-family:inherit;width:100%;text-align:left;cursor:pointer;transition:all .13s ease}
 .slx-uh-app-item:hover{background:rgba(30,41,59,.85);border-color:rgba(56,189,248,.35);color:#fff}
 .slx-uh-app-item.active{background:rgba(14,165,233,.18);border-color:rgba(56,189,248,.65);color:#7dd3fc}
-.slx-uh-suite-pills{display:inline-flex;align-items:center;gap:.4rem;flex-wrap:wrap}
 .slx-boot-loader{display:flex;flex-direction:column;gap:10px;padding:13px 18px;margin-bottom:12px;border-radius:14px;background:linear-gradient(135deg,rgba(10,24,48,.96),rgba(8,17,34,.96));border:1px solid rgba(56,189,248,.45);box-shadow:0 8px 26px rgba(2,6,23,.48),inset 0 0 24px rgba(56,189,248,.06);font-family:Inter,system-ui,-apple-system,sans-serif;transition:opacity .28s ease,transform .28s ease,border-color .25s ease}
 .slx-boot-loader.complete{border-color:rgba(16,185,129,.55)}
 .slx-boot-loader.fading{opacity:0;transform:translateY(-4px);pointer-events:none}
@@ -241,7 +249,8 @@ const FALLBACK_CSS = `
 .slx-skel-bar{display:inline-block;height:12px;border-radius:6px;background:linear-gradient(90deg,rgba(30,41,59,.72) 20%,rgba(56,189,248,.22) 50%,rgba(30,41,59,.72) 80%);background-size:200% 100%;animation:slxSkelShimmer 1.45s ease-in-out infinite;vertical-align:middle}
 .slx-skel-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;width:100%}
 .slx-skel-card{display:flex;flex-direction:column;gap:8px;padding:14px 16px;border-radius:12px;background:rgba(11,20,38,.78);border:1px solid rgba(51,65,85,.55)}
-.slx-cb-subnet-btn{background:rgba(15,23,42,.85);border:1px solid rgba(56,189,248,.45);border-radius:999px;padding:2px 9px;cursor:pointer;transition:all .16s ease;font-family:inherit}
+.slx-cb-subnet-btn{background:transparent;border:none;border-radius:6px;padding:1px 5px;margin-left:-5px;cursor:pointer;transition:background .15s ease,color .15s ease;font-family:inherit}
+.slx-cb-subnet-btn:hover,.slx-cb-subnet-btn[aria-expanded='true']{background:rgba(56,189,248,.14);color:#fff}
 .slx-cb-subnet-menu{display:none;position:fixed;z-index:10050;width:min(350px,calc(100vw - 16px));border-radius:12px;border:1px solid rgba(56,189,248,.55);background:rgba(6,12,24,.98);box-shadow:0 18px 42px rgba(0,0,0,.65);padding:8px;flex-direction:column;gap:6px;backdrop-filter:blur(14px)}
 .slx-cb-subnet-menu.is-open{display:flex}
 .slx-cb-sm-hdr{font-size:.64rem;font-weight:800;text-transform:uppercase;letter-spacing:.05em;color:#7dd3fc;padding:2px 6px 4px;border-bottom:1px solid rgba(51,65,85,.55)}
@@ -249,8 +258,8 @@ const FALLBACK_CSS = `
 .slx-cb-sm-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 9px;border-radius:8px;border:1px solid rgba(51,65,85,.45);background:rgba(15,23,42,.65);cursor:pointer;transition:all .14s ease}
 .slx-cb-sm-item.active{border-color:rgba(52,211,153,.7);background:rgba(16,185,129,.14)}
 .slx-cb-sm-add{border-top:1px solid rgba(51,65,85,.55);padding:6px 4px 2px;font-size:.68rem;color:#bae6fd}
-@media(max-width:820px){html,body{max-width:100vw;overflow-x:clip}.slx-uh-main-row{flex-wrap:nowrap;min-height:48px;padding:.34rem .65rem;gap:.4rem}.slx-uh-left{gap:.5rem}.slx-uh-logo{height:30px}.slx-uh-divider{height:24px}.slx-uh-title{font-size:.86rem}.slx-uh-right,.slx-uh-suite-pills,.slx-social-pill-group,.slx-wallet-pill-group{flex-wrap:nowrap;gap:.28rem}.slx-social-btn .slx-btn-lbl,.slx-wasm-proof-pill{display:none!important}.slx-uh-apps-btn,.slx-social-btn,.slx-wallet-btn{padding:.32rem .52rem;font-size:.71rem;border-radius:.52rem;gap:.28rem}.slx-uh-apps-menu{position:fixed;top:calc(var(--slx-unified-hdr-h,80px) + 4px);left:8px;right:8px;width:auto;max-height:calc(100dvh - var(--slx-unified-hdr-h,80px) - 16px)}.slx-uh-app-bar{min-height:36px;padding:.26rem .65rem;gap:.38rem;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}.slx-uh-app-bar::-webkit-scrollbar{display:none}.slx-uh-context,.slx-uh-extra{flex-wrap:nowrap;flex-shrink:0;gap:.35rem}.slx-hfs-selector-bar{padding:.22rem .48rem;font-size:.69rem;flex-shrink:0}.slx-hfs-select{max-width:155px;font-size:.7rem}.slx-chain-bar,.slx-chain-bar.embedded{height:32px;min-height:32px;padding:0 .65rem;gap:.4rem;font-size:.68rem}.slx-cb-secondary,[data-cb="hash"],[data-cb="hfs"],.slx-cb-phase-sub{display:none!important}.slx-cb-subnet-btn{padding:1px 7px;font-size:.68rem}.slx-cb-chip,.slx-cb-link{padding:.12rem .42rem;font-size:.67rem}.slx-cb-phase{padding:.1rem .3rem;font-size:.63rem}}
-@media(max-width:560px){.slx-uh-divider,.slx-uh-titles{display:none!important}.slx-uh-logo{height:25px}[data-uh="mobileSlot"] button{padding:.26rem .44rem!important;font-size:.67rem!important}[data-uh="appsLabel"]{max-width:68px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-block;vertical-align:bottom}#slxWalletAddrBadge{max-width:82px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-block;vertical-align:bottom}.slx-modal-backdrop{padding:0;align-items:flex-end}.slx-modal-card{max-width:100%!important;width:100%!important;max-height:92dvh;border-radius:1rem 1rem 0 0;border-left:none;border-right:none;border-bottom:none}.slx-modal-header{padding:.72rem .85rem}.slx-modal-tabs{padding:.45rem .85rem 0}.slx-modal-body{padding:.8rem .85rem calc(1rem + env(safe-area-inset-bottom))}.slx-kv-val{flex-wrap:wrap;font-size:.68rem}.slx-input-field{min-width:0!important;width:100%;font-size:16px!important}.slx-social-drawer{width:100vw;max-width:100vw;border-left:none}.slx-quarantine-banner{padding:.48rem .75rem;font-size:.72rem}}
+@media(max-width:820px){html,body{max-width:100vw;overflow-x:clip}.slx-uh-main-row{min-height:52px;padding:.38rem .75rem;gap:.5rem}.slx-uh-left{gap:.55rem}.slx-uh-logo{height:32px}.slx-uh-divider{height:28px}.slx-uh-title{font-size:.9rem}.slx-uh-burger-btn{width:36px;height:36px}.slx-uh-app-bar{min-height:36px;padding:.26rem .65rem;gap:.38rem;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}.slx-uh-app-bar::-webkit-scrollbar{display:none}.slx-uh-context,.slx-uh-extra{flex-wrap:nowrap;flex-shrink:0;gap:.35rem}.slx-hfs-selector-bar{padding:.22rem .48rem;font-size:.69rem;flex-shrink:0}.slx-hfs-select{max-width:155px;font-size:.7rem}.slx-chain-bar.embedded{font-size:.66rem}.slx-cb-secondary,.slx-cb-sec-sep,.slx-cb-phase-sub{display:none!important}.slx-cb-phase{padding:.06rem .26rem;font-size:.61rem}}
+@media(max-width:560px){.slx-uh-logo{height:26px}.slx-uh-divider{height:24px}.slx-uh-title{font-size:.82rem}[data-uh="mobileSlot"] button{padding:.26rem .44rem!important;font-size:.67rem!important}.slx-modal-backdrop{padding:0;align-items:flex-end}.slx-modal-card{max-width:100%!important;width:100%!important;max-height:92dvh;border-radius:1rem 1rem 0 0;border-left:none;border-right:none;border-bottom:none}.slx-modal-header{padding:.72rem .85rem}.slx-modal-tabs{padding:.45rem .85rem 0}.slx-modal-body{padding:.8rem .85rem calc(1rem + env(safe-area-inset-bottom))}.slx-kv-val{flex-wrap:wrap;font-size:.68rem}.slx-input-field{min-width:0!important;width:100%;font-size:16px!important}.slx-social-drawer,.slx-uh-menu-drawer{width:100vw;max-width:100vw;border-left:none}.slx-quarantine-banner{padding:.48rem .75rem;font-size:.72rem}}
 `;
 
 export function injectSlxUiStyles() {
@@ -688,11 +697,14 @@ registerIdentityPromptHandler(openIdentityCreateModal);
 
 export function mountSlxWalletHeader({
   wallet,
-  mountContainer,
+  mountContainer = null,
   appTitle = 'SuperLexicon HFS App',
   onWalletSwitch = null,
+  hideHeaderPill = false,
+  onStateUpdate = null,
 }) {
-  if (!mountContainer || typeof document === 'undefined') return null;
+  if (!wallet || typeof document === 'undefined') return null;
+  if (!hideHeaderPill && !mountContainer) return null;
   if (typeof window !== 'undefined' && wallet) {
     window.__SLX_WALLET__ = wallet;
   }
@@ -706,20 +718,30 @@ export function mountSlxWalletHeader({
 
   const hasDeployedIdentity = () => Boolean(wallet.getIdentityRecord()?.nickname);
 
+  const getAccountState = () => {
+    const rec = wallet.getIdentityRecord();
+    return {
+      deployed: hasDeployedIdentity(),
+      label: formatPillLabel(),
+      nickname: rec?.nickname || '',
+      identityAddr: rec?.identityAddr || '',
+      eoaAddr: wallet.keypair.address,
+      tag4: truncAddr4(wallet.keypair.address),
+    };
+  };
+
   const wrap = document.createElement('div');
   wrap.className = 'slx-wallet-pill-group';
-  wrap.innerHTML = `
-    <button type="button" class="slx-wallet-btn ${hasDeployedIdentity() ? '' : 'spectator'}" id="slxWalletOpenBtn" title="Inspect On-Chain Identity, Nickname & secp256k1 Keypair">
-      <span class="slx-wallet-dot ${hasDeployedIdentity() ? '' : 'spectator'}" id="slxWalletDot"></span>
-      <span id="slxWalletIcon">${hasDeployedIdentity() ? '🪪' : '👁️'}</span>
-      <span id="slxWalletAddrBadge">${escapeHtmlText(formatPillLabel())}</span>
-    </button>
-    <button type="button" class="slx-wasm-proof-pill" id="slxWasmOpenBtn" title="Inspect live signed Subnet 1 EIP-155 transactions">
-      <span>📜</span>
-      <span id="slxTxCountBadge">0 Txs</span>
-    </button>
-  `;
-  mountContainer.prepend(wrap);
+  if (!hideHeaderPill) {
+    wrap.innerHTML = `
+      <button type="button" class="slx-wallet-btn ${hasDeployedIdentity() ? '' : 'spectator'}" id="slxWalletOpenBtn" title="Inspect On-Chain Identity, Nickname & secp256k1 Keypair">
+        <span class="slx-wallet-dot ${hasDeployedIdentity() ? '' : 'spectator'}" id="slxWalletDot"></span>
+        <span id="slxWalletIcon">${hasDeployedIdentity() ? '🪪' : '👁️'}</span>
+        <span id="slxWalletAddrBadge">${escapeHtmlText(formatPillLabel())}</span>
+      </button>
+    `;
+    mountContainer.prepend(wrap);
+  }
 
   let modal = document.getElementById('slxWalletModalBackdrop');
   if (!modal) {
@@ -797,6 +819,7 @@ export function mountSlxWalletHeader({
     openBtnEl?.classList.toggle('spectator', !deployedNow);
     dotEl?.classList.toggle('spectator', !deployedNow);
     if (iconEl) iconEl.textContent = deployedNow ? '🪪' : '👁️';
+    onStateUpdate?.(getAccountState());
 
     const totalUnifiedTxCount = Math.max(
       wallet.txHistory.length,
@@ -807,10 +830,6 @@ export function mountSlxWalletHeader({
         ? holdingsCtrl.state.txSummary?.fiatCount || 0
         : holdingsCtrl.state.txSummary?.totalCount || 0
       : totalUnifiedTxCount;
-    const txBadgeEl = wrap.querySelector('#slxTxCountBadge');
-    if (txBadgeEl) {
-      txBadgeEl.textContent = `${shownModalTxCount} Tx${shownModalTxCount === 1 ? '' : 's'}`;
-    }
 
     if (!modal.classList.contains('is-open')) return;
 
@@ -1320,11 +1339,16 @@ export function mountSlxWalletHeader({
 
   modal.onclick = () => modal.classList.remove('is-open');
 
-  wrap.querySelector('#slxWalletOpenBtn')?.addEventListener('click', () => {
-    activeTab = 'wallet';
+  function openModal(initialTab = 'wallet') {
+    activeTab = initialTab || 'wallet';
     statusBanner = '';
     modal.classList.add('is-open');
     renderModal();
+    if (activeTab === 'whitelist') {
+      refreshWalletAssocList();
+    } else if (activeTab === 'security') {
+      securityCtrl.refresh();
+    }
     const cachedRpc = SlxHfsCache.load().rpcUrl || getDefaultNodeWsUrl();
     wallet
       .resolveVerifiedIdentity?.(cachedRpc, { force: true })
@@ -1334,36 +1358,30 @@ export function mountSlxWalletHeader({
       })
       .catch(() => {});
     holdingsCtrl.refresh({ force: true });
-  });
+  }
 
-  wrap.querySelector('#slxWasmOpenBtn')?.addEventListener('click', () => {
-    activeTab = 'txs';
-    statusBanner = '';
-    modal.classList.add('is-open');
-    renderModal();
-    holdingsCtrl.refresh({ force: true });
+  wrap.querySelector('#slxWalletOpenBtn')?.addEventListener('click', () => {
+    openModal('wallet');
   });
 
   wallet.onChange(() => {
-    const pill = wrap.querySelector('#slxWasmOpenBtn');
-    if (pill) {
-      pill.classList.add('tx-pulse');
-      setTimeout(() => pill.classList.remove('tx-pulse'), 450);
-    }
     renderModal();
   });
 
-  // Proactively verify cached Identity HFS & hydrate per-app transaction badge on mount!
+  // Proactively verify cached Identity HFS & hydrate holdings on mount!
   Promise.resolve()
     .then(() => SlxHfsCache.hydrateWithManifest())
     .then(({ cache }) => {
       const rpcUrl = cache?.rpcUrl || getDefaultNodeWsUrl();
       return wallet.resolveVerifiedIdentity?.(rpcUrl);
     })
-    .then(() => holdingsCtrl.refresh({ force: false }))
+    .then(() => {
+      onStateUpdate?.(getAccountState());
+      return holdingsCtrl.refresh({ force: false });
+    })
     .catch(() => {});
 
-  return { refresh: renderModal };
+  return { refresh: renderModal, openModal, getAccountState };
 }
 
 var _registeredDeployers;
@@ -2192,41 +2210,24 @@ export function mountSlxChainBar({
   bar.setAttribute('aria-label', 'SuperLexicon Live Blockchain Telemetry');
   bar.innerHTML = `
     <div class="slx-cb-group">
-      <button type="button" class="slx-cb-net slx-cb-subnet-btn" data-cb="subnetbtn" aria-expanded="false" title="Select Active SuperLexicon Subnet (switches live telemetry &amp; HFS directory)">
+      <button type="button" class="slx-cb-net slx-cb-subnet-btn" data-cb="subnetbtn" aria-expanded="false" title="Select Active SuperLexicon Subnet (${escapeHtmlText(initSubnet?.subnetId || '00000001')})">
         <span class="slx-cb-dot" data-cb="dot"></span>
-        <span data-cb="subnetlbl">${escapeHtmlText(initSubnet?.icon || '📡')} ${escapeHtmlText(initSubnet?.shortLabel || 'SUBNET 1')} (${escapeHtmlText(initSubnet?.subnetId || '00000001')})</span>
-        <span style="opacity:0.75;font-size:0.62rem;">▾</span>
+        <span data-cb="subnetlbl">${escapeHtmlText(initSubnet?.icon || '📡')} ${escapeHtmlText(initSubnet?.shortLabel || 'SUBNET 1 • RF')}</span>
+        <span style="opacity:0.75;font-size:0.6rem;">▾</span>
       </button>
-      <span class="slx-cb-chip" data-cb="vals" title="Active BFT Validators &amp; Mesh Peers">— Val</span>
-      <span class="slx-cb-sep">│</span>
-      <span>BLK <strong class="slx-cb-blk" data-cb="height">#—</strong></span>
-      <button type="button" class="slx-cb-chip clickable" data-cb="hash" title="Click to copy latest finalized block hash" style="display:none;">—</button>
-      <span class="slx-cb-sep">│</span>
+      <span class="slx-cb-sep">·</span>
+      <span class="slx-cb-metric">BLK <strong class="slx-cb-blk" data-cb="height">#—</strong></span>
+      <span class="slx-cb-sep">·</span>
       <div class="slx-cb-phases" title="Real-Time 4-Phase BFT Consensus Pipeline">
         <span class="slx-cb-phase" data-cb-phase="1">P1<span class="slx-cb-phase-sub"> TX</span></span>
         <span class="slx-cb-phase" data-cb-phase="2">P2<span class="slx-cb-phase-sub"> VOTE</span></span>
         <span class="slx-cb-phase" data-cb-phase="3">P3<span class="slx-cb-phase-sub"> PROP</span></span>
         <span class="slx-cb-phase p4" data-cb-phase="4">P4<span class="slx-cb-phase-sub"> FIN</span></span>
       </div>
-    </div>
-
-    <div class="slx-cb-group slx-cb-secondary">
-      <span class="slx-cb-chip emerald" data-cb="tps" title="Rolling finalized Subnet throughput">⚡ — tx/s</span>
-      <span class="slx-cb-chip" data-cb="blkmeta" title="Transactions &amp; BFT finality latency of latest block">— txs/blk • —s</span>
-      <span class="slx-cb-chip" data-cb="mempool" title="Merged Subnet mempool queue">Mempool: 0</span>
-      <span class="slx-cb-chip" data-cb="totaltxs" title="Cumulative finalized transactions since Subnet genesis">∑ — txs</span>
-      <span class="slx-cb-chip emerald" data-cb="gas" title="Zero gas fees via explicit extraTargets parallel execution">$0.00 Gas</span>
-    </div>
-
-    <div class="slx-cb-group">
-      <button type="button" class="slx-cb-chip cyan clickable" data-cb="hfs" title="Click to copy active HFS smart contract address" style="display:none;"></button>
-      ${
-        typeof onToggleNodeDrawer === 'function'
-          ? `<button type="button" class="slx-cb-chip clickable" data-cb="nodebtn" title="Toggle RPC Node &amp; Deployment Inspector">⚙ Node</button>`
-          : ''
-      }
-      <button type="button" class="slx-cb-chip cyan clickable" data-cb="worldmap" title="Open Interactive Global Subnet World Map">🗺️ Map</button>
-      <a class="slx-cb-link" data-cb="explorer" href="${escapeHtmlText(effectiveExplorerHref)}" title="Open Multi-Subnet Cryptographic Block Explorer &amp; HFS Inspector">📊 Explorer ↗</a>
+      <span class="slx-cb-sep slx-cb-sec-sep">·</span>
+      <span class="slx-cb-metric slx-cb-secondary" data-cb="blkmeta" title="Transactions &amp; BFT finality latency of latest block">— txs/blk · —s</span>
+      <span class="slx-cb-sep slx-cb-sec-sep">·</span>
+      <span class="slx-cb-metric slx-cb-secondary" data-cb="mempool" title="Merged Subnet mempool queue">Mempool: 0</span>
     </div>
   `;
   host.appendChild(bar);
@@ -2240,24 +2241,19 @@ export function mountSlxChainBar({
     subnetbtn: bar.querySelector('[data-cb="subnetbtn"]'),
     subnetlbl: bar.querySelector('[data-cb="subnetlbl"]'),
     dot: bar.querySelector('[data-cb="dot"]'),
-    vals: bar.querySelector('[data-cb="vals"]'),
     height: bar.querySelector('[data-cb="height"]'),
-    hash: bar.querySelector('[data-cb="hash"]'),
-    tps: bar.querySelector('[data-cb="tps"]'),
     blkmeta: bar.querySelector('[data-cb="blkmeta"]'),
     mempool: bar.querySelector('[data-cb="mempool"]'),
-    totaltxs: bar.querySelector('[data-cb="totaltxs"]'),
-    hfs: bar.querySelector('[data-cb="hfs"]'),
-    nodebtn: bar.querySelector('[data-cb="nodebtn"]'),
-    worldmap: bar.querySelector('[data-cb="worldmap"]'),
-    explorer: bar.querySelector('[data-cb="explorer"]'),
     phases: Array.from(bar.querySelectorAll('[data-cb-phase]')),
   };
 
   function updateSubnetBadgeLabel() {
     const cur = SlxSubnetManager.getActiveSubnetProfile();
     if (refs.subnetlbl && cur) {
-      refs.subnetlbl.textContent = `${cur.icon || '🌐'} ${cur.shortLabel} (${cur.subnetId || '—'})`;
+      refs.subnetlbl.textContent = `${cur.icon || '🌐'} ${cur.shortLabel}`;
+      if (refs.subnetbtn) {
+        refs.subnetbtn.title = `Select Active SuperLexicon Subnet (${cur.subnetId || '—'})`;
+      }
     }
   }
 
@@ -2382,12 +2378,6 @@ export function mountSlxChainBar({
     });
   }
 
-  refs.worldmap?.addEventListener('click', (ev) => {
-    ev.stopPropagation();
-    closeSubnetMenu();
-    openSlxSubnetWorldMapModal();
-  });
-
   refs.subnetbtn?.addEventListener('click', (ev) => {
     ev.stopPropagation();
     const open = !subnetMenu.classList.contains('is-open');
@@ -2490,90 +2480,19 @@ export function mountSlxChainBar({
     recomputeRollingTps();
   }
 
-  function renderHfsChip() {
-    if (!refs.hfs) return;
-    const addr = normHexPrefixed(getContractAddr?.());
-    if (!addr || /^0x0{40}$/.test(addr)) {
-      refs.hfs.style.display = 'none';
-      return;
-    }
-    refs.hfs.style.display = 'inline-flex';
-    const label = String(getContractLabel?.() || 'HFS').trim();
-    if (Date.now() < st.hfsCopiedUntil) {
-      refs.hfs.textContent = `✓ Copied ${shortHex(addr, 6, 4)}`;
-    } else {
-      refs.hfs.textContent = `${label} ${shortHex(addr, 6, 4)}`;
-    }
-    refs.hfs.title = `Active ${label} HFS: ${addr} (click to copy)`;
-  }
-
   function renderBar() {
     if (refs.dot) refs.dot.classList.toggle('live', st.live);
-    if (refs.vals) {
-      refs.vals.textContent = st.validators > 0 ? `${st.validators} Val` : 'Sync…';
-      refs.vals.title = `${st.validators} Active BFT Validators • ${st.peers} Connected Mesh Peers`;
-    }
     if (refs.height && st.height > 0) {
       refs.height.textContent = `#${fmtInt(st.height)}`;
     }
-    if (refs.hash) {
-      if (st.blockHash) {
-        refs.hash.style.display = 'inline-flex';
-        refs.hash.textContent =
-          Date.now() < st.hashCopiedUntil ? '✓ Copied!' : shortHex(st.blockHash, 8, 4);
-        refs.hash.title = `Finalized Block #${fmtInt(st.height)} Hash: ${st.blockHash} (click to copy)`;
-      } else {
-        refs.hash.style.display = 'none';
-      }
-    }
-    if (refs.tps) {
-      refs.tps.textContent = st.lastConfirmMs > 0 ? `⚡ ${st.tps.toFixed(1)} tx/s` : '⚡ Live';
-    }
     if (refs.blkmeta) {
       const finStr = st.lastConfirmMs > 0 ? `${(st.lastConfirmMs / 1000).toFixed(2)}s` : '—s';
-      refs.blkmeta.textContent = `${fmtInt(st.lastBlockTxs)} txs/blk • ${finStr}`;
+      refs.blkmeta.textContent = `${fmtInt(st.lastBlockTxs)} txs/blk · ${finStr}`;
     }
     if (refs.mempool) {
       refs.mempool.textContent = `Mempool: ${fmtInt(st.mempool)}`;
     }
-    if (refs.totaltxs && st.confirmedTotal > 0) {
-      refs.totaltxs.textContent = `∑ ${fmtInt(st.confirmedTotal)} txs`;
-    }
-    renderHfsChip();
   }
-
-  refs.hash?.addEventListener('click', () => {
-    if (!st.blockHash) return;
-    navigator.clipboard?.writeText(st.blockHash).catch(() => {});
-    st.hashCopiedUntil = Date.now() + 1400;
-    renderBar();
-    setTimeout(renderBar, 1450);
-  });
-
-  refs.hfs?.addEventListener('click', () => {
-    const addr = normHexPrefixed(getContractAddr?.());
-    if (!addr) return;
-    navigator.clipboard?.writeText(addr).catch(() => {});
-    st.hfsCopiedUntil = Date.now() + 1400;
-    renderHfsChip();
-    setTimeout(renderHfsChip, 1450);
-  });
-
-  refs.nodebtn?.addEventListener('click', () => {
-    if (typeof onToggleNodeDrawer === 'function') onToggleNodeDrawer();
-  });
-
-  refs.explorer?.addEventListener('click', (ev) => {
-    const path = window.location?.pathname || '';
-    if (
-      (path === '/' || path.endsWith('/index.html')) &&
-      String(effectiveExplorerHref).includes('#slide-4')
-    ) {
-      ev.preventDefault();
-      if (typeof window.goToSlide === 'function') window.goToSlide(3);
-      window.dispatchEvent(new CustomEvent('slx:open-explorer'));
-    }
-  });
 
   const statsSub = slxSubscribeStats(rpcUrlFn, (snap) => {
     if (!snap || typeof snap !== 'object') return;
@@ -2650,7 +2569,7 @@ export function mountSlxChainBar({
   return {
     refresh: () => {
       updateSubnetBadgeLabel();
-      renderHfsChip();
+      renderBar();
     },
     destroy: () => {
       document.removeEventListener('click', onSubnetDocClick);
@@ -2673,17 +2592,20 @@ export function mountSlxChainBar({
  */
 export function mountSlxSocialWidgets({
   wallet,
-  mountContainer,
+  mountContainer = null,
   appId = 'subnet1',
   appTitle = 'Subnet 1',
   rpcUrlFn = () => getDefaultNodeWsUrl(),
   getAppPeers = null,
   socialClient = null,
+  hideHeaderPills = false,
+  onUnreadChange = null,
 } = {}) {
-  if (!wallet || !mountContainer || typeof document === 'undefined') return null;
+  if (!wallet || typeof document === 'undefined') return null;
+  if (!hideHeaderPills && !mountContainer) return null;
   injectSlxUiStyles();
 
-  if (!mountContainer.className && !mountContainer.style.display) {
+  if (mountContainer && !mountContainer.className && !mountContainer.style.display) {
     mountContainer.style.display = 'inline-flex';
     mountContainer.style.alignItems = 'center';
     mountContainer.style.gap = '0.4rem';
@@ -2698,25 +2620,20 @@ export function mountSlxSocialWidgets({
 
   const pillWrap = document.createElement('div');
   pillWrap.className = 'slx-social-pill-group';
-  pillWrap.innerHTML = `
-    <button type="button" class="slx-social-btn" data-soc-open="network" title="Your Social Network — Friends, Connected Allies &amp; Mutual RF Handshakes">
-      <span>👥</span>
-      <span class="slx-btn-lbl">Social Network</span>
-      <span class="slx-social-badge violet" data-soc="allyCount">0</span>
-      <span class="slx-social-badge amber" data-soc="hsBadge" style="display:none;">+0</span>
-    </button>
-    <button type="button" class="slx-social-btn msgs" data-soc-open="messages" title="Direct Messages, Live #${escapeHtmlText(appId)} Lounge &amp; Subnet Wall">
-      <span>💬</span>
-      <span class="slx-btn-lbl">Messages</span>
-      <span class="slx-social-badge cyan" data-soc="unreadBadge" style="display:none;">0</span>
-    </button>
-  `;
-
-  const walletGroup = mountContainer.querySelector('.slx-wallet-pill-group');
-  if (walletGroup) {
-    mountContainer.insertBefore(pillWrap, walletGroup);
-  } else {
-    mountContainer.appendChild(pillWrap);
+  if (!hideHeaderPills && mountContainer) {
+    pillWrap.innerHTML = `
+      <button type="button" class="slx-social-btn msgs" data-soc-open="messages" title="Direct Messages, Live #${escapeHtmlText(appId)} Lounge &amp; Subnet Wall">
+        <span>💬</span>
+        <span class="slx-btn-lbl">Messages</span>
+        <span class="slx-social-badge cyan" data-soc="unreadBadge" style="display:none;">0</span>
+      </button>
+    `;
+    const walletGroup = mountContainer.querySelector('.slx-wallet-pill-group');
+    if (walletGroup) {
+      mountContainer.insertBefore(pillWrap, walletGroup);
+    } else {
+      mountContainer.appendChild(pillWrap);
+    }
   }
 
   let backdrop = document.getElementById('slxSocialDrawerBackdrop');
@@ -2727,7 +2644,7 @@ export function mountSlxSocialWidgets({
     document.body.appendChild(backdrop);
   }
 
-  let activeMode = 'network'; // 'network' | 'messages'
+  let activeMode = 'messages'; // 'messages' | 'network'
   let activeMsgTab = 'ecies'; // 'ecies' | 'dm' | 'lounge' | 'wall'
   let searchFilter = '';
   let statusText = '';
@@ -2742,8 +2659,8 @@ export function mountSlxSocialWidgets({
         <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;">
           <div>
             <div style="display:flex;align-items:center;gap:0.42rem;flex-wrap:wrap;">
-              <strong style="font-size:0.88rem;color:#f8fafc;">🌐 Subnet 1 Social &amp; Comms</strong>
-              <span style="padding:0.1rem 0.42rem;border-radius:999px;background:rgba(16,185,129,0.18);border:1px solid rgba(52,211,153,0.5);color:#6ee7b7;font-family:monospace;font-size:0.62rem;font-weight:700;">Unified HFS Graph</span>
+              <strong style="font-size:0.88rem;color:#f8fafc;">💬 Messages &amp; On-Chain Lounge</strong>
+              <span style="padding:0.1rem 0.42rem;border-radius:999px;background:rgba(16,185,129,0.18);border:1px solid rgba(52,211,153,0.5);color:#6ee7b7;font-family:monospace;font-size:0.62rem;font-weight:700;">End-to-End HFS</span>
             </div>
             <div data-soc="myIdLine" style="font-size:0.68rem;color:#94a3b8;margin-top:2px;">
               Syncing Unified Identity…
@@ -2752,29 +2669,18 @@ export function mountSlxSocialWidgets({
           <button type="button" class="slx-mini-btn" data-soc="closeBtn">✕</button>
         </div>
 
-        <div class="slx-soc-mode-tabs">
-          <button type="button" class="slx-soc-mode-btn active" data-soc-mode="network">
-            <span>👥 Social Network</span>
-            <span class="slx-social-badge violet" data-soc="tabAllyCount">0</span>
-            <span class="slx-social-badge amber" data-soc="tabHsCount" style="display:none;">+0</span>
-          </button>
-          <button type="button" class="slx-soc-mode-btn" data-soc-mode="messages">
-            <span>💬 Messages &amp; Lounge</span>
-          </button>
-        </div>
-
         <div data-soc="statusStrip" style="display:none;padding:0.38rem 0.58rem;border-radius:0.45rem;font-family:monospace;font-size:0.68rem;"></div>
       </div>
 
-      <div data-soc="networkPane" style="display:flex;flex-direction:column;flex:1;min-height:0;">
+      <div data-soc="networkPane" style="display:none;flex-direction:column;flex:1;min-height:0;">
         <div style="padding:0.5rem 0.95rem;background:#081020;border-bottom:1px solid rgba(51,65,85,0.55);display:flex;gap:0.4rem;align-items:center;">
-          <input type="text" class="slx-input-field" data-soc="filterInput" placeholder="Filter allies, players or Subnet citizens…" style="min-width:0;padding:0.34rem 0.55rem;font-size:0.7rem;" />
-          <a href="/social.html" class="slx-mini-btn" title="Open Full CommonsRF Map &amp; Governance UI" style="text-decoration:none;">📡 Map ↗</a>
+          <button type="button" class="slx-mini-btn" data-soc-mode="messages" title="Return to Messages">← Messages</button>
+          <input type="text" class="slx-input-field" data-soc="filterInput" placeholder="Filter contacts or Subnet citizens…" style="min-width:0;padding:0.34rem 0.55rem;font-size:0.7rem;" />
         </div>
         <div class="slx-soc-scroll" data-soc="networkList"></div>
       </div>
 
-      <div data-soc="messagesPane" style="display:none;flex-direction:column;flex:1;min-height:0;">
+      <div data-soc="messagesPane" style="display:flex;flex-direction:column;flex:1;min-height:0;">
         <div class="slx-soc-subtabs">
           <button type="button" class="slx-soc-subtab active" data-soc-subtab="ecies">🔐 ECIES</button>
           <button type="button" class="slx-soc-subtab" data-soc-subtab="dm">🔒 Direct</button>
@@ -2879,6 +2785,7 @@ export function mountSlxSocialWidgets({
       refs.unreadBadge.style.display = unreadCount > 0 ? 'inline-flex' : 'none';
       refs.unreadBadge.textContent = String(unreadCount);
     }
+    onUnreadChange?.(unreadCount);
 
     const idRec = wallet.getIdentityRecord?.();
     const myIdLow = String(client.myIdentityAddr || idRec?.identityAddr || '').toLowerCase();
@@ -3930,43 +3837,31 @@ export function mountSlxUnifiedHeader({
         </a>
         <span class="slx-uh-divider" aria-hidden="true"></span>
         <div class="slx-uh-titles">
-          <div class="slx-uh-title" data-uh="title">${escapeHtmlText(effectiveTitle)}</div>
-          <div class="slx-uh-subtitle" data-uh="subtitle">${escapeHtmlText(subtitle)}</div>
+          <div class="slx-uh-title" data-uh="title" title="${escapeHtmlText(subtitle ? `${effectiveTitle} — ${subtitle}` : effectiveTitle)}">${escapeHtmlText(effectiveTitle)}</div>
+          <div class="slx-uh-telemetry-inline" data-uh="telemetryMount"></div>
         </div>
       </div>
 
       <div class="slx-uh-right">
         <div data-uh="mobileSlot" style="display:inline-flex;align-items:center;gap:0.35rem;"></div>
-
-        <a
-          href="https://github.com/superlexicon"
-          target="_blank"
-          rel="noopener"
-          class="slx-uh-apps-btn"
-          title="Explore SuperLexicon Public Repositories on GitHub (haltproof-subroutines, lexicon-js-sdk, lexicon-hardware, lexicon-bin)"
-          style="text-decoration:none;gap:0.36rem;"
+        <button
+          type="button"
+          class="slx-uh-burger-btn"
+          id="slxHamburgerMenuBtn"
+          data-uh="burgerBtn"
+          aria-label="Toggle Menu"
+          aria-expanded="false"
+          title="Menu — Account, Wallet, Messages &amp; Navigation"
         >
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" style="flex-shrink:0;"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
-          <span>GitHub</span>
-          <span style="opacity:0.7;font-size:0.62rem;">↗</span>
-        </a>
-
-        <div class="slx-uh-apps-wrap">
-          <button type="button" class="slx-uh-apps-btn" data-uh="appsBtn" aria-expanded="false" title="Open Personal App Container &amp; App Store Directory">
-            <span data-uh="appsIcon">${activeAppSpec ? activeAppSpec.icon : '📦'}</span>
-            <span data-uh="appsLabel">${escapeHtmlText(activeAppSpec ? activeAppSpec.shortLabel : 'My Apps')}</span>
-            <span data-uh="appsCountBadge" style="display:none;padding:1px 6px;border-radius:999px;background:rgba(16,185,129,0.25);border:1px solid rgba(52,211,153,0.55);color:#6ee7b7;font-size:0.63rem;font-weight:800;">0</span>
-            <span data-uh="appsUpdateBadge" style="display:none;padding:1px 6px;border-radius:999px;background:rgba(245,158,11,0.28);border:1px solid rgba(251,191,36,0.75);color:#fde68a;font-size:0.62rem;font-weight:800;">🔄 0</span>
-            <span style="opacity:0.75;font-size:0.62rem;">▾</span>
-          </button>
-          <div class="slx-uh-apps-menu" data-uh="appsMenu" role="menu"></div>
-        </div>
-
-        <div class="slx-uh-suite-pills" data-uh="suitePills"></div>
+          <svg class="slx-uh-burger-svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+            <line class="b-line-1" x1="4" y1="6.5" x2="20" y2="6.5"></line>
+            <line class="b-line-2" x1="4" y1="12" x2="20" y2="12"></line>
+            <line class="b-line-3" x1="4" y1="17.5" x2="20" y2="17.5"></line>
+          </svg>
+          <span class="slx-uh-burger-dot" data-uh="burgerDot" style="display:none;"></span>
+        </button>
       </div>
     </div>
-
-    <div data-uh="telemetryMount"></div>
 
     <div class="slx-uh-app-bar" data-uh="appBar">
       <div class="slx-uh-context" data-uh="context"></div>
@@ -3976,21 +3871,126 @@ export function mountSlxUnifiedHeader({
 
   host.appendChild(hdr);
 
+  let menuBackdrop = document.getElementById('slxHamburgerDrawerBackdrop');
+  if (menuBackdrop) menuBackdrop.remove();
+  menuBackdrop = document.createElement('div');
+  menuBackdrop.id = 'slxHamburgerDrawerBackdrop';
+  menuBackdrop.className = 'slx-uh-menu-backdrop';
+  menuBackdrop.innerHTML = `
+    <aside class="slx-uh-menu-drawer" role="dialog" aria-label="SuperLexicon Navigation &amp; Account Menu" onclick="event.stopPropagation()">
+      <div class="slx-uh-account-hdr" data-uh="accountSection">
+        <div class="slx-uh-account-top">
+          <div class="slx-uh-account-id">
+            <div class="slx-uh-account-avatar spectator" data-uh="acctAvatar">
+              <span id="slxWalletIcon">👁️</span>
+              <span class="slx-wallet-dot spectator" id="slxWalletDot"></span>
+            </div>
+            <div style="min-width:0;flex:1;">
+              <div id="slxWalletAddrBadge" style="font-size:0.84rem;font-weight:800;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Account</div>
+              <div data-uh="acctSub" style="font-family:monospace;font-size:0.65rem;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px;">Self-Sovereign HFS Identity</div>
+            </div>
+          </div>
+          <button type="button" class="slx-mini-btn" data-uh="menuCloseBtn" title="Close Menu" style="padding:0.24rem 0.5rem;">✕</button>
+        </div>
+        ${
+          wallet
+            ? `<div class="slx-uh-account-actions">
+                <button type="button" class="slx-uh-acct-btn wallet" id="slxWalletOpenBtn" title="Open On-Chain Identity, Holdings &amp; Keypair Popup">
+                  <span>🪪</span>
+                  <span>Wallet &amp; ID</span>
+                </button>
+                <button type="button" class="slx-uh-acct-btn" id="slxMessagesOpenBtn" data-soc-open="messages" title="Open Encrypted Messages &amp; Lounge Drawer">
+                  <span>💬</span>
+                  <span>Messages</span>
+                  <span class="slx-social-badge cyan" data-uh="menuUnreadBadge" style="display:none;">0</span>
+                </button>
+              </div>`
+            : ''
+        }
+      </div>
+
+      <div class="slx-uh-menu-body" data-uh="appsMenu" role="menu"></div>
+
+      <div class="slx-uh-menu-footer">
+        <a href="https://github.com/superlexicon" target="_blank" rel="noopener" style="display:inline-flex;align-items:center;gap:0.35rem;color:#e2e8f0;text-decoration:none;font-weight:700;">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+          <span>GitHub ↗</span>
+        </a>
+        <div style="display:inline-flex;gap:8px;">
+          <a href="https://github.com/superlexicon/haltproof-subroutines" target="_blank" rel="noopener" style="color:#7dd3fc;text-decoration:none;font-weight:700;">HFS</a>
+          <a href="https://github.com/superlexicon/lexicon-js-sdk" target="_blank" rel="noopener" style="color:#7dd3fc;text-decoration:none;font-weight:700;">SDK</a>
+          <a href="https://github.com/superlexicon/lexicon-hardware" target="_blank" rel="noopener" style="color:#7dd3fc;text-decoration:none;font-weight:700;">HW</a>
+        </div>
+      </div>
+    </aside>
+  `;
+  document.body.appendChild(menuBackdrop);
+
+  let currentSubtitle = subtitle;
+  let latestUnreadMsgs = 0;
+  let hfsCopiedUntil = 0;
+
   const refs = {
     title: hdr.querySelector('[data-uh="title"]'),
-    subtitle: hdr.querySelector('[data-uh="subtitle"]'),
     appBar: hdr.querySelector('[data-uh="appBar"]'),
     context: hdr.querySelector('[data-uh="context"]'),
     extra: hdr.querySelector('[data-uh="extra"]'),
     mobileSlot: hdr.querySelector('[data-uh="mobileSlot"]'),
-    appsBtn: hdr.querySelector('[data-uh="appsBtn"]'),
-    appsIcon: hdr.querySelector('[data-uh="appsIcon"]'),
-    appsLabel: hdr.querySelector('[data-uh="appsLabel"]'),
-    appsCountBadge: hdr.querySelector('[data-uh="appsCountBadge"]'),
-    appsUpdateBadge: hdr.querySelector('[data-uh="appsUpdateBadge"]'),
-    appsMenu: hdr.querySelector('[data-uh="appsMenu"]'),
-    suitePills: hdr.querySelector('[data-uh="suitePills"]'),
+    burgerBtn: hdr.querySelector('[data-uh="burgerBtn"]'),
+    burgerDot: hdr.querySelector('[data-uh="burgerDot"]'),
     telemetryMount: hdr.querySelector('[data-uh="telemetryMount"]'),
+    appsMenu: menuBackdrop.querySelector('[data-uh="appsMenu"]'),
+    menuCloseBtn: menuBackdrop.querySelector('[data-uh="menuCloseBtn"]'),
+    acctAvatar: menuBackdrop.querySelector('[data-uh="acctAvatar"]'),
+    acctSub: menuBackdrop.querySelector('[data-uh="acctSub"]'),
+    walletDot: menuBackdrop.querySelector('#slxWalletDot'),
+    walletIcon: menuBackdrop.querySelector('#slxWalletIcon'),
+    walletAddrBadge: menuBackdrop.querySelector('#slxWalletAddrBadge'),
+    walletOpenBtn: menuBackdrop.querySelector('#slxWalletOpenBtn'),
+    messagesOpenBtn: menuBackdrop.querySelector('#slxMessagesOpenBtn'),
+    menuUnreadBadge: menuBackdrop.querySelector('[data-uh="menuUnreadBadge"]'),
+  };
+
+  const syncBurgerNotificationDot = () => {
+    if (!refs.burgerDot) return;
+    const pendingUpdCount = SlxPersonalAppContainer.listPendingUpdates().length;
+    if (latestUnreadMsgs > 0) {
+      refs.burgerDot.style.display = 'inline-block';
+      refs.burgerDot.classList.remove('amber');
+    } else if (pendingUpdCount > 0) {
+      refs.burgerDot.style.display = 'inline-block';
+      refs.burgerDot.classList.add('amber');
+    } else {
+      refs.burgerDot.style.display = 'none';
+    }
+  };
+
+  const updateAccountHeaderUi = (acct) => {
+    if (!acct) return;
+    if (refs.walletAddrBadge) refs.walletAddrBadge.textContent = acct.label;
+    refs.acctAvatar?.classList.toggle('spectator', !acct.deployed);
+    refs.walletDot?.classList.toggle('spectator', !acct.deployed);
+    if (refs.walletIcon) refs.walletIcon.textContent = acct.deployed ? '🪪' : '👁️';
+    if (refs.acctSub) {
+      refs.acctSub.textContent = acct.deployed && acct.identityAddr
+        ? `Identity HFS ${shortHex(acct.identityAddr, 6, 4)} • Verified`
+        : `EOA ${shortHex(acct.eoaAddr || '', 6, 4)} • Click Wallet & ID to enroll`;
+    }
+  };
+
+  const closeHamburgerMenu = () => {
+    menuBackdrop.classList.remove('is-open');
+    refs.burgerBtn?.setAttribute('aria-expanded', 'false');
+  };
+
+  const toggleHamburgerMenu = (forceState = undefined) => {
+    const nextOpen =
+      typeof forceState === 'boolean' ? forceState : !menuBackdrop.classList.contains('is-open');
+    menuBackdrop.classList.toggle('is-open', nextOpen);
+    refs.burgerBtn?.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+    if (nextOpen) {
+      renderPersonalAppsMenu();
+    }
   };
 
   let installingActiveBusy = false;
@@ -4002,25 +4002,7 @@ export function mountSlxUnifiedHeader({
     const pendingUpdates = SlxPersonalAppContainer.listPendingUpdates();
     const cacheStats = SlxUiBundleCache.getCacheStats();
     const cachedKb = (cacheStats.totalCompressedBytes / 1024).toFixed(1);
-
-    if (refs.appsCountBadge) {
-      if (installed.length > 0) {
-        refs.appsCountBadge.style.display = 'inline-block';
-        refs.appsCountBadge.textContent = String(installed.length);
-        refs.appsCountBadge.title = `${installed.length} app(s) installed in your Personal App Container`;
-      } else {
-        refs.appsCountBadge.style.display = 'none';
-      }
-    }
-    if (refs.appsUpdateBadge) {
-      if (pendingUpdates.length > 0) {
-        refs.appsUpdateBadge.style.display = 'inline-block';
-        refs.appsUpdateBadge.textContent = `🔄 ${pendingUpdates.length}`;
-        refs.appsUpdateBadge.title = `${pendingUpdates.length} installed app update(s) available — click to review & update`;
-      } else {
-        refs.appsUpdateBadge.style.display = 'none';
-      }
-    }
+    syncBurgerNotificationDot();
 
     const latestActiveSpec = resolveKnownAppMeta(canonicalActiveId);
     const canInstallActive =
@@ -4029,31 +4011,100 @@ export function mountSlxUnifiedHeader({
       !SlxPersonalAppContainer.isInstalled(canonicalActiveId) &&
       latestActiveSpec;
 
-    const platformRowsHtml = `
+    const activeHfsAddr = normHexPrefixed(getContractAddr?.());
+    const hasActiveHfs = Boolean(activeHfsAddr && !/^0x0{40}$/.test(activeHfsAddr));
+    const activeHfsLabel = String(getContractLabel?.() || 'HFS').trim();
+
+    const navItemsHtml = `
+      <div class="slx-uh-apps-group-lbl">Navigation</div>
       ${
         slidesMode
-          ? `<a href="/" class="slx-uh-app-item ${canonicalActiveId === 'deck' ? 'active' : ''}" style="padding:0.4rem 0.55rem;">
-              <div style="display:flex;align-items:center;gap:0.48rem;min-width:0;">
-                <span style="font-size:0.9rem;flex-shrink:0;">📽️</span>
-                <div style="font-size:0.73rem;font-weight:700;">Presentation Slides</div>
+          ? `<a href="/" class="slx-uh-app-item ${canonicalActiveId === 'deck' ? 'active' : ''}">
+              <div style="display:flex;align-items:center;gap:0.55rem;min-width:0;">
+                <span style="font-size:0.95rem;flex-shrink:0;">📽️</span>
+                <div>
+                  <div style="font-size:0.76rem;font-weight:700;">Presentation Slides</div>
+                  <div style="font-size:0.62rem;color:#94a3b8;font-family:monospace;">Blockchain 3.0 &amp; HFS Architecture</div>
+                </div>
               </div>
-              ${canonicalActiveId === 'deck' ? '<span style="font-family:monospace;font-size:0.58rem;font-weight:800;color:#6ee7b7;">ACTIVE</span>' : '<span style="color:#64748b;font-size:0.7rem;">→</span>'}
+              ${canonicalActiveId === 'deck' ? '<span style="font-family:monospace;font-size:0.58rem;font-weight:800;color:#6ee7b7;">ACTIVE</span>' : '<span style="color:#64748b;font-size:0.75rem;">→</span>'}
             </a>`
           : ''
       }
-      <a href="${escapeHtmlText(effectiveExplorerHref)}" class="slx-uh-app-item ${canonicalActiveId === 'explorer' ? 'active' : ''}" style="padding:0.4rem 0.55rem;">
-        <div style="display:flex;align-items:center;gap:0.48rem;min-width:0;">
-          <span style="font-size:0.9rem;flex-shrink:0;">🔎</span>
-          <div style="font-size:0.73rem;font-weight:700;">Subnet Block Explorer</div>
+      <a href="/apps.html" class="slx-uh-app-item ${canonicalActiveId === 'apps' ? 'active' : ''}">
+        <div style="display:flex;align-items:center;gap:0.55rem;min-width:0;">
+          <span style="font-size:0.95rem;flex-shrink:0;">🧩</span>
+          <div>
+            <div style="font-size:0.76rem;font-weight:700;">Browse App Directory</div>
+            <div style="font-size:0.62rem;color:#94a3b8;font-family:monospace;">All On-Chain HFS Use Cases</div>
+          </div>
         </div>
-        ${canonicalActiveId === 'explorer' ? '<span style="font-family:monospace;font-size:0.58rem;font-weight:800;color:#6ee7b7;">ACTIVE</span>' : '<span style="color:#64748b;font-size:0.7rem;">→</span>'}
+        ${canonicalActiveId === 'apps' ? '<span style="font-family:monospace;font-size:0.58rem;font-weight:800;color:#6ee7b7;">ACTIVE</span>' : '<span style="color:#64748b;font-size:0.75rem;">→</span>'}
       </a>
+      <a href="/apps.html?create=1" class="slx-uh-app-item">
+        <div style="display:flex;align-items:center;gap:0.55rem;min-width:0;">
+          <span style="font-size:0.95rem;flex-shrink:0;">➕</span>
+          <div>
+            <div style="font-size:0.76rem;font-weight:700;">Publish New App</div>
+            <div style="font-size:0.62rem;color:#94a3b8;font-family:monospace;">Zero-Server WASM + UI Publisher</div>
+          </div>
+        </div>
+        <span style="color:#6ee7b7;font-size:0.75rem;">→</span>
+      </a>
+      <a href="${escapeHtmlText(effectiveExplorerHref)}" data-uh-explorer-link="1" class="slx-uh-app-item ${canonicalActiveId === 'explorer' ? 'active' : ''}">
+        <div style="display:flex;align-items:center;gap:0.55rem;min-width:0;">
+          <span style="font-size:0.95rem;flex-shrink:0;">🔎</span>
+          <div>
+            <div style="font-size:0.76rem;font-weight:700;">Subnet Block Explorer</div>
+            <div style="font-size:0.62rem;color:#94a3b8;font-family:monospace;">Blocks, Receipts &amp; HFS Directory</div>
+          </div>
+        </div>
+        ${canonicalActiveId === 'explorer' ? '<span style="font-family:monospace;font-size:0.58rem;font-weight:800;color:#6ee7b7;">ACTIVE</span>' : '<span style="color:#64748b;font-size:0.75rem;">→</span>'}
+      </a>
+      <button type="button" data-uh-open-map="1" class="slx-uh-app-item">
+        <div style="display:flex;align-items:center;gap:0.55rem;min-width:0;">
+          <span style="font-size:0.95rem;flex-shrink:0;">🌍</span>
+          <div>
+            <div style="font-size:0.76rem;font-weight:700;">Global Subnet World Map</div>
+            <div style="font-size:0.62rem;color:#94a3b8;font-family:monospace;">Live RF &amp; TCP Mesh Topology</div>
+          </div>
+        </div>
+        <span style="color:#7dd3fc;font-family:monospace;font-size:0.62rem;font-weight:700;">Popup</span>
+      </button>
+      ${
+        hasActiveHfs
+          ? `<button type="button" data-uh-copy-hfs="1" class="slx-uh-app-item">
+              <div style="display:flex;align-items:center;gap:0.55rem;min-width:0;">
+                <span style="font-size:0.95rem;flex-shrink:0;">⛓️</span>
+                <div style="min-width:0;">
+                  <div style="font-size:0.74rem;font-weight:700;">${Date.now() < hfsCopiedUntil ? '✓ Copied Contract Address' : `Active ${escapeHtmlText(activeHfsLabel)} Contract`}</div>
+                  <div style="font-size:0.62rem;color:#7dd3fc;font-family:monospace;">${escapeHtmlText(shortHex(activeHfsAddr, 10, 6))}</div>
+                </div>
+              </div>
+              <span style="color:#94a3b8;font-family:monospace;font-size:0.62rem;">Copy</span>
+            </button>`
+          : ''
+      }
+      ${
+        typeof onToggleNodeDrawer === 'function'
+          ? `<button type="button" data-uh-node-drawer="1" class="slx-uh-app-item">
+              <div style="display:flex;align-items:center;gap:0.55rem;min-width:0;">
+                <span style="font-size:0.95rem;flex-shrink:0;">⚙️</span>
+                <div>
+                  <div style="font-size:0.75rem;font-weight:700;">Node &amp; RPC Inspector</div>
+                  <div style="font-size:0.62rem;color:#94a3b8;font-family:monospace;">Toggle Validator Connection Drawer</div>
+                </div>
+              </div>
+              <span style="color:#94a3b8;font-size:0.75rem;">→</span>
+            </button>`
+          : ''
+      }
     `;
 
     const installActiveBarHtml = canInstallActive
-      ? `<button type="button" data-uh-install-active="1" ${installingActiveBusy ? 'disabled' : ''} style="margin:4px 2px 2px;padding:7px 10px;border-radius:8px;border:1px solid rgba(52,211,153,0.65);background:linear-gradient(135deg,rgba(16,185,129,0.24),rgba(14,165,233,0.18));color:#ecfdf5;font-family:monospace;font-size:0.68rem;font-weight:800;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:6px;text-align:left;">
+      ? `<button type="button" data-uh-install-active="1" ${installingActiveBusy ? 'disabled' : ''} style="margin:4px 2px 2px;padding:7px 10px;border-radius:8px;border:1px solid rgba(52,211,153,0.65);background:linear-gradient(135deg,rgba(16,185,129,0.24),rgba(14,165,233,0.18));color:#ecfdf5;font-family:monospace;font-size:0.68rem;font-weight:800;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:6px;text-align:left;width:100%;">
           <span>${installingActiveBusy ? '⏳ Caching HTML…' : `⬇ Install "${escapeHtmlText(latestActiveSpec.shortLabel || latestActiveSpec.label)}" to My Apps`}</span>
-          <span style="color:#6ee7b7;font-size:0.62rem;">+ Pin Cache</span>
+          <span style="color:#6ee7b7;font-size:0.62rem;">+ Pin</span>
         </button>`
       : '';
 
@@ -4115,7 +4166,7 @@ export function mountSlxUnifiedHeader({
       : `
         <div style="margin:4px 2px;padding:10px 11px;border-radius:9px;border:1px dashed rgba(56,189,248,0.38);background:rgba(7,16,33,0.85);display:flex;flex-direction:column;gap:7px;">
           <div style="font-size:0.7rem;color:#cbd5e1;line-height:1.42;">
-            <strong style="color:#7dd3fc;">No apps installed yet.</strong> Browse the categorized App Directory and click <strong>⬇ Install</strong> on any use case to pin it here &amp; cache its HTML locally.
+            <strong style="color:#7dd3fc;">No apps pinned yet.</strong> Browse the App Directory and click <strong>⬇ Install</strong> on any use case to pin &amp; cache it locally.
           </div>
           <div style="display:flex;flex-wrap:wrap;gap:4px;">
             ${Object.values(APP_CATEGORIES)
@@ -4129,13 +4180,9 @@ export function mountSlxUnifiedHeader({
       `;
 
     refs.appsMenu.innerHTML = `
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 4px 8px;border-bottom:1px solid rgba(56,189,248,0.24);">
-        <a href="/apps.html" style="flex:1;text-decoration:none;padding:6px 8px;border-radius:7px;background:rgba(14,165,233,0.18);border:1px solid rgba(56,189,248,0.5);color:#e0f2fe;font-family:monospace;font-size:0.68rem;font-weight:800;text-align:center;">🧩 Browse Directory</a>
-        <a href="/apps.html?create=1" style="flex:1;text-decoration:none;padding:6px 8px;border-radius:7px;background:rgba(16,185,129,0.2);border:1px solid rgba(52,211,153,0.55);color:#d1fae5;font-family:monospace;font-size:0.68rem;font-weight:800;text-align:center;">➕ Publish App</a>
-      </div>
-      ${platformRowsHtml}
+      ${navItemsHtml}
       ${installActiveBarHtml}
-      <div style="display:flex;align-items:center;justify-content:space-between;padding:5px 6px 2px;margin-top:2px;border-top:1px solid rgba(51,65,85,0.6);">
+      <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 6px 2px;margin-top:4px;border-top:1px solid rgba(51,65,85,0.6);">
         <span class="slx-uh-apps-group-lbl" style="padding:0;">📦 My App Container (${installed.length})</span>
         <div style="display:inline-flex;align-items:center;gap:6px;">
           ${
@@ -4146,21 +4193,12 @@ export function mountSlxUnifiedHeader({
           <a href="/apps.html?view=installed" style="font-family:monospace;font-size:0.62rem;font-weight:700;color:#38bdf8;text-decoration:none;">Manage →</a>
         </div>
       </div>
-      <div style="display:flex;flex-direction:column;gap:2px;max-height:42vh;overflow-y:auto;">
+      <div style="display:flex;flex-direction:column;gap:2px;">
         ${installedListHtml}
       </div>
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:6px 6px 2px;margin-top:3px;border-top:1px solid rgba(51,65,85,0.6);font-family:monospace;font-size:0.61rem;color:#94a3b8;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:8px 6px 2px;margin-top:4px;border-top:1px solid rgba(51,65,85,0.6);font-family:monospace;font-size:0.61rem;color:#94a3b8;">
         <span title="Verified &amp; gunzipped HTML UI bundles stored in browser local cache for instant loads">⚡ ${cacheStats.count} cached (${cachedKb} KiB)</span>
         <a href="/apps.html?view=installed" style="color:#6ee7b7;text-decoration:none;font-weight:700;">Cache &amp; Order →</a>
-      </div>
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:5px;padding:5px 6px 2px;margin-top:3px;border-top:1px solid rgba(51,65,85,0.5);font-family:monospace;font-size:0.6rem;color:#94a3b8;">
-        <span>Open Source:</span>
-        <div style="display:inline-flex;gap:6px;">
-          <a href="https://github.com/superlexicon/haltproof-subroutines" target="_blank" rel="noopener" style="color:#7dd3fc;text-decoration:none;font-weight:700;">HFS ↗</a>
-          <a href="https://github.com/superlexicon/lexicon-js-sdk" target="_blank" rel="noopener" style="color:#7dd3fc;text-decoration:none;font-weight:700;">SDK ↗</a>
-          <a href="https://github.com/superlexicon/lexicon-hardware" target="_blank" rel="noopener" style="color:#7dd3fc;text-decoration:none;font-weight:700;">HW ↗</a>
-          <a href="https://github.com/superlexicon" target="_blank" rel="noopener" style="color:#6ee7b7;text-decoration:none;font-weight:700;">All Repos ↗</a>
-        </div>
       </div>
     `;
   };
@@ -4179,6 +4217,51 @@ export function mountSlxUnifiedHeader({
   }, 850);
 
   refs.appsMenu?.addEventListener('click', async (ev) => {
+    const expLink = ev.target.closest('[data-uh-explorer-link]');
+    if (expLink) {
+      const path = window.location?.pathname || '';
+      if (
+        (path === '/' || path.endsWith('/index.html')) &&
+        String(effectiveExplorerHref).includes('#slide-4')
+      ) {
+        ev.preventDefault();
+        closeHamburgerMenu();
+        if (typeof window.goToSlide === 'function') window.goToSlide(3);
+        window.dispatchEvent(new CustomEvent('slx:open-explorer'));
+        return;
+      }
+      closeHamburgerMenu();
+      return;
+    }
+    const openMapBtn = ev.target.closest('[data-uh-open-map]');
+    if (openMapBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeHamburgerMenu();
+      openSlxSubnetWorldMapModal({ initialView: 'map' });
+      return;
+    }
+    const copyHfsBtn = ev.target.closest('[data-uh-copy-hfs]');
+    if (copyHfsBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const addr = normHexPrefixed(getContractAddr?.());
+      if (addr) {
+        navigator.clipboard?.writeText(addr).catch(() => {});
+        hfsCopiedUntil = Date.now() + 1400;
+        renderPersonalAppsMenu();
+        setTimeout(renderPersonalAppsMenu, 1450);
+      }
+      return;
+    }
+    const nodeDrawerBtn = ev.target.closest('[data-uh-node-drawer]');
+    if (nodeDrawerBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeHamburgerMenu();
+      if (typeof onToggleNodeDrawer === 'function') onToggleNodeDrawer();
+      return;
+    }
     const updSlugBtn = ev.target.closest('[data-uh-update-slug]');
     if (updSlugBtn) {
       ev.preventDefault();
@@ -4311,46 +4394,60 @@ export function mountSlxUnifiedHeader({
     if (refs.extra) appBarMo.observe(refs.extra, { childList: true });
   }
 
-  const closeAppsMenu = () => {
-    refs.appsMenu?.classList.remove('is-open');
-    refs.appsBtn?.setAttribute('aria-expanded', 'false');
-  };
-
-  refs.appsBtn?.addEventListener('click', (ev) => {
+  refs.burgerBtn?.addEventListener('click', (ev) => {
     ev.stopPropagation();
-    const open = refs.appsMenu?.classList.toggle('is-open');
-    refs.appsBtn?.setAttribute('aria-expanded', open ? 'true' : 'false');
+    toggleHamburgerMenu();
+  });
+  refs.menuCloseBtn?.addEventListener('click', () => {
+    closeHamburgerMenu();
+  });
+  menuBackdrop.addEventListener('click', () => {
+    closeHamburgerMenu();
   });
 
-  const onDocClick = (ev) => {
-    if (!hdr.contains(ev.target)) {
-      closeAppsMenu();
-    }
-  };
   const onDocKey = (ev) => {
-    if (ev.key === 'Escape') closeAppsMenu();
+    if (ev.key === 'Escape') closeHamburgerMenu();
   };
-  document.addEventListener('click', onDocClick);
   document.addEventListener('keydown', onDocKey);
 
-  // Mount Wallet + Social/Messages pills in standardized order: [👥 Network] [💬 Messages] [🪪 Wallet] [📜 Txs]
+  // Mount Wallet Popup + Messages Drawer controllers folded into the Unified Account Header
   let walletUi = null;
   let socialUi = null;
-  if (wallet && refs.suitePills) {
+  if (wallet) {
     walletUi = mountSlxWalletHeader({
       wallet,
-      mountContainer: refs.suitePills,
+      hideHeaderPill: true,
       appTitle: effectiveTitle,
       onWalletSwitch,
+      onStateUpdate: (acct) => updateAccountHeaderUi(acct),
     });
+    updateAccountHeaderUi(walletUi?.getAccountState?.());
+
     socialUi = mountSlxSocialWidgets({
       wallet,
-      mountContainer: refs.suitePills,
+      hideHeaderPills: true,
       appId: canonicalActiveId || 'subnet1',
       appTitle: activeAppSpec?.label || effectiveTitle,
       rpcUrlFn,
       getAppPeers,
       socialClient,
+      onUnreadChange: (cnt) => {
+        latestUnreadMsgs = Number(cnt || 0);
+        if (refs.menuUnreadBadge) {
+          refs.menuUnreadBadge.style.display = latestUnreadMsgs > 0 ? 'inline-flex' : 'none';
+          refs.menuUnreadBadge.textContent = String(latestUnreadMsgs);
+        }
+        syncBurgerNotificationDot();
+      },
+    });
+
+    refs.walletOpenBtn?.addEventListener('click', () => {
+      closeHamburgerMenu();
+      walletUi?.openModal?.('wallet');
+    });
+    refs.messagesOpenBtn?.addEventListener('click', () => {
+      closeHamburgerMenu();
+      socialUi?.openMessages?.();
     });
   }
 
@@ -4365,7 +4462,7 @@ export function mountSlxUnifiedHeader({
   });
 
   const syncHeaderHeightVar = () => {
-    const h = hdr.offsetHeight || 114;
+    const h = hdr.offsetHeight || 72;
     document.documentElement?.style?.setProperty('--slx-unified-hdr-h', `${h}px`);
   };
   syncHeaderHeightVar();
@@ -4377,29 +4474,36 @@ export function mountSlxUnifiedHeader({
 
   return {
     headerEl: hdr,
+    menuDrawerEl: menuBackdrop,
+    openMenu: () => toggleHamburgerMenu(true),
+    closeMenu: () => closeHamburgerMenu(),
     contextSlot: refs.context,
     extraSlot: refs.extra,
     walletUi,
     socialUi,
     chainBar,
     setTitle: (nextTitle, nextSub = undefined) => {
-      if (refs.title && nextTitle !== undefined) refs.title.textContent = nextTitle;
-      if (refs.subtitle && nextSub !== undefined) refs.subtitle.textContent = nextSub;
+      if (nextSub !== undefined) currentSubtitle = nextSub;
+      if (refs.title && nextTitle !== undefined) {
+        refs.title.textContent = nextTitle;
+        refs.title.title = currentSubtitle ? `${nextTitle} — ${currentSubtitle}` : nextTitle;
+      }
     },
     refresh: () => {
       renderPersonalAppsMenu();
+      updateAccountHeaderUi(walletUi?.getAccountState?.());
       chainBar?.refresh?.();
       walletUi?.refresh?.();
       socialUi?.refresh?.();
     },
     destroy: () => {
       unsubPersonalApps();
-      document.removeEventListener('click', onDocClick);
       document.removeEventListener('keydown', onDocKey);
       ro?.disconnect();
       appBarMo?.disconnect();
       chainBar?.destroy?.();
       socialUi?.destroy?.();
+      menuBackdrop.remove();
       hdr.remove();
     },
   };

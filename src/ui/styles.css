@@ -17,16 +17,16 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
+  gap: 0.65rem;
   width: 100%;
-  height: 40px;
-  min-height: 40px;
-  padding: 0 1.2rem;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 1.1rem;
   background: linear-gradient(90deg, #040914 0%, #071226 50%, #040914 100%);
   border-bottom: 1px solid rgba(56, 189, 248, 0.28);
   font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.76rem;
-  color: #dbeafe;
+  font-size: 0.73rem;
+  color: #cbd5e1;
   white-space: nowrap;
   overflow-x: auto;
   scrollbar-width: none;
@@ -35,13 +35,17 @@
 }
 
 .slx-chain-bar.embedded {
-  height: 38px;
-  min-height: 38px;
-  padding: 0 1.25rem;
-  background: rgba(4, 9, 20, 0.94);
-  border-top: 1px solid rgba(56, 189, 248, 0.24);
-  border-bottom: none;
-  font-size: 0.76rem;
+  display: inline-flex;
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  min-height: 0;
+  padding: 0;
+  background: transparent;
+  border: none;
+  font-size: 0.73rem;
+  color: #94a3b8;
+  overflow-x: auto;
 }
 
 .slx-chain-bar::-webkit-scrollbar {
@@ -51,53 +55,64 @@
 .slx-cb-group {
   display: inline-flex;
   align-items: center;
-  gap: 0.48rem;
+  gap: 0.44rem;
   flex-shrink: 0;
 }
 
 .slx-cb-sep {
-  color: rgba(100, 116, 139, 0.45);
+  color: rgba(148, 163, 184, 0.42);
   user-select: none;
+  font-weight: 700;
+}
+
+.slx-cb-metric {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.26rem;
+  color: #cbd5e1;
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1.2;
 }
 
 .slx-cb-net {
   display: inline-flex;
   align-items: center;
-  gap: 0.42rem;
-  font-size: 0.78rem;
+  gap: 0.36rem;
+  font-size: 0.72rem;
   font-weight: 800;
-  color: #ecfdf5;
-  letter-spacing: 0.03em;
+  color: #e2e8f0;
+  letter-spacing: 0.02em;
 }
 
 .slx-cb-dot {
-  width: 8.5px;
-  height: 8.5px;
+  width: 7.5px;
+  height: 7.5px;
   border-radius: 999px;
   background: #f59e0b;
-  box-shadow: 0 0 7px #f59e0b;
+  box-shadow: 0 0 6px #f59e0b;
   display: inline-block;
   transition: all 0.2s ease;
 }
 
 .slx-cb-dot.live {
   background: #10b981;
-  box-shadow: 0 0 9px #10b981;
+  box-shadow: 0 0 8px #10b981;
 }
 
 .slx-cb-chip {
   display: inline-flex;
   align-items: center;
-  gap: 0.32rem;
-  padding: 0.18rem 0.56rem;
-  border-radius: 0.42rem;
-  background: rgba(15, 23, 42, 0.94);
-  border: 1px solid rgba(71, 85, 105, 0.58);
+  gap: 0.3rem;
+  padding: 0.14rem 0.48rem;
+  border-radius: 0.38rem;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid rgba(71, 85, 105, 0.55);
   color: #f1f5f9;
   font-family: inherit;
-  font-size: 0.74rem;
+  font-size: 0.72rem;
   font-weight: 700;
-  line-height: 1.25;
+  line-height: 1.2;
 }
 
 .slx-cb-chip.clickable {
@@ -124,7 +139,7 @@
 }
 
 .slx-cb-blk {
-  font-size: 0.82rem;
+  font-size: 0.75rem;
   font-weight: 800;
   color: #38bdf8;
   transition: color 0.18s ease, transform 0.18s ease;
@@ -139,32 +154,28 @@
 .slx-cb-phases {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  padding: 2px;
-  border-radius: 0.42rem;
-  background: rgba(2, 6, 23, 0.88);
-  border: 1px solid rgba(51, 65, 85, 0.7);
+  gap: 2px;
 }
 
 .slx-cb-phase {
-  padding: 0.15rem 0.44rem;
-  border-radius: 0.3rem;
-  font-size: 0.69rem;
+  padding: 0.08rem 0.34rem;
+  border-radius: 0.28rem;
+  font-size: 0.66rem;
   font-weight: 700;
   color: #64748b;
   transition: all 0.12s ease;
 }
 
 .slx-cb-phase.active {
-  background: rgba(56, 189, 248, 0.24);
+  background: rgba(56, 189, 248, 0.18);
   color: #bae6fd;
-  box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.6);
+  box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.48);
 }
 
 .slx-cb-phase.active.p4 {
-  background: rgba(16, 185, 129, 0.26);
+  background: rgba(16, 185, 129, 0.2);
   color: #6ee7b7;
-  box-shadow: inset 0 0 0 1px rgba(52, 211, 153, 0.65);
+  box-shadow: inset 0 0 0 1px rgba(52, 211, 153, 0.52);
 }
 
 .slx-cb-link {
@@ -780,8 +791,8 @@
   width: 100%;
   flex-shrink: 0;
   background: linear-gradient(180deg, #0d172b 0%, #091122 100%);
-  border-bottom: 1px solid rgba(56, 189, 248, 0.34);
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+  border-bottom: 1px solid rgba(56, 189, 248, 0.3);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.42);
   color: #f8fafc;
   font-family: Inter, system-ui, -apple-system, sans-serif;
 }
@@ -791,15 +802,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
-  min-height: 76px;
-  padding: 0.55rem 1.25rem;
+  min-height: 68px;
+  padding: 0.48rem 1.25rem;
   flex-wrap: nowrap;
-}
-
-@media (max-width: 960px) {
-  .slx-uh-main-row {
-    flex-wrap: wrap;
-  }
 }
 
 .slx-uh-left {
@@ -825,7 +830,7 @@
 }
 
 .slx-uh-logo {
-  height: 66px;
+  height: 54px;
   width: auto;
   object-fit: contain;
   display: block;
@@ -833,20 +838,20 @@
 
 @media (max-width: 1024px) {
   .slx-uh-logo {
-    height: 52px;
+    height: 44px;
   }
 }
 
 @media (max-width: 640px) {
   .slx-uh-logo {
-    height: 40px;
+    height: 34px;
   }
 }
 
 .slx-uh-divider {
   width: 1.5px;
-  height: 46px;
-  background: rgba(100, 116, 139, 0.5);
+  height: 42px;
+  background: rgba(100, 116, 139, 0.45);
   flex-shrink: 0;
 }
 
@@ -856,34 +861,30 @@
   min-width: 0;
   flex: 1 1 0%;
   overflow: hidden;
-  gap: 3px;
+  gap: 4px;
 }
 
 .slx-uh-title {
-  font-size: 1.18rem;
+  font-size: 1.14rem;
   font-weight: 800;
   color: #f8fafc;
   letter-spacing: -0.015em;
-  line-height: 1.22;
+  line-height: 1.2;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.slx-uh-subtitle {
-  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.78rem;
-  color: #94a3b8;
-  line-height: 1.3;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.slx-uh-telemetry-inline {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
-@media (max-width: 900px) {
-  .slx-uh-subtitle {
-    display: none;
-  }
+.slx-uh-telemetry-inline::-webkit-scrollbar {
+  display: none;
 }
 
 .slx-uh-context {
@@ -901,12 +902,6 @@
   flex-shrink: 0;
 }
 
-@media (max-width: 960px) {
-  .slx-uh-right {
-    flex-wrap: wrap;
-  }
-}
-
 .slx-uh-extra {
   display: inline-flex;
   align-items: center;
@@ -920,10 +915,10 @@
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  min-height: 44px;
-  padding: 0.38rem 1.25rem;
+  min-height: 42px;
+  padding: 0.34rem 1.25rem;
   background: linear-gradient(90deg, #071021 0%, #0a162d 50%, #071021 100%);
-  border-top: 1px solid rgba(56, 189, 248, 0.24);
+  border-top: 1px solid rgba(56, 189, 248, 0.2);
   flex-wrap: wrap;
 }
 
@@ -931,61 +926,213 @@
   display: flex;
 }
 
-.slx-uh-apps-wrap {
+.slx-uh-burger-btn {
   position: relative;
   display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border-radius: 0.62rem;
+  background: rgba(15, 23, 42, 0.75);
+  border: 1px solid rgba(56, 189, 248, 0.48);
+  color: #e2e8f0;
+  cursor: pointer;
+  transition: all 0.16s ease;
+  flex-shrink: 0;
 }
 
-.slx-uh-apps-btn {
+.slx-uh-burger-btn:hover,
+.slx-uh-burger-btn[aria-expanded='true'] {
+  background: rgba(14, 165, 233, 0.22);
+  border-color: #38bdf8;
+  color: #ffffff;
+}
+
+.slx-uh-burger-svg line {
+  transition: transform 0.18s ease, opacity 0.16s ease;
+  transform-origin: 12px 12px;
+}
+
+.slx-uh-burger-btn[aria-expanded='true'] .b-line-1 {
+  transform: translateY(5.5px) rotate(45deg);
+}
+
+.slx-uh-burger-btn[aria-expanded='true'] .b-line-2 {
+  opacity: 0;
+}
+
+.slx-uh-burger-btn[aria-expanded='true'] .b-line-3 {
+  transform: translateY(-5.5px) rotate(-45deg);
+}
+
+.slx-uh-burger-dot {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  background: #38bdf8;
+  border: 2px solid #091122;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.8);
+}
+
+.slx-uh-burger-dot.amber {
+  background: #f59e0b;
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.85);
+}
+
+.slx-uh-menu-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9940;
+  background: rgba(2, 6, 23, 0.55);
+  backdrop-filter: blur(4px);
+  display: none;
+  justify-content: flex-end;
+}
+
+.slx-uh-menu-backdrop.is-open {
+  display: flex;
+}
+
+.slx-uh-menu-drawer {
+  width: min(380px, 94vw);
+  height: 100%;
+  background: linear-gradient(180deg, #081020 0%, #0b1428 100%);
+  border-left: 1.5px solid rgba(56, 189, 248, 0.45);
+  box-shadow: -22px 0 56px rgba(0, 0, 0, 0.8);
+  color: #f1f5f9;
+  font-family: Inter, system-ui, -apple-system, sans-serif;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.slx-uh-account-hdr {
+  padding: 0.9rem 1rem 0.85rem;
+  background: linear-gradient(145deg, #070e1d 0%, #0c1931 100%);
+  border-bottom: 1px solid rgba(56, 189, 248, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  flex-shrink: 0;
+}
+
+.slx-uh-account-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.slx-uh-account-id {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-width: 0;
+  flex: 1;
+}
+
+.slx-uh-account-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 0.65rem;
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.22), rgba(14, 165, 233, 0.22));
+  border: 1px solid rgba(52, 211, 153, 0.55);
   display: inline-flex;
   align-items: center;
-  gap: 0.42rem;
-  padding: 0.42rem 0.8rem;
-  border-radius: 0.65rem;
-  background: rgba(14, 165, 233, 0.16);
-  border: 1px solid rgba(56, 189, 248, 0.58);
+  justify-content: center;
+  font-size: 1.05rem;
+  flex-shrink: 0;
+  position: relative;
+}
+
+.slx-uh-account-avatar.spectator {
+  background: rgba(15, 23, 42, 0.9);
+  border-color: rgba(56, 189, 248, 0.48);
+}
+
+.slx-uh-account-avatar .slx-wallet-dot {
+  position: absolute;
+  bottom: -2px;
+  right: -2px;
+  width: 9px;
+  height: 9px;
+  border: 2px solid #081020;
+}
+
+.slx-uh-account-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.45rem;
+}
+
+.slx-uh-acct-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.38rem;
+  padding: 0.44rem 0.6rem;
+  border-radius: 0.55rem;
+  border: 1px solid rgba(56, 189, 248, 0.48);
+  background: rgba(14, 165, 233, 0.15);
   color: #e0f2fe;
-  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.78rem;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 0.72rem;
   font-weight: 700;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: all 0.14s ease;
   white-space: nowrap;
 }
 
-.slx-uh-apps-btn:hover,
-.slx-uh-apps-btn[aria-expanded='true'] {
+.slx-uh-acct-btn:hover {
   background: rgba(14, 165, 233, 0.26);
   border-color: #38bdf8;
   color: #ffffff;
 }
 
-.slx-uh-apps-menu {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  width: 295px;
-  max-height: 82vh;
-  overflow-y: auto;
-  padding: 0.45rem;
-  border-radius: 0.8rem;
-  background: #0a1224;
-  border: 1.5px solid rgba(56, 189, 248, 0.52);
-  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.78);
-  display: none;
-  flex-direction: column;
-  gap: 0.18rem;
-  z-index: 9930;
+.slx-uh-acct-btn.wallet {
+  border-color: rgba(52, 211, 153, 0.55);
+  background: rgba(16, 185, 129, 0.16);
+  color: #d1fae5;
 }
 
-.slx-uh-apps-menu.is-open {
+.slx-uh-acct-btn.wallet:hover {
+  background: rgba(16, 185, 129, 0.26);
+  border-color: #34d399;
+  color: #ffffff;
+}
+
+.slx-uh-menu-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0.65rem 0.75rem;
   display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.slx-uh-menu-footer {
+  padding: 0.6rem 0.9rem;
+  background: #060c18;
+  border-top: 1px solid rgba(51, 65, 85, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 0.66rem;
+  color: #94a3b8;
+  flex-shrink: 0;
 }
 
 .slx-uh-apps-group-lbl {
-  padding: 0.28rem 0.48rem 0.12rem;
+  padding: 0.35rem 0.5rem 0.16rem;
   font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: 0.6rem;
+  font-size: 0.63rem;
   font-weight: 800;
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -996,12 +1143,17 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.5rem;
-  padding: 0.42rem 0.55rem;
-  border-radius: 0.5rem;
+  gap: 0.55rem;
+  padding: 0.48rem 0.6rem;
+  border-radius: 0.55rem;
   border: 1px solid transparent;
+  background: transparent;
   color: #e2e8f0;
   text-decoration: none;
+  font-family: inherit;
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
   transition: all 0.13s ease;
 }
 
@@ -1015,13 +1167,6 @@
   background: rgba(14, 165, 233, 0.18);
   border-color: rgba(56, 189, 248, 0.65);
   color: #7dd3fc;
-}
-
-.slx-uh-suite-pills {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.34rem;
-  flex-wrap: wrap;
 }
 
 /* ==========================================================================
@@ -1186,18 +1331,20 @@
 
 /* Multi-Subnet Selector Pill & Fixed Popover in Chain Bar */
 .slx-cb-subnet-btn {
-  background: rgba(15, 23, 42, 0.85);
-  border: 1px solid rgba(56, 189, 248, 0.45);
-  border-radius: 999px;
-  padding: 2px 9px;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  padding: 1px 5px;
+  margin-left: -5px;
   cursor: pointer;
-  transition: all 0.16s ease;
+  transition: background 0.15s ease, color 0.15s ease;
   font-family: inherit;
 }
 
-.slx-cb-subnet-btn:hover {
-  border-color: rgba(56, 189, 248, 0.85);
-  background: rgba(14, 165, 233, 0.18);
+.slx-cb-subnet-btn:hover,
+.slx-cb-subnet-btn[aria-expanded='true'] {
+  background: rgba(56, 189, 248, 0.14);
+  color: #ffffff;
 }
 
 .slx-cb-subnet-menu {
@@ -1286,56 +1433,30 @@
 
   .slx-uh-main-row {
     flex-wrap: nowrap;
-    min-height: 48px;
-    padding: 0.34rem 0.65rem;
-    gap: 0.4rem;
-  }
-
-  .slx-uh-left {
+    min-height: 52px;
+    padding: 0.38rem 0.75rem;
     gap: 0.5rem;
   }
 
+  .slx-uh-left {
+    gap: 0.55rem;
+  }
+
   .slx-uh-logo {
-    height: 30px;
+    height: 32px;
   }
 
   .slx-uh-divider {
-    height: 24px;
+    height: 28px;
   }
 
   .slx-uh-title {
-    font-size: 0.86rem;
+    font-size: 0.9rem;
   }
 
-  .slx-uh-right,
-  .slx-uh-suite-pills,
-  .slx-social-pill-group,
-  .slx-wallet-pill-group {
-    flex-wrap: nowrap;
-    gap: 0.28rem;
-  }
-
-  .slx-social-btn .slx-btn-lbl,
-  .slx-wasm-proof-pill {
-    display: none !important;
-  }
-
-  .slx-uh-apps-btn,
-  .slx-social-btn,
-  .slx-wallet-btn {
-    padding: 0.32rem 0.52rem;
-    font-size: 0.71rem;
-    border-radius: 0.52rem;
-    gap: 0.28rem;
-  }
-
-  .slx-uh-apps-menu {
-    position: fixed;
-    top: calc(var(--slx-unified-hdr-h, 80px) + 4px);
-    left: 8px;
-    right: 8px;
-    width: auto;
-    max-height: calc(100dvh - var(--slx-unified-hdr-h, 80px) - 16px);
+  .slx-uh-burger-btn {
+    width: 36px;
+    height: 36px;
   }
 
   .slx-uh-app-bar {
@@ -1370,70 +1491,38 @@
     font-size: 0.7rem;
   }
 
-  .slx-chain-bar,
   .slx-chain-bar.embedded {
-    height: 32px;
-    min-height: 32px;
-    padding: 0 0.65rem;
-    gap: 0.4rem;
-    font-size: 0.68rem;
+    font-size: 0.66rem;
   }
 
   .slx-cb-secondary,
-  [data-cb='hash'],
-  [data-cb='hfs'],
+  .slx-cb-sec-sep,
   .slx-cb-phase-sub {
     display: none !important;
   }
 
-  .slx-cb-subnet-btn {
-    padding: 1px 7px;
-    font-size: 0.68rem;
-  }
-
-  .slx-cb-chip,
-  .slx-cb-link {
-    padding: 0.12rem 0.42rem;
-    font-size: 0.67rem;
-  }
-
   .slx-cb-phase {
-    padding: 0.1rem 0.3rem;
-    font-size: 0.63rem;
+    padding: 0.06rem 0.26rem;
+    font-size: 0.61rem;
   }
 }
 
 @media (max-width: 560px) {
-  .slx-uh-divider,
-  .slx-uh-titles {
-    display: none !important;
+  .slx-uh-logo {
+    height: 26px;
   }
 
-  .slx-uh-logo {
-    height: 25px;
+  .slx-uh-divider {
+    height: 24px;
+  }
+
+  .slx-uh-title {
+    font-size: 0.82rem;
   }
 
   [data-uh='mobileSlot'] button {
     padding: 0.26rem 0.44rem !important;
     font-size: 0.67rem !important;
-  }
-
-  [data-uh='appsLabel'] {
-    max-width: 68px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    display: inline-block;
-    vertical-align: bottom;
-  }
-
-  #slxWalletAddrBadge {
-    max-width: 82px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    display: inline-block;
-    vertical-align: bottom;
   }
 
   .slx-modal-backdrop {
@@ -1474,7 +1563,8 @@
     font-size: 16px !important;
   }
 
-  .slx-social-drawer {
+  .slx-social-drawer,
+  .slx-uh-menu-drawer {
     width: 100vw;
     max-width: 100vw;
     border-left: none;

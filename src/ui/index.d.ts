@@ -9,10 +9,30 @@ export function openIdentityCreateModal(
 
 export function mountSlxWalletHeader(opts: {
   wallet: SlxWalletManager;
-  mountContainer: HTMLElement | null;
+  mountContainer?: HTMLElement | null;
   appTitle?: string;
   onWalletSwitch?: ((kp: KeypairInfo) => Promise<void> | void) | null;
-}): { refresh: () => void } | null;
+  hideHeaderPill?: boolean;
+  onStateUpdate?: ((acct: {
+    deployed: boolean;
+    label: string;
+    nickname: string;
+    identityAddr: string;
+    eoaAddr: string;
+    tag4: string;
+  }) => void) | null;
+}): {
+  refresh: () => void;
+  openModal: (initialTab?: string) => void;
+  getAccountState: () => {
+    deployed: boolean;
+    label: string;
+    nickname: string;
+    identityAddr: string;
+    eoaAddr: string;
+    tag4: string;
+  };
+} | null;
 
 export function registerHfsTypeDeployer(
   typeName: string,
@@ -55,12 +75,14 @@ export function mountSlxChainBar(opts?: {
 
 export function mountSlxSocialWidgets(opts: {
   wallet: SlxWalletManager;
-  mountContainer: HTMLElement | null;
+  mountContainer?: HTMLElement | null;
   appId?: string;
   appTitle?: string;
   rpcUrlFn?: () => string;
   getAppPeers?: (() => Array<{ identityAddr: string; label?: string; role?: string }>) | null;
   socialClient?: SlxSocialClient | null;
+  hideHeaderPills?: boolean;
+  onUnreadChange?: ((count: number) => void) | null;
 }): {
   client: SlxSocialClient;
   refresh: () => Promise<SlxSocialClient>;
@@ -81,9 +103,12 @@ export const SLX_PLATFORM_APPS: Array<{
 
 export function mountSlxUnifiedHeader(opts?: {
   mountContainer?: HTMLElement | null;
+  mountId?: string;
   wallet?: SlxWalletManager | null;
   activeAppId?: string;
+  appId?: string;
   title?: string;
+  appTitle?: string;
   subtitle?: string;
   logoSrc?: string;
   logoHref?: string;
@@ -101,6 +126,9 @@ export function mountSlxUnifiedHeader(opts?: {
   appsList?: typeof SLX_PLATFORM_APPS;
 }): {
   headerEl: HTMLElement;
+  menuDrawerEl: HTMLElement;
+  openMenu: () => void;
+  closeMenu: () => void;
   contextSlot: HTMLElement | null;
   extraSlot: HTMLElement | null;
   walletUi: ReturnType<typeof mountSlxWalletHeader>;

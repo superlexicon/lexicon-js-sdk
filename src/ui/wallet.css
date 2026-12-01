@@ -34,6 +34,20 @@
   z-index: 50;
 }
 
+.slx-chain-bar.embedded {
+  display: inline-flex;
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  min-height: 0;
+  padding: 0;
+  background: transparent;
+  border: none;
+  font-size: 0.72rem;
+  color: #94a3b8;
+  overflow-x: auto;
+}
+
 .slx-chain-bar::-webkit-scrollbar {
   display: none;
 }
@@ -41,30 +55,42 @@
 .slx-cb-group {
   display: inline-flex;
   align-items: center;
-  gap: 0.48rem;
+  gap: 0.44rem;
   flex-shrink: 0;
 }
 
 .slx-cb-sep {
-  color: rgba(100, 116, 139, 0.45);
+  color: rgba(148, 163, 184, 0.42);
   user-select: none;
+  font-weight: 700;
+}
+
+.slx-cb-metric {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.26rem;
+  color: #cbd5e1;
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1.2;
 }
 
 .slx-cb-net {
   display: inline-flex;
   align-items: center;
   gap: 0.36rem;
+  font-size: 0.72rem;
   font-weight: 800;
-  color: #ecfdf5;
-  letter-spacing: 0.03em;
+  color: #e2e8f0;
+  letter-spacing: 0.02em;
 }
 
 .slx-cb-dot {
-  width: 7px;
-  height: 7px;
+  width: 7.5px;
+  height: 7.5px;
   border-radius: 999px;
   background: #f59e0b;
-  box-shadow: 0 0 7px #f59e0b;
+  box-shadow: 0 0 6px #f59e0b;
   display: inline-block;
   transition: all 0.2s ease;
 }
@@ -113,6 +139,7 @@
 }
 
 .slx-cb-blk {
+  font-size: 0.75rem;
   font-weight: 800;
   color: #38bdf8;
   transition: color 0.18s ease, transform 0.18s ease;
@@ -128,31 +155,27 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding: 1px;
-  border-radius: 0.36rem;
-  background: rgba(2, 6, 23, 0.85);
-  border: 1px solid rgba(51, 65, 85, 0.65);
 }
 
 .slx-cb-phase {
-  padding: 0.1rem 0.34rem;
-  border-radius: 0.26rem;
-  font-size: 0.61rem;
+  padding: 0.08rem 0.34rem;
+  border-radius: 0.28rem;
+  font-size: 0.66rem;
   font-weight: 700;
   color: #64748b;
   transition: all 0.12s ease;
 }
 
 .slx-cb-phase.active {
-  background: rgba(56, 189, 248, 0.22);
-  color: #7dd3fc;
-  box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.55);
+  background: rgba(56, 189, 248, 0.18);
+  color: #bae6fd;
+  box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.48);
 }
 
 .slx-cb-phase.active.p4 {
-  background: rgba(16, 185, 129, 0.24);
+  background: rgba(16, 185, 129, 0.2);
   color: #6ee7b7;
-  box-shadow: inset 0 0 0 1px rgba(52, 211, 153, 0.6);
+  box-shadow: inset 0 0 0 1px rgba(52, 211, 153, 0.52);
 }
 
 .slx-cb-link {
