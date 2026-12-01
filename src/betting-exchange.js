@@ -899,18 +899,21 @@ export class BettingExchangeClient {
   }
 
   /**
-   * Fast 3-call slice for live multi-leg match screens (e.g. SuperLexicon World Cup):
-   * Fetches `getMarketsOverview`, `getTraderPortfolio(myIdentityAddr)`, and `getMarketSnapshot(selectedEventId)`
-   * in 1 parallel round-trip without querying historical oracle metadata across unrelated events.
+   * Fast single-round-trip slice for live multi-leg match screens (e.g. SuperLexicon World Cup):
+   * Fetches `getMarketsOverview`, `getTraderPortfolio(myIdentityAddr)`, and `getMarketSnapshot`
+   * across all `eventIds` in 1 parallel round-trip so every runner row renders 3-deep Back & Lay ladders.
    */
   async fetchMatchExchangeSlice({ eventIds = [], selectedEventId = '', myIdentityAddr = '' } = {}) {
     const cfg = await this.ensureStaticConfig();
     if (!cfg) return null;
     const rpc = this.rpcUrlFn();
-    const wantedSet = new Set(eventIds.filter(Boolean).map((e) => String(e).toLowerCase()));
-    const targetEv = String(selectedEventId || eventIds[0] || '').toLowerCase();
+    const uniqIds = Array.from(
+      new Set(eventIds.filter(Boolean).map((e) => String(e).toLowerCase()))
+    );
+    const wantedSet = new Set(uniqIds);
+    const targetEv = String(selectedEventId || uniqIds[0] || '').toLowerCase();
 
-    const [ovHex, portHex] = await Promise.all([
+    const [ovHex, portHex, ...snapHexes] = await Promise.all([
       slxNodeRpc(rpc, 'eth_call', [{ to: cfg.addr, data: BettingExchangeAbi.getMarketsOverview() }, 'latest']),
       myIdentityAddr && myIdentityAddr !== ZERO_ADDR
         ? slxNodeRpc(rpc, 'eth_call', [
@@ -918,6 +921,12 @@ export class BettingExchangeClient {
             'latest',
           ]).catch(() => '0x')
         : Promise.resolve('0x'),
+      ...uniqIds.map((evId) =>
+        slxNodeRpc(rpc, 'eth_call', [
+          { to: cfg.addr, data: BettingExchangeAbi.getMarketSnapshot(evId) },
+          'latest',
+        ]).catch(() => '0x')
+      ),
     ]);
 
     const overview = decodeMarketsOverviewHex(ovHex);
@@ -927,24 +936,28 @@ export class BettingExchangeClient {
         : { walletBalanceUnits: 0, positions: [], openOrders: [] };
 
     const matchedMarkets = overview.markets.filter((m) => wantedSet.has(m.eventId));
-    const listedSelected = overview.markets.find((m) => m.eventId === targetEv) || null;
-    let snapshot = null;
-    if (listedSelected) {
-      const snapHex = await slxNodeRpc(rpc, 'eth_call', [
-        { to: cfg.addr, data: BettingExchangeAbi.getMarketSnapshot(targetEv) },
-        'latest',
-      ]).catch(() => '0x');
-      if (snapHex && snapHex !== '0x') {
-        snapshot = decodeMarketSnapshotHex(snapHex);
+    const marketsByEventId = new Map(matchedMarkets.map((m) => [m.eventId, m]));
+    const snapshotsByEventId = new Map();
+    for (let i = 0; i < uniqIds.length; i++) {
+      const evId = uniqIds[i];
+      if (!marketsByEventId.has(evId)) continue;
+      const sh = snapHexes[i];
+      if (sh && sh !== '0x') {
+        const decoded = decodeMarketSnapshotHex(sh);
+        if (decoded) snapshotsByEventId.set(evId, decoded);
       }
     }
+
+    const listedSelected = marketsByEventId.get(targetEv) || null;
+    const snapshot = snapshotsByEventId.get(targetEv) || null;
 
     return {
       exchangeAddr: cfg.addr,
       quoteLedger: cfg.quoteLedger,
       escrowIdentity: cfg.escrowIdentity,
       blockNumber: overview.blockNumber,
-      marketsByEventId: new Map(matchedMarkets.map((m) => [m.eventId, m])),
+      marketsByEventId,
+      snapshotsByEventId,
       selectedMarket: listedSelected,
       snapshot,
       portfolio,
