@@ -28,6 +28,14 @@ export const SUPER_ORACLE_CONNECTORS = Object.freeze({
   FX_SPOT: 5,
   SPORTS_EVENTS: 6,
   WEBHOOK_DIGEST: 7,
+  EQUITIES_YAHOO: 8,
+  AVIATION_FLIGHTS: 9,
+  CRYPTO_MARKET: 10,
+  MACRO_RATES: 11,
+  AIR_ENVIRONMENTAL: 12,
+  ENERGY_GRID_CARBON: 13,
+  SPACE_WEATHER_RF: 14,
+  SHIPPING_TRANSIT: 15,
 });
 
 export const SUPER_ORACLE_CAPABILITIES = Object.freeze({
@@ -38,7 +46,15 @@ export const SUPER_ORACLE_CAPABILITIES = Object.freeze({
   FX_SPOT: 1 << 4,
   SPORTS_EVENTS: 1 << 5,
   WEBHOOK_DIGEST: 1 << 6,
-  ALL_PUBLIC: 0x7f,
+  EQUITIES_YAHOO: 1 << 7,
+  AVIATION_FLIGHTS: 1 << 8,
+  CRYPTO_MARKET: 1 << 9,
+  MACRO_RATES: 1 << 10,
+  AIR_ENVIRONMENTAL: 1 << 11,
+  ENERGY_GRID_CARBON: 1 << 12,
+  SPACE_WEATHER_RF: 1 << 13,
+  SHIPPING_TRANSIT: 1 << 14,
+  ALL_PUBLIC: 0x7fff,
 });
 
 export function packSuperOracleFeedRules(schemaKind, connectorKind, quorumM = 3) {
@@ -335,13 +351,23 @@ export class SuperOracleClient {
     const { registryAddr, oracleAddr } = await this.resolveAddresses();
     if (!registryAddr || !oracleAddr) return null;
     const rpc = this.rpcUrlFn();
-    const rawFeeds = await slxNodeRpc(rpc, 'eth_call', [
-      { to: registryAddr, data: OracleRegistryAbi.getActiveFeedsForReporter(reporterAddr, 0, 32) },
-      'latest',
-    ]);
-    const parsed = decodeOracleRegistryFeedsHex(rawFeeds);
+    const pageSize = 20;
+    let offset = 0;
+    let currentBlock = 0;
+    const allFeeds = [];
+    while (true) {
+      const rawFeeds = await slxNodeRpc(rpc, 'eth_call', [
+        { to: registryAddr, data: OracleRegistryAbi.getActiveFeedsForReporter(reporterAddr, offset, pageSize) },
+        'latest',
+      ]);
+      const parsed = decodeOracleRegistryFeedsHex(rawFeeds);
+      currentBlock = parsed.currentBlock;
+      allFeeds.push(...parsed.feeds);
+      offset += parsed.feeds.length;
+      if (parsed.feeds.length === 0 || offset >= parsed.totalMatched) break;
+    }
     const states = await Promise.all(
-      parsed.feeds.map((f) =>
+      allFeeds.map((f) =>
         slxNodeRpc(rpc, 'eth_call', [
           { to: f.targetOracle || oracleAddr, data: SuperOracleAbi.getFeedState(f.feedId) },
           'latest',
@@ -353,8 +379,8 @@ export class SuperOracleClient {
     return {
       registryAddr,
       oracleAddr,
-      currentBlock: parsed.currentBlock,
-      feeds: parsed.feeds.map((f, i) => ({ ...f, state: states[i] })),
+      currentBlock,
+      feeds: allFeeds.map((f, i) => ({ ...f, state: states[i] })),
     };
   }
 }
