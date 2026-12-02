@@ -85,6 +85,54 @@ export const WEATHER_REGIME_SOURCES = Object.freeze({
   3: { id: 3, code: 'EXTERNAL_CAT_MODEL', label: 'Authorized Institutional Cat-Model Feed', short: 'Institutional Cat-Feed' },
 });
 
+export const WEATHER_MARKOV_STATES = Object.freeze({
+  0: {
+    id: 0,
+    code: 'QUIESCENT',
+    short: 'S0 Quiescent',
+    label: 'S0 · Quiescent Baseline',
+    badgeTone: 'slate',
+    colorHex: '#64748b',
+    desc: 'Calm station trajectory; flat or receding gradient with quiescent physical precursors.',
+  },
+  1: {
+    id: 1,
+    code: 'PRECURSOR',
+    short: 'S1 Precursor',
+    label: 'S1 · Precursor Drift',
+    badgeTone: 'cyan',
+    colorHex: '#38bdf8',
+    desc: 'Early physical precursor active (pressure drop / swarm / moisture) or positive drift toward trigger.',
+  },
+  2: {
+    id: 2,
+    code: 'INTENSIFYING',
+    short: 'S2 Intensifying',
+    label: 'S2 · Rapid Intensification',
+    badgeTone: 'amber',
+    colorHex: '#f59e0b',
+    desc: 'Sustained positive velocity (Δx/Δt > 0) and acceleration/coupling driving rapid hazard escalation.',
+  },
+  3: {
+    id: 3,
+    code: 'CRITICAL',
+    short: 'S3 Critical',
+    label: 'S3 · Critical Trigger',
+    badgeTone: 'rose',
+    colorHex: '#f43f5e',
+    desc: 'Attachment threshold breached or imminent along the active Markov intensification trajectory.',
+  },
+  4: {
+    id: 4,
+    code: 'DECAYING',
+    short: 'S4 Decaying',
+    label: 'S4 · Post-Peak Decaying',
+    badgeTone: 'emerald',
+    colorHex: '#10b981',
+    desc: 'System receding away from trigger (Δx/Δt < 0); relaxes to Quiescent unless a secondary wave forms.',
+  },
+});
+
 export const WEATHER_DEMO_TREASURY_UNITS = 25_000_000; // 2,500.00 PUSD
 
 export const WEATHER_METRICS = Object.freeze({
@@ -507,6 +555,339 @@ export function formatPolicyRateAndMultiple(rateBps) {
     grossMultipleStr: `${grossMult.toFixed(2)}x`,
     netClaimPerDollarStr: `+$${netClaimPerDollar.toFixed(2)}/$1`,
     underwriterYieldIfSafeStr: `+${uwYieldPct.toFixed(2)}%`,
+  };
+}
+
+/**
+ * Evaluates the v3.0 5-State Non-Homogeneous Markov Regime-Trajectory Process
+ * (`S0 Quiescent` -> `S1 Precursor` -> `S2 Intensifying` -> `S3 Critical Trigger` <-> `S4 Decaying`),
+ * matching `qmodel::evaluate_markov_trajectory_model` in `weather-oracle` (`#![no_std]` integer math).
+ *
+ * Weights recent velocity (`dx/dt`), acceleration (`d²x/dt²`), and physical precursor couplings
+ * over static historical climatology.
+ */
+export function evaluateMarkovTrajectoryModel(
+  policy = {},
+  perilDetails = null,
+  actuarialPricing = null,
+  currentBlock = 0
+) {
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const idiv = (a, b) => (b === 0 ? 0 : Math.trunc(a / b));
+
+  const metricKind = Number(perilDetails?.metricKind || policy?.metricKind || 1);
+  const direction = Number(perilDetails?.direction || policy?.direction || 1);
+  const payoutMode = Number(perilDetails?.payoutMode || policy?.payoutMode || 2);
+  const attachVal = Math.round(Number(perilDetails?.attachValX100 ?? policy?.attachValX100 ?? 0));
+  const exhaustVal = Math.round(Number(perilDetails?.exhaustValX100 ?? policy?.exhaustValX100 ?? attachVal));
+  const sgn = direction === WEATHER_DIRECTIONS.LTE_LOWER ? -1 : 1;
+
+  const rawHist = Array.isArray(perilDetails?.history) ? perilDetails.history : [];
+  const liveMedX100 = Math.round(
+    Number(
+      perilDetails?.medianLiveMetricX100 ??
+        (rawHist.length > 0 ? rawHist[rawHist.length - 1].metricValX100 : 0)
+    )
+  );
+
+  let ensSpreadX100 = Number(actuarialPricing?.ensembleSpreadX100 || 0);
+  if (ensSpreadX100 <= 0 && Array.isArray(perilDetails?.reporters)) {
+    const activeVals = perilDetails.reporters
+      .filter((r) => r && r.hasTelemetry)
+      .map((r) => Number(r.liveMetricX100 || 0));
+    if (activeVals.length >= 2) {
+      const sorted = [...activeVals].sort((a, b) => a - b);
+      const med = sorted[Math.floor(sorted.length / 2)];
+      const devs = sorted.map((x) => Math.abs(x - med)).sort((a, b) => a - b);
+      ensSpreadX100 = Math.max(25, Math.round(devs[Math.floor(devs.length / 2)] * 2.2));
+    }
+  }
+
+  let synopAmpBps = Number(actuarialPricing?.synopAmpBps || 0);
+  if (synopAmpBps <= 0) {
+    synopAmpBps = 10_000;
+    const syn = perilDetails?.synop;
+    if (syn) {
+      if (metricKind !== 7 && syn.pressureHpa > 850 && syn.pressureHpa < 1009) {
+        synopAmpBps += clamp(Math.round((1009 - syn.pressureHpa) * 160), 0, 4800);
+      }
+      if (metricKind === 7 && syn.windKmh > 2) {
+        synopAmpBps += clamp(Math.round(syn.windKmh * 220), 0, 6500);
+      }
+    }
+  }
+
+  let remHorizonBps = Number(actuarialPricing?.remHorizonBps || 0);
+  if (remHorizonBps <= 0) {
+    const endBlk = Number(perilDetails?.coverageEndBlock || policy?.coverageEndBlock || 0);
+    const cutBlk = Number(perilDetails?.tradingCutoffBlock || policy?.tradingCutoffBlock || 0);
+    const curBlk = Number(currentBlock || 0);
+    if (endBlk > curBlk && curBlk > 0) {
+      const estSpan = Math.max(24, endBlk - Math.max(0, cutBlk - 48));
+      remHorizonBps = clamp(Math.round(((endBlk - curBlk) * 10_000) / estSpan), 1000, 10_000);
+    } else {
+      remHorizonBps = 6_000;
+    }
+  }
+
+  const lockedFloorBps = Math.max(
+    Number(actuarialPricing?.lockedFloorBps || 0),
+    Number(perilDetails?.impliedLivePayoutBps || 0)
+  );
+
+  const rawSpan = Math.abs(exhaustVal - attachVal);
+  const charSpan = Math.max(rawSpan, Math.floor(Math.abs(attachVal) / 4), 200);
+
+  // 1. Proximity to Attachment in [0..10_000] bps
+  const signedGapToAttach = (attachVal - liveMedX100) * sgn;
+  const proximityBps =
+    signedGapToAttach <= 0
+      ? 10_000
+      : Math.max(0, 10_000 - Math.min(10_000, idiv(signedGapToAttach * 10_000, charSpan * 2)));
+
+  // 2. Exponentially-weighted recent velocity (dx/dt) & acceleration (d²x/dt²)
+  let velBps = 0;
+  let accelBps = 0;
+  let rawRecentDeltaX100 = 0;
+  if (rawHist.length >= 2) {
+    const slice = rawHist.slice(Math.max(0, rawHist.length - 9));
+    const m = slice.length;
+    const splitIdx = Math.floor(m / 2);
+    let recentNum = 0;
+    let recentDen = 0;
+    let priorNum = 0;
+    let priorDen = 0;
+    let rawNumX100 = 0;
+    let rawDenX100 = 0;
+
+    for (let i = 1; i < m; i++) {
+      const rawStepX100 = Number(slice[i].metricValX100) - Number(slice[i - 1].metricValX100);
+      const dVal = rawStepX100 * sgn;
+      const stepBps = clamp(idiv(dVal * 10_000, charSpan), -8_000, 8_000);
+      const w = 1 << Math.min(i, 8);
+      if (i > splitIdx) {
+        recentNum += stepBps * w;
+        recentDen += w;
+        rawNumX100 += rawStepX100 * w;
+        rawDenX100 += w;
+      } else {
+        priorNum += stepBps * w;
+        priorDen += w;
+      }
+    }
+    const vRec = recentDen > 0 ? idiv(recentNum, recentDen) : 0;
+    const vPri = priorDen > 0 ? idiv(priorNum, priorDen) : vRec;
+    velBps = clamp(vRec, -6_000, 6_000);
+    accelBps = clamp(vRec - vPri, -6_000, 6_000);
+    rawRecentDeltaX100 = rawDenX100 > 0 ? Math.round(rawNumX100 / rawDenX100) : 0;
+  }
+
+  const precursorBoostBps = clamp(Math.max(0, synopAmpBps - 10_000), 0, 12_000);
+  const spreadBps = clamp(idiv(ensSpreadX100 * 10_000, charSpan), 0, 6_000);
+
+  // 3. Classify active Markov state S_t in {0..4}
+  let currentState = 0;
+  if (proximityBps >= 9_500 || lockedFloorBps >= 2_500) {
+    currentState = 3; // CRITICAL
+  } else if (velBps >= 220 && (accelBps >= -40 || proximityBps >= 6_200 || precursorBoostBps >= 1_800)) {
+    currentState = 2; // INTENSIFYING
+  } else if (velBps <= -180 && proximityBps >= 3_500) {
+    currentState = 4; // DECAYING
+  } else if (velBps > 45 || precursorBoostBps >= 900 || proximityBps >= 8_200 || spreadBps >= 1_800) {
+    currentState = 1; // PRECURSOR
+  } else {
+    currentState = 0; // QUIESCENT
+  }
+
+  let pi = [0, 0, 0, 0, 0];
+  pi[currentState] = 7_600;
+  if (currentState === 0) {
+    pi[1] = 1_800;
+    pi[4] = 600;
+  } else if (currentState === 1) {
+    pi[0] = 900;
+    pi[2] = 1_200;
+    pi[3] = 300;
+  } else if (currentState === 2) {
+    pi[1] = 800;
+    pi[3] = 1_300;
+    pi[4] = 300;
+  } else if (currentState === 3) {
+    pi[2] = 1_800;
+    pi[4] = 600;
+  } else {
+    pi[0] = 1_600;
+    pi[1] = 800;
+  }
+  const initialBeliefBps = [...pi];
+
+  // 4. Trajectory-conditioned 5x5 row-stochastic transition matrix P
+  const posVel = Math.max(0, velBps);
+  const negVel = Math.max(0, -velBps);
+  const posAcc = Math.max(0, accelBps);
+  const driveUp = Math.min(
+    5_200,
+    posVel * 2 + posAcc + Math.floor(precursorBoostBps / 2) + Math.floor(spreadBps / 3)
+  );
+  const driveDown = Math.min(4_800, negVel * 2 + (accelBps < 0 ? Math.floor(-accelBps / 2) : 0));
+  const proxPush = Math.min(2_500, Math.floor(proximityBps / 4));
+
+  const p01 = Math.min(4_800, 900 + Math.floor(driveUp / 2));
+  const p02 = Math.min(2_000, 120 + Math.floor(driveUp / 5));
+  const row0 = [10_000 - p01 - p02, p01, p02, 0, 0];
+
+  const p12 = Math.min(5_800, 1_400 + Math.floor((driveUp * 3) / 5) + Math.floor(proxPush / 3));
+  const p13 = Math.min(2_200, 150 + Math.floor(proxPush / 3) + Math.floor(posAcc / 4));
+  const p14 = Math.min(10_000 - p12 - p13 - 500, 600 + Math.floor(driveDown / 2));
+  const p10 = Math.min(400, 10_000 - p12 - p13 - p14);
+  const row1 = [p10, 10_000 - p10 - p12 - p13 - p14, p12, p13, p14];
+
+  const p23 = Math.min(6_800, 1_800 + Math.floor((driveUp * 3) / 5) + Math.floor((proxPush * 3) / 4));
+  const p24 = Math.min(10_000 - p23 - 800, 450 + Math.floor(driveDown / 2));
+  const p21 = Math.min(550, 10_000 - p23 - p24);
+  const row2 = [0, p21, 10_000 - p21 - p23 - p24, p23, p24];
+
+  let row3;
+  if (metricKind !== 5) {
+    row3 = [0, 0, 400, 9_400, 200];
+  } else {
+    const p34 = Math.min(4_500, 1_200 + Math.floor(driveDown / 2));
+    row3 = [0, 0, 1_000, 9_000 - p34, p34];
+  }
+
+  const p40 = Math.min(6_800, 2_800 + Math.floor(driveDown / 2));
+  const p41 = Math.min(10_000 - p40 - 400, 600 + Math.floor(driveUp / 3));
+  const row4 = [p40, p41, 0, 0, 10_000 - p40 - p41];
+
+  const P = [row0, row1, row2, row3, row4];
+
+  // 5. K-step Chapman-Kolmogorov forward rollout (`pi_{k+1} = pi_k * P`) & trajectory cone
+  const kSteps = clamp(2 + Math.floor((remHorizonBps * 6) / 10_000), 1, 8);
+  const spreadStep = Math.max(ensSpreadX100, Math.floor(charSpan / 8));
+  const projectedTrajectory = [];
+
+  for (let step = 0; step < kSteps; step++) {
+    const next = [0, 0, 0, 0, 0];
+    for (let i = 0; i < 5; i++) {
+      for (let j = 0; j < 5; j++) {
+        next[j] += Math.floor((pi[i] * P[i][j]) / 10_000);
+      }
+    }
+    const sum = next[0] + next[1] + next[2] + next[3] + next[4];
+    if (sum < 10_000) {
+      next[currentState] += 10_000 - sum;
+    }
+    pi = next;
+
+    const stepNum = step + 1;
+    const stepDrift = Math.floor((posVel * charSpan * stepNum) / 20_000);
+    const stepRelax = Math.floor((negVel * charSpan * stepNum) / 24_000);
+    const stepOffsets = [
+      -Math.floor(spreadStep / 4) - stepRelax,
+      Math.floor(stepDrift / 2) + Math.floor((spreadStep * stepNum) / (2 * kSteps + 1)),
+      stepDrift + Math.floor((spreadStep * (3 + stepNum)) / 4),
+      stepDrift + Math.max(Math.floor((charSpan * (2 + stepNum)) / (kSteps + 2)), spreadStep * 2),
+      -Math.floor(spreadStep / 2) - stepRelax,
+    ];
+    let expOff = 0;
+    for (let s = 0; s < 5; s++) {
+      expOff += (pi[s] * stepOffsets[s]) / 10_000;
+    }
+    const expectedValX100 = Math.round(liveMedX100 + sgn * expOff);
+    const upperIntensifyingX100 = Math.round(liveMedX100 + sgn * stepOffsets[2]);
+    const lowerRelaxingX100 = Math.round(liveMedX100 + sgn * stepOffsets[0]);
+    projectedTrajectory.push({
+      stepOffset: stepNum,
+      expectedValX100,
+      upperIntensifyingX100,
+      lowerRelaxingX100,
+      stateProbsBps: [...pi],
+    });
+  }
+
+  // 6. State-conditioned trajectory emission payoffs
+  const driftProj = Math.floor((posVel * charSpan * kSteps) / 20_000);
+  const stateProjOffsets = [
+    -Math.floor(spreadStep / 4),
+    Math.floor(driftProj / 2) + Math.floor(spreadStep / 2),
+    driftProj + Math.floor((spreadStep * 5) / 4),
+    driftProj + Math.max(charSpan, spreadStep * 2),
+    -Math.floor(spreadStep / 2),
+  ];
+  const stateRiskMultBps = [7_800, 9_600, 12_200, 14_200, 8_200];
+
+  let pureAcc = 0;
+  let wangAcc = 0;
+  let wangNorm = 0;
+  for (let s = 0; s < 5; s++) {
+    const simVal = Math.round(liveMedX100 + sgn * stateProjOffsets[s]);
+    const statePayBps = computeParametricPayoutBps(
+      simVal,
+      direction,
+      payoutMode,
+      attachVal,
+      exhaustVal
+    );
+    let effPay = statePayBps;
+    if (s === 3) {
+      effPay = Math.max(statePayBps, payoutMode === 1 ? 10_000 : 5_800);
+    } else if (s === 2) {
+      effPay = Math.max(statePayBps, payoutMode === 1 ? 3_500 : 2_200);
+    }
+    const wP = pi[s];
+    const wQ = Math.floor((wP * stateRiskMultBps[s]) / 10_000);
+    pureAcc += effPay * wP;
+    wangAcc += effPay * wQ;
+    wangNorm += wQ;
+  }
+
+  const markovPureBps = clamp(Math.max(Math.floor(pureAcc / 10_000), lockedFloorBps), 100, 9_900);
+  const rawWang = wangNorm > 0 ? Math.floor(wangAcc / wangNorm) : markovPureBps + 120;
+  const markovWangBps = clamp(Math.max(rawWang, markovPureBps + 85, lockedFloorBps), 160, 9_900);
+
+  // Blend 78% Markov Trajectory + 22% 5-agency physical ensemble when available (matching `weather-oracle` v3.0)
+  const wMkv = rawHist.length >= 3 ? 7_800 : 6_200;
+  const wEns = 10_000 - wMkv;
+  const ensPure = Number(actuarialPricing?.pureLossBps || policy?.liveHazardBps || markovPureBps);
+  const ensWang = Number(actuarialPricing?.wangTechnicalBps || policy?.liveHazardBps || markovWangBps);
+
+  const blendedPureBps = clamp(
+    Math.max(Math.floor((markovPureBps * wMkv + ensPure * wEns) / 10_000), lockedFloorBps),
+    100,
+    9_900
+  );
+  const blendedTechnicalBps = clamp(
+    Math.max(
+      Math.floor((markovWangBps * wMkv + ensWang * wEns) / 10_000),
+      blendedPureBps + 50,
+      lockedFloorBps
+    ),
+    150,
+    9_900
+  );
+
+  return {
+    currentState,
+    stateSpec: WEATHER_MARKOV_STATES[currentState] || WEATHER_MARKOV_STATES[0],
+    velocityBps: velBps,
+    velocityPerStepX100: rawRecentDeltaX100,
+    accelBps,
+    proximityBps,
+    precursorBoostBps,
+    synopAmpBps,
+    ensSpreadX100,
+    kSteps,
+    markovWeightBps: wMkv,
+    initialBeliefBps,
+    transitionMatrixBps: P,
+    horizonProbsBps: pi,
+    triggerTailProbBps: pi[2] + pi[3],
+    projectedTrajectory,
+    markovPureBps,
+    markovWangBps,
+    blendedPureBps,
+    blendedTechnicalBps,
+    markovFairQuote: formatPolicyRateAndMultiple(blendedTechnicalBps),
   };
 }
 
@@ -1249,21 +1630,48 @@ export class WeatherInsuranceClient {
       ? decodeWeatherAccountPortfolioHex(portHex)
       : { walletBalanceUnits: 0, positions: [], openOrders: [] };
 
-    const perilDetailsList = await Promise.all(
-      overview.policies.map((p) =>
-        slxNodeRpc(rpc, 'eth_call', [
-          { to: p.oracleAddr, data: WeatherOracleAbi.getPerilDetails(p.perilId) },
-          'latest',
-        ])
-          .then(decodePerilDetailsHex)
-          .catch(() => null)
-      )
+    const perPolicyPayloads = await Promise.all(
+      overview.policies.map(async (p) => {
+        const ora = p.oracleAddr && p.oracleAddr !== ZERO_ADDR ? p.oracleAddr : '';
+        const [det, snap, ap] = await Promise.all([
+          ora
+            ? slxNodeRpc(rpc, 'eth_call', [
+                { to: ora, data: WeatherOracleAbi.getPerilDetails(p.perilId) },
+                'latest',
+              ])
+                .then(decodePerilDetailsHex)
+                .catch(() => null)
+            : Promise.resolve(null),
+          slxNodeRpc(rpc, 'eth_call', [
+            { to: cfg.addr, data: WeatherInsuranceAbi.getPolicySnapshot(p.perilId) },
+            'latest',
+          ])
+            .then(decodePolicySnapshotHex)
+            .catch(() => null),
+          ora
+            ? slxNodeRpc(rpc, 'eth_call', [
+                { to: ora, data: WeatherOracleAbi.getLiveActuarialPricing(p.perilId) },
+                'latest',
+              ])
+                .then((hx) => (hx && hx !== '0x' ? decodeActuarialPricingHex(hx) : null))
+                .catch(() => null)
+            : Promise.resolve(null),
+        ]);
+        const markov = evaluateMarkovTrajectoryModel(p, det, ap, overview.blockNumber);
+        return { det, snap, ap, markov };
+      })
     );
 
-    const policies = overview.policies.map((p, idx) => ({
-      ...p,
-      perilDetails: perilDetailsList[idx],
-    }));
+    const policies = overview.policies.map((p, idx) => {
+      const bundle = perPolicyPayloads[idx];
+      return {
+        ...p,
+        perilDetails: bundle.det,
+        snapshot: bundle.snap,
+        actuarialPricing: bundle.ap,
+        markov: bundle.markov,
+      };
+    });
 
     const activeFirst = policies.find((p) => p.status === WEATHER_POLICY_STATUS.ACTIVE);
     const targetPerilId =
@@ -1273,23 +1681,18 @@ export class WeatherInsuranceClient {
 
     let snapshot = null;
     let actuarialPricing = null;
+    let markov = null;
     let regimePrior = null;
     let qmodelWeightsHash = WEATHER_QMODEL_WEIGHTS_HASH;
     if (targetPerilId) {
       const targetPol = policies.find((p) => p.perilId === targetPerilId);
       const targetOra = targetPol?.oracleAddr || '';
-      const extraCalls = [
-        slxNodeRpc(rpc, 'eth_call', [
-          { to: cfg.addr, data: WeatherInsuranceAbi.getPolicySnapshot(targetPerilId) },
-          'latest',
-        ]),
-      ];
+      snapshot = targetPol?.snapshot || null;
+      actuarialPricing = targetPol?.actuarialPricing || null;
+      markov = targetPol?.markov || null;
+
       if (targetOra && targetOra !== ZERO_ADDR) {
-        extraCalls.push(
-          slxNodeRpc(rpc, 'eth_call', [
-            { to: targetOra, data: WeatherOracleAbi.getLiveActuarialPricing(targetPerilId) },
-            'latest',
-          ]).catch(() => '0x'),
+        const [qhHex, rpHex] = await Promise.all([
           slxNodeRpc(rpc, 'eth_call', [
             { to: targetOra, data: WeatherOracleAbi.qmodelWeightsHash() },
             'latest',
@@ -1297,19 +1700,14 @@ export class WeatherInsuranceClient {
           slxNodeRpc(rpc, 'eth_call', [
             { to: targetOra, data: WeatherOracleAbi.getRegimePrior(targetPerilId) },
             'latest',
-          ]).catch(() => '0x')
-        );
-      }
-      const [snapHex, apHex, qhHex, rpHex] = await Promise.all(extraCalls);
-      snapshot = decodePolicySnapshotHex(snapHex);
-      if (apHex && apHex !== '0x') {
-        actuarialPricing = decodeActuarialPricingHex(apHex);
-      }
-      if (qhHex && qhHex.length >= 66) {
-        qmodelWeightsHash = qhHex.slice(0, 66).toLowerCase();
-      }
-      if (rpHex && rpHex !== '0x') {
-        regimePrior = decodeRegimePriorHex(rpHex);
+          ]).catch(() => '0x'),
+        ]);
+        if (qhHex && qhHex.length >= 66) {
+          qmodelWeightsHash = qhHex.slice(0, 66).toLowerCase();
+        }
+        if (rpHex && rpHex !== '0x') {
+          regimePrior = decodeRegimePriorHex(rpHex);
+        }
       }
     }
 
@@ -1325,6 +1723,7 @@ export class WeatherInsuranceClient {
       selectedPerilId: targetPerilId,
       snapshot,
       actuarialPricing,
+      markov,
       regimePrior,
       qmodelWeightsHash,
       portfolio,

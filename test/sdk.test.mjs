@@ -1732,6 +1732,7 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
     WEATHER_TECTONIC_PROVINCES,
     WEATHER_PERIL_DOMAINS,
     WEATHER_REGIME_SOURCES,
+    WEATHER_MARKOV_STATES,
     WEATHER_METRICS,
     WEATHER_PAYOUT_MODES,
     WEATHER_DIRECTIONS,
@@ -1744,6 +1745,7 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
     WeatherOracleAbi,
     WeatherInsuranceAbi,
     computeParametricPayoutBps,
+    evaluateMarkovTrajectoryModel,
     decodeActuarialPricingHex,
     decodeRegimePriorHex,
     packWeatherCoords,
@@ -1823,6 +1825,52 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
   const q20 = formatPolicyRateAndMultiple(2000);
   assert.equal(q20.premiumRatePct, '20.00%');
   assert.equal(q20.grossMultipleStr, '5.00x');
+
+  // 5-State Non-Homogeneous Markov Regime-Trajectory Model (Quiescent vs Intensifying)
+  assert.equal(Object.keys(WEATHER_MARKOV_STATES).length, 5);
+  const mkvFlat = evaluateMarkovTrajectoryModel(
+    { metricKind: 1, direction: 1, payoutMode: 2, attachValX100: 5000, exhaustValX100: 10000 },
+    {
+      metricKind: 1,
+      direction: 1,
+      payoutMode: 2,
+      attachValX100: 5000,
+      exhaustValX100: 10000,
+      medianLiveMetricX100: 2800,
+      history: [
+        { block: 10, metricValX100: 2800, hazardBps: 400 },
+        { block: 20, metricValX100: 2790, hazardBps: 400 },
+        { block: 30, metricValX100: 2810, hazardBps: 400 },
+        { block: 40, metricValX100: 2800, hazardBps: 400 },
+      ],
+    },
+    { ensembleSpreadX100: 180, synopAmpBps: 10000, remHorizonBps: 6000, lockedFloorBps: 0 }
+  );
+  const mkvSurge = evaluateMarkovTrajectoryModel(
+    { metricKind: 1, direction: 1, payoutMode: 2, attachValX100: 5000, exhaustValX100: 10000 },
+    {
+      metricKind: 1,
+      direction: 1,
+      payoutMode: 2,
+      attachValX100: 5000,
+      exhaustValX100: 10000,
+      medianLiveMetricX100: 2800,
+      history: [
+        { block: 10, metricValX100: 800, hazardBps: 200 },
+        { block: 20, metricValX100: 1300, hazardBps: 350 },
+        { block: 30, metricValX100: 2000, hazardBps: 700 },
+        { block: 40, metricValX100: 2800, hazardBps: 1200 },
+      ],
+    },
+    { ensembleSpreadX100: 350, synopAmpBps: 13200, remHorizonBps: 6000, lockedFloorBps: 0 }
+  );
+  assert.equal(mkvFlat.currentState, 0); // S0 Quiescent
+  assert.equal(mkvSurge.currentState, 2); // S2 Intensifying
+  assert.ok(mkvSurge.velocityBps > 900);
+  assert.ok(mkvSurge.accelBps > 0);
+  assert.ok(mkvSurge.markovWangBps > mkvFlat.markovWangBps * 2);
+  assert.equal(mkvSurge.horizonProbsBps.reduce((a, b) => a + b, 0), 10_000);
+  assert.ok(mkvSurge.projectedTrajectory.length >= 2);
 
   const pid = '0x' + 'bb'.repeat(32);
   const orc = '0x' + '22'.repeat(20);
