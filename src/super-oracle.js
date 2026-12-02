@@ -1,0 +1,364 @@
+/**
+ * SuperOracle & OracleRegistry SDK (`@superlexicon/sdk/super-oracle`)
+ *
+ * Zero-dependency ABI encoders, wire decoders, and client helpers for:
+ *  - `oracle_registry.wasm` (`HFS_TYPE_ORACLE_REGISTRY`) — Stateless Zero-DB Feed & Reporter Directory
+ *  - `super_oracle.wasm` (`HFS_TYPE_SUPER_ORACLE`) — Unified Multi-Domain Bonded BFT Truth HFS
+ */
+
+import { hexToBytes, bytesToHex, utf8ToBytes, keccak256Hex } from './crypto.js';
+import { ZERO_ADDR, encodeAbi, decodeUintWord, decodeAddrWord, readU16BE, readU64BE } from './abi.js';
+import { getDefaultNodeWsUrl, slxNodeRpc } from './rpc.js';
+import { fetchRegisteredHfsByType } from './identity.js';
+
+export const HFS_TYPE_ORACLE_REGISTRY = 'ORACLE_REGISTRY';
+export const HFS_TYPE_SUPER_ORACLE = 'SUPER_ORACLE';
+
+export const SUPER_ORACLE_SCHEMAS = Object.freeze({
+  SCALAR_I64_STREAM: 1,
+  DISCRETE_OUTCOME: 2,
+  BYTES32_DIGEST: 3,
+});
+
+export const SUPER_ORACLE_CONNECTORS = Object.freeze({
+  WEATHER_WMO: 1,
+  SEISMIC_FDSN: 2,
+  HYDRO_GLOFAS: 3,
+  MARINE_SURGE: 4,
+  FX_SPOT: 5,
+  SPORTS_EVENTS: 6,
+  WEBHOOK_DIGEST: 7,
+});
+
+export const SUPER_ORACLE_CAPABILITIES = Object.freeze({
+  WEATHER_WMO: 1 << 0,
+  SEISMIC_FDSN: 1 << 1,
+  HYDRO_GLOFAS: 1 << 2,
+  MARINE_SURGE: 1 << 3,
+  FX_SPOT: 1 << 4,
+  SPORTS_EVENTS: 1 << 5,
+  WEBHOOK_DIGEST: 1 << 6,
+  ALL_PUBLIC: 0x7f,
+});
+
+export function packSuperOracleFeedRules(schemaKind, connectorKind, quorumM = 3) {
+  return (
+    ((BigInt(schemaKind) & 0xffn) << 16n) |
+    ((BigInt(connectorKind) & 0xffn) << 8n) |
+    (BigInt(quorumM) & 0xffn)
+  );
+}
+
+function asU64Twos(signedInt) {
+  return BigInt.asUintN(64, BigInt(Math.round(Number(signedInt || 0))));
+}
+
+function readI64BE(bytes, off) {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset + off, 8);
+  return Number(dv.getBigInt64(0, false));
+}
+
+function readI32BE(bytes, off) {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset + off, 4);
+  return dv.getInt32(0, false);
+}
+
+function unwrapAbiBytes(hex) {
+  if (!hex || hex === '0x') return new Uint8Array(0);
+  const raw = hexToBytes(hex);
+  if (raw.length >= 64) {
+    const off = Number(readU64BE(raw, 24));
+    if (off === 32) {
+      const len = Number(readU64BE(raw, 56));
+      if (64 + len <= raw.length) return raw.slice(64, 64 + len);
+    }
+  }
+  return raw;
+}
+
+export const OracleRegistryAbi = Object.freeze({
+  initialize(identityRegistryAddr, canonicalSuperOracleAddr = ZERO_ADDR) {
+    return encodeAbi('initialize(address,address)', [
+      ['address', identityRegistryAddr],
+      ['address', canonicalSuperOracleAddr],
+    ]);
+  },
+  setCanonicalSuperOracle(superOracleAddr) {
+    return encodeAbi('setCanonicalSuperOracle(address)', [['address', superOracleAddr]]);
+  },
+  canonicalSuperOracle() {
+    return encodeAbi('canonicalSuperOracle()', []);
+  },
+  identityRegistry() {
+    return encodeAbi('identityRegistry()', []);
+  },
+  feedCount() {
+    return encodeAbi('feedCount()', []);
+  },
+  reporterCount() {
+    return encodeAbi('reporterCount()', []);
+  },
+  registerReporter(capabilitiesMask, agencySlot, endpointLabel) {
+    return encodeAbi('registerReporter(uint64,uint64,string)', [
+      ['uint64', BigInt(capabilitiesMask)],
+      ['uint64', BigInt(agencySlot)],
+      ['string', String(endpointLabel || '')],
+    ]);
+  },
+  getReporterProfile(reporterAddr) {
+    return encodeAbi('getReporterProfile(address)', [['address', reporterAddr]]);
+  },
+  getReportersSlice(offset = 0, limit = 16) {
+    return encodeAbi('getReportersSlice(uint64,uint64)', [
+      ['uint64', BigInt(offset)],
+      ['uint64', BigInt(limit)],
+    ]);
+  },
+  registerFeed({
+    feedId,
+    schemaKind = SUPER_ORACLE_SCHEMAS.SCALAR_I64_STREAM,
+    connectorKind,
+    quorumM = 3,
+    cadenceBlocks = 10,
+    expiryBlock = 0,
+    maxDeviationX100 = 0,
+    targetOracle = ZERO_ADDR,
+    label,
+    paramsJson,
+  }) {
+    const paramsBytes =
+      typeof paramsJson === 'string'
+        ? utf8ToBytes(paramsJson)
+        : utf8ToBytes(JSON.stringify(paramsJson || {}));
+    return encodeAbi(
+      'registerFeed(bytes32,uint64,uint64,uint64,uint64,address,string,bytes)',
+      [
+        ['bytes32', feedId],
+        ['uint64', packSuperOracleFeedRules(schemaKind, connectorKind, quorumM)],
+        ['uint64', BigInt(cadenceBlocks)],
+        ['uint64', BigInt(expiryBlock)],
+        ['uint64', BigInt(maxDeviationX100)],
+        ['address', targetOracle || ZERO_ADDR],
+        ['string', String(label || '')],
+        ['bytes', paramsBytes],
+      ]
+    );
+  },
+  setFeedStatus(feedId, status) {
+    return encodeAbi('setFeedStatus(bytes32,uint64)', [
+      ['bytes32', feedId],
+      ['uint64', BigInt(status)],
+    ]);
+  },
+  getFeedSpec(feedId) {
+    return encodeAbi('getFeedSpec(bytes32)', [['bytes32', feedId]]);
+  },
+  getActiveFeedsForReporter(reporterAddr = ZERO_ADDR, offset = 0, limit = 32) {
+    return encodeAbi('getActiveFeedsForReporter(address,uint64,uint64)', [
+      ['address', reporterAddr || ZERO_ADDR],
+      ['uint64', BigInt(offset)],
+      ['uint64', BigInt(limit)],
+    ]);
+  },
+});
+
+export const SuperOracleAbi = Object.freeze({
+  initialize(identityRegistryAddr, oracleRegistryAddr, bondLedgerAddr, bondEscrowAddr) {
+    return encodeAbi('initialize(address,address,address,address)', [
+      ['address', identityRegistryAddr],
+      ['address', oracleRegistryAddr],
+      ['address', bondLedgerAddr],
+      ['address', bondEscrowAddr],
+    ]);
+  },
+  setOracleRegistry(oracleRegistryAddr) {
+    return encodeAbi('setOracleRegistry(address)', [['address', oracleRegistryAddr]]);
+  },
+  claimAndStakeDemoBond() {
+    return encodeAbi('claimAndStakeDemoBond()', []);
+  },
+  syncDepositedBond() {
+    return encodeAbi('syncDepositedBond()', []);
+  },
+  stakeBond(amountUnits) {
+    return encodeAbi('stakeBond(uint64)', [['uint64', BigInt(amountUnits)]]);
+  },
+  withdrawBond(amountUnits) {
+    return encodeAbi('withdrawBond(uint64)', [['uint64', BigInt(amountUnits)]]);
+  },
+  getReporterStake(reporterAddr) {
+    return encodeAbi('getReporterStake(address)', [['address', reporterAddr]]);
+  },
+  submitScalarStream(feedId, valueX100, covariatesPacked, rawDigest) {
+    return encodeAbi('submitScalarStream(bytes32,uint64,uint64,bytes32)', [
+      ['bytes32', feedId],
+      ['uint64', asU64Twos(valueX100)],
+      ['uint64', BigInt(covariatesPacked || 0)],
+      ['bytes32', rawDigest],
+    ]);
+  },
+  submitFinalScalar(feedId, finalValueX100, rawDigest) {
+    return encodeAbi('submitFinalScalar(bytes32,uint64,bytes32)', [
+      ['bytes32', feedId],
+      ['uint64', asU64Twos(finalValueX100)],
+      ['bytes32', rawDigest],
+    ]);
+  },
+  submitDiscreteOutcome(feedId, outcomeCode, scoreA, scoreB, rawDigest) {
+    return encodeAbi('submitDiscreteOutcome(bytes32,uint64,uint64,uint64,bytes32)', [
+      ['bytes32', feedId],
+      ['uint64', BigInt(outcomeCode)],
+      ['uint64', asU64Twos(scoreA)],
+      ['uint64', asU64Twos(scoreB)],
+      ['bytes32', rawDigest],
+    ]);
+  },
+  submitDigestAttestation(feedId, attestedRoot, rawDigest) {
+    return encodeAbi('submitDigestAttestation(bytes32,bytes32,bytes32)', [
+      ['bytes32', feedId],
+      ['bytes32', attestedRoot],
+      ['bytes32', rawDigest],
+    ]);
+  },
+  finalizeFeed(feedId) {
+    return encodeAbi('finalizeFeed(bytes32)', [['bytes32', feedId]]);
+  },
+  getFeedState(feedId) {
+    return encodeAbi('getFeedState(bytes32)', [['bytes32', feedId]]);
+  },
+  getFeedDetails(feedId) {
+    return encodeAbi('getFeedDetails(bytes32)', [['bytes32', feedId]]);
+  },
+});
+
+export function decodeOracleRegistryFeedsHex(hex) {
+  const b = unwrapAbiBytes(hex);
+  if (b.length < 24) return { currentBlock: 0, totalMatched: 0, feeds: [] };
+  const currentBlock = Number(readU64BE(b, 0));
+  const totalMatched = Number(readU64BE(b, 8));
+  const returned = Number(readU64BE(b, 16));
+  const dec = new TextDecoder();
+  const feeds = [];
+  let pos = 24;
+
+  for (let i = 0; i < returned; i++) {
+    if (pos + 128 > b.length) break;
+    const lLen = readU16BE(b, pos + 124);
+    const pLen = readU16BE(b, pos + 126);
+    const end = pos + 128 + lLen + pLen;
+    if (end > b.length) break;
+    const paramsStr = dec.decode(b.slice(pos + 128 + lLen, end));
+    let params = null;
+    try {
+      params = JSON.parse(paramsStr);
+    } catch (_) {}
+
+    feeds.push({
+      feedId: bytesToHex(b.slice(pos, pos + 32)).toLowerCase(),
+      status: b[pos + 32],
+      schemaKind: b[pos + 33],
+      connectorKind: b[pos + 34],
+      quorumM: b[pos + 35],
+      hasFinal: b[pos + 36] === 1,
+      dueNow: b[pos + 37] === 1,
+      targetOracle: bytesToHex(b.slice(pos + 40, pos + 60)).toLowerCase(),
+      creator: bytesToHex(b.slice(pos + 60, pos + 80)).toLowerCase(),
+      cadenceBlocks: Number(readU64BE(b, pos + 80)),
+      expiryBlock: Number(readU64BE(b, pos + 88)),
+      maxDeviationX100: Number(readU64BE(b, pos + 96)),
+      lastReportedBlock: Number(readU64BE(b, pos + 104)),
+      minBondUnits: Number(readU64BE(b, pos + 112)),
+      label: dec.decode(b.slice(pos + 128, pos + 128 + lLen)),
+      paramsJson: paramsStr,
+      params,
+    });
+    pos = end;
+  }
+  return { currentBlock, totalMatched, feeds };
+}
+
+export function decodeSuperOracleFeedStateHex(hex) {
+  const b = unwrapAbiBytes(hex);
+  if (b.length < 160 || b[0] !== 1) return null;
+  return {
+    exists: true,
+    status: b[1],
+    schemaKind: b[2],
+    connectorKind: b[3],
+    quorumM: b[4],
+    slotCount: b[5],
+    activeCount: b[6],
+    consensusOutcome: readU16BE(b, 8),
+    consensusScoreA: readI32BE(b, 12),
+    consensusScoreB: readI32BE(b, 16),
+    seq: Number(readU64BE(b, 24)),
+    expiryBlock: Number(readU64BE(b, 32)),
+    quorumBlock: Number(readU64BE(b, 40)),
+    finalizedBlock: Number(readU64BE(b, 48)),
+    medianScalarX100: readI64BE(b, 56),
+    spreadX100: Number(readU64BE(b, 64)),
+    bftCovariates: readU64BE(b, 72),
+    minBondUnits: Number(readU64BE(b, 80)),
+    maxDeviationX100: Number(readU64BE(b, 88)),
+    consensusDigest: bytesToHex(b.slice(96, 128)).toLowerCase(),
+    historyTotal: Number(readU64BE(b, 128)),
+  };
+}
+
+export class SuperOracleClient {
+  constructor({ rpcUrlFn = () => getDefaultNodeWsUrl(), registryAddr = '', oracleAddr = '' } = {}) {
+    this.rpcUrlFn = rpcUrlFn;
+    this.registryAddr = registryAddr ? registryAddr.toLowerCase() : '';
+    this.oracleAddr = oracleAddr ? oracleAddr.toLowerCase() : '';
+  }
+
+  async resolveAddresses() {
+    const rpc = this.rpcUrlFn();
+    if (!this.registryAddr) {
+      const regs = await fetchRegisteredHfsByType(HFS_TYPE_ORACLE_REGISTRY, { rpcUrl: rpc });
+      const active = regs.filter((x) => x.status === 1);
+      const chosen = active.length ? active[active.length - 1] : regs[regs.length - 1];
+      if (chosen?.primaryAddr) this.registryAddr = chosen.primaryAddr.toLowerCase();
+    }
+    if (!this.oracleAddr && this.registryAddr) {
+      const hx = await slxNodeRpc(rpc, 'eth_call', [
+        { to: this.registryAddr, data: OracleRegistryAbi.canonicalSuperOracle() },
+        'latest',
+      ]);
+      const addr = decodeAddrWord(hx);
+      if (addr && addr !== ZERO_ADDR) this.oracleAddr = addr.toLowerCase();
+    }
+    return { registryAddr: this.registryAddr, oracleAddr: this.oracleAddr };
+  }
+
+  async fetchOverview(reporterAddr = ZERO_ADDR) {
+    const { registryAddr, oracleAddr } = await this.resolveAddresses();
+    if (!registryAddr || !oracleAddr) return null;
+    const rpc = this.rpcUrlFn();
+    const rawFeeds = await slxNodeRpc(rpc, 'eth_call', [
+      { to: registryAddr, data: OracleRegistryAbi.getActiveFeedsForReporter(reporterAddr, 0, 32) },
+      'latest',
+    ]);
+    const parsed = decodeOracleRegistryFeedsHex(rawFeeds);
+    const states = await Promise.all(
+      parsed.feeds.map((f) =>
+        slxNodeRpc(rpc, 'eth_call', [
+          { to: f.targetOracle || oracleAddr, data: SuperOracleAbi.getFeedState(f.feedId) },
+          'latest',
+        ])
+          .then(decodeSuperOracleFeedStateHex)
+          .catch(() => null)
+      )
+    );
+    return {
+      registryAddr,
+      oracleAddr,
+      currentBlock: parsed.currentBlock,
+      feeds: parsed.feeds.map((f, i) => ({ ...f, state: states[i] })),
+    };
+  }
+}
+
+export function deriveSuperOracleFeedId(domain, key) {
+  return keccak256Hex(utf8ToBytes(`SLX_SUPER_ORACLE_FEED_V1:${domain}:${key}`)).toLowerCase();
+}

@@ -2520,5 +2520,46 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
   assert.equal(decPort.openOrders[0].keepInPlay, true);
 }
 
-console.log('✅ @superlexicon/sdk unit test suite passed (29/29 test groups)!');
+// 30. SuperOracle & OracleRegistry Stateless Zero-DB SDK Helpers
+{
+  const {
+    HFS_TYPE_ORACLE_REGISTRY,
+    HFS_TYPE_SUPER_ORACLE,
+    SUPER_ORACLE_SCHEMAS,
+    SUPER_ORACLE_CONNECTORS,
+    SUPER_ORACLE_CAPABILITIES,
+    OracleRegistryAbi,
+    SuperOracleAbi,
+    deriveSuperOracleFeedId,
+    packSuperOracleFeedRules,
+  } = await import('../src/index.js');
+
+  assert.equal(HFS_TYPE_ORACLE_REGISTRY, 'ORACLE_REGISTRY');
+  assert.equal(HFS_TYPE_SUPER_ORACLE, 'SUPER_ORACLE');
+  assert.equal(SUPER_ORACLE_CAPABILITIES.ALL_PUBLIC, 0x7f);
+  const packed = packSuperOracleFeedRules(
+    SUPER_ORACLE_SCHEMAS.SCALAR_I64_STREAM,
+    SUPER_ORACLE_CONNECTORS.FX_SPOT,
+    3
+  );
+  assert.equal((packed >> 16n) & 0xffn, 1n);
+  assert.equal((packed >> 8n) & 0xffn, 5n);
+  assert.equal(packed & 0xffn, 3n);
+
+  const fid = deriveSuperOracleFeedId('FX_SPOT', 'USD/SGD');
+  assert.equal(fid.length, 66);
+  assert.ok(
+    OracleRegistryAbi.registerFeed({
+      feedId: fid,
+      connectorKind: SUPER_ORACLE_CONNECTORS.FX_SPOT,
+      quorumM: 3,
+      cadenceBlocks: 12,
+      label: 'USD/SGD Spot FX',
+      paramsJson: { base: 'USD', quote: 'SGD', decimals: 4 },
+    }).startsWith('0x')
+  );
+  assert.ok(SuperOracleAbi.submitScalarStream(fid, 13482, 4, fid).startsWith('0x'));
+}
+
+console.log('✅ @superlexicon/sdk unit test suite passed (30/30 test groups)!');
 process.exit(0);
