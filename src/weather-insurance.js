@@ -700,24 +700,28 @@ export function evaluateMarkovTrajectoryModel(
   }
 
   let pi = [0, 0, 0, 0, 0];
-  pi[currentState] = 7_600;
   if (currentState === 0) {
-    pi[1] = 1_800;
-    pi[4] = 600;
+    pi[0] = 8_800;
+    pi[1] = 900;
+    pi[4] = 300;
   } else if (currentState === 1) {
     pi[0] = 900;
+    pi[1] = 7_600;
     pi[2] = 1_200;
     pi[3] = 300;
   } else if (currentState === 2) {
     pi[1] = 800;
+    pi[2] = 7_600;
     pi[3] = 1_300;
     pi[4] = 300;
   } else if (currentState === 3) {
     pi[2] = 1_800;
+    pi[3] = 7_600;
     pi[4] = 600;
   } else {
     pi[0] = 1_600;
     pi[1] = 800;
+    pi[4] = 7_600;
   }
   const initialBeliefBps = [...pi];
 
@@ -732,19 +736,19 @@ export function evaluateMarkovTrajectoryModel(
   const driveDown = Math.min(4_800, negVel * 2 + (accelBps < 0 ? Math.floor(-accelBps / 2) : 0));
   const proxPush = Math.min(2_500, Math.floor(proximityBps / 4));
 
-  const p01 = Math.min(4_800, 900 + Math.floor(driveUp / 2));
-  const p02 = Math.min(2_000, 120 + Math.floor(driveUp / 5));
+  const p01 = Math.min(5_200, 240 + Math.floor((driveUp * 3) / 4));
+  const p02 = Math.min(2_200, 30 + Math.floor(driveUp / 3));
   const row0 = [10_000 - p01 - p02, p01, p02, 0, 0];
 
-  const p12 = Math.min(5_800, 1_400 + Math.floor((driveUp * 3) / 5) + Math.floor(proxPush / 3));
-  const p13 = Math.min(2_200, 150 + Math.floor(proxPush / 3) + Math.floor(posAcc / 4));
-  const p14 = Math.min(10_000 - p12 - p13 - 500, 600 + Math.floor(driveDown / 2));
-  const p10 = Math.min(400, 10_000 - p12 - p13 - p14);
+  const p12 = Math.min(6_200, 550 + Math.floor((driveUp * 4) / 5) + Math.floor(proxPush / 3));
+  const p13 = Math.min(2_400, 60 + Math.floor(proxPush / 3) + Math.floor(posAcc / 3));
+  const p14 = Math.min(10_000 - p12 - p13 - 600, 900 + Math.floor(driveDown / 2));
+  const p10 = Math.min(10_000 - p12 - p13 - p14, 1_200 + Math.floor(driveDown / 3));
   const row1 = [p10, 10_000 - p10 - p12 - p13 - p14, p12, p13, p14];
 
-  const p23 = Math.min(6_800, 1_800 + Math.floor((driveUp * 3) / 5) + Math.floor((proxPush * 3) / 4));
-  const p24 = Math.min(10_000 - p23 - 800, 450 + Math.floor(driveDown / 2));
-  const p21 = Math.min(550, 10_000 - p23 - p24);
+  const p23 = Math.min(7_200, 1_400 + Math.floor((driveUp * 3) / 4) + Math.floor((proxPush * 3) / 4));
+  const p24 = Math.min(10_000 - p23 - 800, 550 + Math.floor(driveDown / 2));
+  const p21 = Math.min(650, 10_000 - p23 - p24);
   const row2 = [0, p21, 10_000 - p21 - p23 - p24, p23, p24];
 
   let row3;
