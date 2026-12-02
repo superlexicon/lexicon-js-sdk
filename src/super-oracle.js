@@ -6,9 +6,17 @@
  *  - `super_oracle.wasm` (`HFS_TYPE_SUPER_ORACLE`) — Unified Multi-Domain Bonded BFT Truth HFS
  */
 
-import { hexToBytes, bytesToHex, utf8ToBytes, keccak256Hex } from './crypto.js';
+import {
+  hexToBytes,
+  bytesToHex,
+  utf8ToBytes,
+  keccak256Hex,
+  computeAddress,
+  signOrderedLexiconTx,
+} from './crypto.js';
 import { ZERO_ADDR, encodeAbi, decodeUintWord, decodeAddrWord, readU16BE, readU64BE } from './abi.js';
 import { getDefaultNodeWsUrl, slxNodeRpc } from './rpc.js';
+import { slxWaitForReceipt } from './events.js';
 import { fetchRegisteredHfsByType } from './identity.js';
 
 export const HFS_TYPE_ORACLE_REGISTRY = 'ORACLE_REGISTRY';
@@ -321,6 +329,89 @@ export function decodeSuperOracleFeedStateHex(hex) {
   };
 }
 
+export function decodeSuperOracleFeedDetailsHex(hex) {
+  const b = unwrapAbiBytes(hex);
+  if (b.length < 160 || b[0] !== 1) return null;
+  const header = decodeSuperOracleFeedStateHex(hex);
+  if (b.length < 164) return { ...header, slots: [], history: [] };
+
+  const repWritten = readU16BE(b, 160);
+  const histWritten = readU16BE(b, 162);
+  let pos = 164;
+  const slots = [];
+  for (let i = 0; i < repWritten; i++) {
+    if (pos + 96 > b.length) break;
+    slots.push({
+      slotIndex: i,
+      reporter: bytesToHex(b.slice(pos, pos + 20)).toLowerCase(),
+      hasLive: b[pos + 20] === 1,
+      hasFinal: b[pos + 21] === 1,
+      slashed: b[pos + 22] === 1,
+      outcomeCode: readU16BE(b, pos + 24),
+      scoreA: readI32BE(b, pos + 26),
+      scoreB: readI32BE(b, pos + 30),
+      scalarX100: readI64BE(b, pos + 34),
+      covariates: readU64BE(b, pos + 42),
+      lastBlock: Number(readU64BE(b, pos + 50)),
+      rawDigest: bytesToHex(b.slice(pos + 64, pos + 96)).toLowerCase(),
+    });
+    pos += 96;
+  }
+
+  const history = [];
+  for (let i = 0; i < histWritten; i++) {
+    if (pos + 32 > b.length) break;
+    history.push({
+      block: Number(readU64BE(b, pos)),
+      medianX100: readI64BE(b, pos + 8),
+      spreadX100: Number(readU64BE(b, pos + 16)),
+      covariates: readU64BE(b, pos + 24),
+    });
+    pos += 32;
+  }
+
+  return { ...header, slots, history };
+}
+
+export function decodeOracleRegistryReportersHex(hex) {
+  const b = unwrapAbiBytes(hex);
+  if (b.length < 16) return { total: 0, reporters: [] };
+  const total = Number(readU64BE(b, 0));
+  const count = Number(readU64BE(b, 8));
+  const dec = new TextDecoder();
+  const reporters = [];
+  let pos = 16;
+  for (let i = 0; i < count; i++) {
+    if (pos + 46 > b.length) break;
+    const lblLen = readU16BE(b, pos + 44);
+    const end = pos + 46 + lblLen;
+    if (end > b.length) break;
+    reporters.push({
+      identityAddr: bytesToHex(b.slice(pos, pos + 20)).toLowerCase(),
+      active: b[pos + 20] === 1,
+      agencySlot: b[pos + 21],
+      capabilitiesMask: readU64BE(b, pos + 28),
+      registeredBlock: Number(readU64BE(b, pos + 36)),
+      endpointLabel: dec.decode(b.slice(pos + 46, end)),
+    });
+    pos = end;
+  }
+  return { total, reporters };
+}
+
+export function decodeReporterStakeHex(hex) {
+  const b = unwrapAbiBytes(hex);
+  if (b.length < 32) {
+    return { stakedBondUnits: 0, reportsCount: 0, slashesCount: 0, lastActiveBlock: 0 };
+  }
+  return {
+    stakedBondUnits: Number(readU64BE(b, 0)),
+    reportsCount: Number(readU64BE(b, 8)),
+    slashesCount: Number(readU64BE(b, 16)),
+    lastActiveBlock: Number(readU64BE(b, 24)),
+  };
+}
+
 export class SuperOracleClient {
   constructor({ rpcUrlFn = () => getDefaultNodeWsUrl(), registryAddr = '', oracleAddr = '' } = {}) {
     this.rpcUrlFn = rpcUrlFn;
@@ -382,6 +473,85 @@ export class SuperOracleClient {
       currentBlock,
       feeds: allFeeds.map((f, i) => ({ ...f, state: states[i] })),
     };
+  }
+
+  async fetchFeedDetails(feedId, targetOracleOverride = '') {
+    const { oracleAddr } = await this.resolveAddresses();
+    const target = (targetOracleOverride || oracleAddr || '').toLowerCase();
+    if (!target || target === ZERO_ADDR) return null;
+    const rpc = this.rpcUrlFn();
+    const hx = await slxNodeRpc(rpc, 'eth_call', [
+      { to: target, data: SuperOracleAbi.getFeedDetails(feedId) },
+      'latest',
+    ]);
+    return decodeSuperOracleFeedDetailsHex(hx);
+  }
+
+  async fetchReporters(limit = 16) {
+    const { registryAddr, oracleAddr } = await this.resolveAddresses();
+    if (!registryAddr || !oracleAddr) return [];
+    const rpc = this.rpcUrlFn();
+    const hx = await slxNodeRpc(rpc, 'eth_call', [
+      { to: registryAddr, data: OracleRegistryAbi.getReportersSlice(0, limit) },
+      'latest',
+    ]);
+    const { reporters } = decodeOracleRegistryReportersHex(hx);
+    const stakes = await Promise.all(
+      reporters.map((r) =>
+        slxNodeRpc(rpc, 'eth_call', [
+          { to: oracleAddr, data: SuperOracleAbi.getReporterStake(r.identityAddr) },
+          'latest',
+        ])
+          .then(decodeReporterStakeHex)
+          .catch(() => ({ stakedBondUnits: 0, reportsCount: 0, slashesCount: 0, lastActiveBlock: 0 }))
+      )
+    );
+    return reporters.map((r, i) => ({ ...r, ...stakes[i] }));
+  }
+
+  async registerFeedOnChain(wallet, feedSpec) {
+    const rpc = this.rpcUrlFn();
+    const { registryAddr, oracleAddr } = await this.resolveAddresses();
+    if (!registryAddr || !oracleAddr) throw new Error('OracleRegistry / SuperOracle not resolved');
+
+    const idRegHex = await slxNodeRpc(rpc, 'eth_call', [
+      { to: registryAddr, data: OracleRegistryAbi.identityRegistry() },
+      'latest',
+    ]);
+    const idRegAddr = decodeAddrWord(idRegHex);
+
+    const idRec = await wallet.ensureIdentityWithPrompt({
+      rpcUrl: rpc,
+      appName: 'SuperOracle Data Registry',
+    });
+    const myId = idRec.identityAddr.toLowerCase();
+    const myPriv = wallet.keypair.privateKey;
+    const myEoa = computeAddress(myPriv);
+    const nonce = BigInt(await slxNodeRpc(rpc, 'eth_getTransactionCount', [myEoa, 'latest']));
+
+    const innerHex = OracleRegistryAbi.registerFeed({
+      targetOracle: oracleAddr,
+      ...feedSpec,
+    });
+    const outerHex = encodeAbi('execute(address,bytes)', [
+      ['address', registryAddr],
+      ['bytes', hexToBytes(innerHex)],
+    ]);
+
+    const signed = signOrderedLexiconTx({
+      privateKey: myPriv,
+      nonce,
+      to: myId,
+      data: outerHex,
+      gasLimit: 7_500_000n,
+      extraTargets: [myId, registryAddr, oracleAddr, idRegAddr].filter((x) => x && x !== ZERO_ADDR),
+    });
+    const txHash = await slxNodeRpc(rpc, 'eth_sendRawTransaction', [signed.raw]);
+    await slxWaitForReceipt((m, p) => slxNodeRpc(rpc, m, p), txHash, {
+      timeoutMs: 35_000,
+      fallbackPollMs: 400,
+    });
+    return txHash;
   }
 }
 

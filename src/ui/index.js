@@ -3534,6 +3534,15 @@ export const SLX_PLATFORM_APPS = [
     group: 'Institutional & Social HFS',
   },
   {
+    id: 'super-oracle',
+    icon: '🛰️',
+    label: 'SuperOracle — 15-Domain Data & Banking',
+    shortLabel: 'SuperOracle',
+    sub: '45+ Public Data Sources, Live Line Items & Banking HFS',
+    href: '/super-oracle.html',
+    group: 'Institutional & Social HFS',
+  },
+  {
     id: 'charter',
     icon: '🏛️',
     label: 'CorporateCharter',
@@ -3706,6 +3715,9 @@ const APP_ID_ALIASES = {
   weather_insurance: 'weather-insurance',
   'weather-oracle': 'weather-insurance',
   weathershield: 'weather-insurance',
+  superoracle: 'super-oracle',
+  super_oracle: 'super-oracle',
+  'oracle-registry': 'super-oracle',
 };
 
 /**
