@@ -928,25 +928,34 @@ export function createSingleFlightRefresh(fn, { onError = null } = {}) {
 
 export function slxWatchChainApp({
   rpcUrl,
+  rpcUrlFn = null,
   filter = null,
   onHead = null,
   onLog = null,
   onRefresh = null,
-  offlineFallbackMs = 8000,
+  onBlock = null,
+  onTick = null,
+  offlineFallbackMs = null,
+  fallbackPollMs = null,
   sortBackfill = true,
 } = {}) {
+  const effectiveRpcUrl = rpcUrl || rpcUrlFn;
+  const effectiveOnRefresh = onRefresh || onBlock || onTick;
+  const effectiveFallbackMs = offlineFallbackMs ?? fallbackPollMs ?? 8000;
   let disposed = false;
   let lastHeadAt = 0;
 
   const coalescedRefresh =
-    typeof onRefresh === 'function' ? createSingleFlightRefresh(onRefresh) : null;
+    typeof effectiveOnRefresh === 'function'
+      ? createSingleFlightRefresh(effectiveOnRefresh)
+      : null;
 
   const triggerRefresh = async (meta = { source: 'manual', blockNumber: 0 }) => {
     if (disposed || !coalescedRefresh) return;
     await coalescedRefresh(meta);
   };
 
-  const headsSub = slxSubscribeNewHeads(rpcUrl, (head) => {
+  const headsSub = slxSubscribeNewHeads(effectiveRpcUrl, (head) => {
     if (disposed) return;
     lastHeadAt = Date.now();
     if (typeof onHead === 'function') {
@@ -966,7 +975,7 @@ export function slxWatchChainApp({
   const logsSub =
     filter && typeof onLog === 'function'
       ? slxSubscribeLogs(
-          rpcUrl,
+          effectiveRpcUrl,
           filter,
           (log) => {
             if (disposed) return;
@@ -977,7 +986,7 @@ export function slxWatchChainApp({
       : null;
 
   const fallbackTimer =
-    offlineFallbackMs > 0 && coalescedRefresh
+    effectiveFallbackMs > 0 && coalescedRefresh
       ? setInterval(() => {
           if (disposed) return;
           const wsHealthy =
@@ -986,7 +995,7 @@ export function slxWatchChainApp({
           if (!wsHealthy) {
             triggerRefresh({ source: 'offlineFallback', blockNumber: 0 });
           }
-        }, offlineFallbackMs)
+        }, effectiveFallbackMs)
       : null;
 
   return {
