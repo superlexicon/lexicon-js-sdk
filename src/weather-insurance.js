@@ -729,12 +729,19 @@ export function evaluateMarkovTrajectoryModel(
   const posVel = Math.max(0, velBps);
   const negVel = Math.max(0, -velBps);
   const posAcc = Math.max(0, accelBps);
-  const driveUp = Math.min(
-    5_200,
-    posVel * 2 + posAcc + Math.floor(precursorBoostBps / 2) + Math.floor(spreadBps / 3)
-  );
+  const effPrec =
+    posVel > 0 || posAcc > 0
+      ? Math.floor(precursorBoostBps / 2)
+      : Math.floor(precursorBoostBps / 5);
+  const driveUp = Math.min(5_200, posVel * 2 + posAcc + effPrec + Math.floor(spreadBps / 4));
   const driveDown = Math.min(4_800, negVel * 2 + (accelBps < 0 ? Math.floor(-accelBps / 2) : 0));
-  const proxPush = Math.min(2_500, Math.floor(proximityBps / 4));
+  const rawProxPush = Math.min(2_500, Math.floor(proximityBps / 4));
+  const proxPush =
+    posVel > 40 || posAcc > 40
+      ? rawProxPush
+      : precursorBoostBps >= 2_500
+      ? Math.floor(rawProxPush / 3)
+      : Math.floor(rawProxPush / 5);
 
   const p01 = Math.min(5_200, 240 + Math.floor((driveUp * 3) / 4));
   const p02 = Math.min(2_200, 30 + Math.floor(driveUp / 3));
