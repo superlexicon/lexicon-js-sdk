@@ -92,7 +92,6 @@ export const APP_SLUG_TO_REGULATED_PROFILE = Object.freeze({
   accounting: 'banking_payments',
   commerce: 'banking_payments',
   rides: 'mobility_telecom',
-  telephony: 'mobility_telecom',
 });
 
 export function mountRegulatedActivityDisclaimer(appSlug = '', profileKeyOverride = '') {

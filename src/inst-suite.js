@@ -1077,7 +1077,7 @@ export function mountInstHeader({ activePage, title, subtitle, appTitle }) {
     { id: 'charter', label: '🏛️ CorporateCharter', href: '/charter.html' },
     { id: 'ballot', label: '🗳️ CipherVote', href: '/ballot.html' },
     { id: 'commerce', label: '🛒 E-Commerce', href: '/commerce.html' },
-    { id: 'social', label: '📡 CommonsRF', href: '/social.html' },
+    { id: 'telephony', label: '🌐 LexiComm', href: '/telephony.html' },
     { id: 'battleship', label: '⚓ Phantom Fleet', href: '/battleship.html' },
     { id: 'hegemony', label: '⬢ Hegemony', href: '/hegemony.html' },
     { id: 'noir', label: '🔐 Cipher Noir', href: '/cipher-noir.html' },

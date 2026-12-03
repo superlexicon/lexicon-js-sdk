@@ -2667,7 +2667,10 @@ export function mountSlxSocialWidgets({
               Syncing Unified Identity…
             </div>
           </div>
-          <button type="button" class="slx-mini-btn" data-soc="closeBtn">✕</button>
+          <div style="display:flex;align-items:center;gap:0.35rem;">
+            <a href="/telephony.html" class="slx-mini-btn sky" style="text-decoration:none;padding:0.22rem 0.5rem;font-size:0.66rem;">↗ LexiComm</a>
+            <button type="button" class="slx-mini-btn" data-soc="closeBtn">✕</button>
+          </div>
         </div>
 
         <div data-soc="statusStrip" style="display:none;padding:0.38rem 0.58rem;border-radius:0.45rem;font-family:monospace;font-size:0.68rem;"></div>
@@ -3598,20 +3601,11 @@ export const SLX_PLATFORM_APPS = [
     group: 'Institutional & Social HFS',
   },
   {
-    id: 'social',
-    icon: '📡',
-    label: 'CommonsRF Social',
-    shortLabel: 'CommonsRF',
-    sub: 'Radio-Bounded Guild & Storefronts',
-    href: '/social.html',
-    group: 'Institutional & Social HFS',
-  },
-  {
     id: 'telephony',
-    icon: '📹',
-    label: 'LexiCall — Calls, Channels & Broadcasts',
-    shortLabel: 'LexiCall',
-    sub: 'HFS Signaling, Discord Lounges & P2P Streams',
+    icon: '🌐',
+    label: 'LexiComm — Social, E2EE Groups & Calls',
+    shortLabel: 'LexiComm',
+    sub: 'Feed, Friends, RF Proximity, Discord E2EE & Calls',
     href: '/telephony.html',
     group: 'Institutional & Social HFS',
   },

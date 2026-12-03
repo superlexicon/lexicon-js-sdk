@@ -700,9 +700,9 @@ export const USECASE_DESCRIPTIONS = {
 
   social: {
     id: 'social',
-    icon: '📡',
-    title: 'CommonsRF Social Guild — HFS Architecture & Primitives',
-    href: '/social.html',
+    icon: '🌐',
+    title: 'LexiComm Social & RF Proximity — HFS Architecture & Primitives',
+    href: '/telephony.html',
     tagline:
       'How community identity, Sybil resistance, DMs, feeds, and local storefronts moved out of surveillance ad-tech APIs into radio-range-grounded Halt-Free Subroutines.',
     featurePills: [
@@ -1823,11 +1823,11 @@ export const USECASE_DESCRIPTIONS = {
   },
   telephony: {
     id: 'telephony',
-    icon: '📹',
-    title: 'LexiCall — Serverless WebRTC Calls, Discord Channels & P2P Broadcasts',
+    icon: '🌐',
+    title: 'LexiComm — Unified Social Network, E2EE Messenger, Discord Groups & Calls',
     href: '/telephony.html',
     tagline:
-      'Zero-cloud 1:1 WebRTC calls, persistent Discord voice/video/screen lounges, and K-ary P2P fanout-tree live broadcasts + stages signaled via Halt-Free Subroutine (webrtc_signal.wasm v2).',
+      'Sovereign social network (News Feed, mutual RF proximity connections, events) unified with secp256k1 ECIES + AES-256-GCM 1:1 DMs, Discord-style multi-topic E2EE group servers, 24/7 voice/video lounges, and DTLS-SRTP calls.',
     featurePills: [
       { label: '0 Signaling / 0 SFU Cloud Servers', tone: 'emerald' },
       { label: 'Discord Persistent Voice/Video Channels', tone: 'cyan' },
@@ -2468,10 +2468,10 @@ export const USECASE_INSTRUCTIONS = {
   },
   telephony: {
     id: 'telephony',
-    icon: '📹',
-    title: 'LexiCall — Calls, Discord Channels & Broadcasts Instructions',
+    icon: '🌐',
+    title: 'LexiComm — Social Network, E2EE Groups, DMs & Calls Instructions',
     tagline:
-      'Place encrypted 1:1 calls, drop into 24/7 Discord voice/video lounges, or stream live 1-to-many broadcasts via P2P relay trees with $0.00 gas.',
+      'Share updates on the News Feed, connect via RF proximity, message 1:1 or in Discord-style multi-topic E2EE groups, and place DTLS-SRTP calls at $0.00 gas.',
     tabs: {
       quickstart: `
         <div class="slx-ucd-hero">
