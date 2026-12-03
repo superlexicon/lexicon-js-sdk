@@ -44,6 +44,12 @@ export const SUPER_ORACLE_CONNECTORS = Object.freeze({
   ENERGY_GRID_CARBON: 13,
   SPACE_WEATHER_RF: 14,
   SHIPPING_TRANSIT: 15,
+  NET_CLOUD_SLA: 16,
+  MARITIME_FREIGHT: 17,
+  POWER_COMMODITIES: 18,
+  SOVEREIGN_RATES: 19,
+  BEACON_ANCHORS: 20,
+  CIVIL_CYBER_ALERTS: 21,
 });
 
 export const SUPER_ORACLE_CAPABILITIES = Object.freeze({
@@ -62,7 +68,13 @@ export const SUPER_ORACLE_CAPABILITIES = Object.freeze({
   ENERGY_GRID_CARBON: 1 << 12,
   SPACE_WEATHER_RF: 1 << 13,
   SHIPPING_TRANSIT: 1 << 14,
-  ALL_PUBLIC: 0x7fff,
+  NET_CLOUD_SLA: 1 << 15,
+  MARITIME_FREIGHT: 1 << 16,
+  POWER_COMMODITIES: 1 << 17,
+  SOVEREIGN_RATES: 1 << 18,
+  BEACON_ANCHORS: 1 << 19,
+  CIVIL_CYBER_ALERTS: 1 << 20,
+  ALL_PUBLIC: 0x001fffff,
 });
 
 export function packSuperOracleFeedRules(schemaKind, connectorKind, quorumM = 3) {
