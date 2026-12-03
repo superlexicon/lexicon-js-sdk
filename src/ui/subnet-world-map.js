@@ -850,8 +850,8 @@ export function mountSlxSubnetWorldMap({
               </defs>
               <rect x="0" y="0" width="${MAP_BASE_W}" height="${MAP_BASE_H}" fill="#060d1b" />
               <g data-swm="world-backdrop"></g>
-              <g data-swm="tiles-coarse"></g>
-              <g data-swm="tiles-fine"></g>
+              <g data-swm="tiles-coarse" style="filter: invert(1) hue-rotate(186deg) brightness(0.76) contrast(1.12) saturate(0.62);"></g>
+              <g data-swm="tiles-fine" style="filter: invert(1) hue-rotate(186deg) brightness(0.76) contrast(1.12) saturate(0.62);"></g>
               <g data-swm="graticule"></g>
               <g data-swm="vectors"></g>
               <g data-swm="hud-svg"></g>
@@ -1153,13 +1153,13 @@ export function mountSlxSubnetWorldMap({
 
     const nextKey = `${tz}:${txMin}..${txMax}:${tyMin}..${tyMax}`;
     if (nextKey !== prevKey) {
-      const qs = effectiveTileKey ? `?key=${encodeURIComponent(effectiveTileKey)}` : '';
+      const osmSubs = ['a', 'b', 'c'];
       let html = '';
       for (let ty = tyMin; ty <= tyMax; ty++) {
         for (let tx = txMin; tx <= txMax; tx++) {
           const wrappedTx = ((tx % maxTile) + maxTile) % maxTile;
-          const sub = TILE_SUBDOMAINS[(wrappedTx + ty) & 3];
-          const url = `https://${sub}.basemaps.cartocdn.com/dark_all/${tz}/${wrappedTx}/${ty}@2x.png${qs}`;
+          const sub = osmSubs[(wrappedTx + ty) % 3];
+          const url = `https://${sub}.tile.openstreetmap.fr/hot/${tz}/${wrappedTx}/${ty}.png`;
           html += `<image href="${url}" x="${tx * 256}" y="${ty * 256}" width="256.6" height="256.6" preserveAspectRatio="none" />`;
         }
       }
