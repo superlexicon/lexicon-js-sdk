@@ -34,7 +34,7 @@ export const SUBNET_REGISTRY_CODE_HASH =
   '0x5365ed423586cdd689b264c188f9230b2ba4e1562d8d1a76f802e04ff6547e0f';
 
 // Live deployed SubnetRegistry HFS instances on Subnet 1 & Subnet 2 (also discoverable via HfsRegistry "SUBNET_REGISTRY")
-export let SUBNET1_SUBNET_REGISTRY_ADDRESS = '0xd7983d631634bb6d1dea4318a25dd413066ad5fc';
+export let SUBNET1_SUBNET_REGISTRY_ADDRESS = '0xa4bbc67f457edb02e6eb33a1b017c283ddcac26b';
 export let SUBNET2_SUBNET_REGISTRY_ADDRESS = '0x160c3cb57486da472efeb15f3f637cc7d6a3d58a';
 
 export function setDefaultSubnetRegistryAddresses({ subnet1 = '', subnet2 = '' } = {}) {
@@ -356,7 +356,20 @@ export async function resolveSubnetRegistryAddress({
     }
   } catch (_) {}
 
-  // 2. Check built-in Subnet 1 / Subnet 2 SubnetRegistry addresses
+  // 2. Discover dynamically via on-chain `HfsRegistry` (`typeName = "SUBNET_REGISTRY"`)
+  try {
+    const instances = await fetchRegisteredHfsByType('SUBNET_REGISTRY', {
+      rpcUrl,
+      registryAddr: hfsRegistryAddr || SUBNET1_HFS_REGISTRY_ADDRESS,
+    });
+    if (instances.length > 0 && instances[0].primaryAddr) {
+      const addr = instances[0].primaryAddr.toLowerCase();
+      _resolvedRegByRpc.set(cacheKey, addr);
+      return addr;
+    }
+  } catch (_) {}
+
+  // 3. Fallback to built-in Subnet 1 / Subnet 2 SubnetRegistry addresses
   const isS2Rpc =
     cacheKey.includes('node21.') ||
     cacheKey.includes('node22.') ||
@@ -369,19 +382,6 @@ export async function resolveSubnetRegistryAddress({
     _resolvedRegByRpc.set(cacheKey, candidate);
     return candidate;
   }
-
-  // 3. Discover dynamically via on-chain `HfsRegistry` (`typeName = "SUBNET_REGISTRY"`)
-  try {
-    const instances = await fetchRegisteredHfsByType('SUBNET_REGISTRY', {
-      rpcUrl,
-      registryAddr: hfsRegistryAddr || SUBNET1_HFS_REGISTRY_ADDRESS,
-    });
-    if (instances.length > 0 && instances[0].primaryAddr) {
-      const addr = instances[0].primaryAddr.toLowerCase();
-      _resolvedRegByRpc.set(cacheKey, addr);
-      return addr;
-    }
-  } catch (_) {}
 
   return '';
 }
