@@ -15,6 +15,11 @@
  */
 
 const CONSENT_STORAGE_KEY = 'slx_legal_consent_v1';
+export {
+  REGULATED_PROFILES,
+  APP_SLUG_TO_REGULATED_PROFILE,
+  mountRegulatedActivityDisclaimer,
+} from './regulated-disclaimer.js';
 const CONSENT_VERSION = '2026.11-v1';
 
 function readStoredConsent() {

@@ -740,9 +740,10 @@ export function decodeTraderPortfolioHex(hex) {
 }
 
 export class BettingExchangeClient {
-  constructor({ rpcUrlFn = () => getDefaultNodeWsUrl(), exchangeAddr = '' } = {}) {
+  constructor({ rpcUrlFn = () => getDefaultNodeWsUrl(), exchangeAddr = '', preferWorldCup = false } = {}) {
     this.rpcUrlFn = rpcUrlFn;
     this.exchangeAddr = String(exchangeAddr || '').toLowerCase();
+    this.preferWorldCup = Boolean(preferWorldCup);
     this.staticCfg = null;
   }
 
@@ -752,7 +753,15 @@ export class BettingExchangeClient {
       const found = await fetchRegisteredHfsByType('BETTING_EXCHANGE', { rpcUrl: this.rpcUrlFn() });
       if (found.length > 0) {
         const active = found.filter((x) => x.status === 1);
-        const chosen = active.length > 0 ? active[active.length - 1] : found[found.length - 1];
+        const pool = active.length > 0 ? active : found;
+        let chosen = null;
+        if (this.preferWorldCup) {
+          const wcPool = pool.filter((x) => x.meta?.role !== 'super_oracle_events');
+          chosen = wcPool.length > 0 ? wcPool[wcPool.length - 1] : pool[pool.length - 1];
+        } else {
+          const soPool = pool.filter((x) => x.meta?.role === 'super_oracle_events');
+          chosen = soPool.length > 0 ? soPool[soPool.length - 1] : pool[pool.length - 1];
+        }
         if (chosen?.primaryAddr && chosen.primaryAddr !== ZERO_ADDR) {
           this.exchangeAddr = chosen.primaryAddr.toLowerCase();
           return this.exchangeAddr;
@@ -825,21 +834,40 @@ export class BettingExchangeClient {
       ? decodeTraderPortfolioHex(portHex)
       : { walletBalanceUnits: 0, positions: [], openOrders: [] };
 
-    // Fetch EventOracle details for every listed market in parallel
-    const oracleDetailsList = await Promise.all(
-      overview.markets.map((m) =>
-        slxNodeRpc(rpc, 'eth_call', [
-          { to: m.oracleAddr, data: EventOracleAbi.getEventDetails(m.eventId) },
-          'latest',
-        ])
-          .then(decodeEventDetailsHex)
-          .catch(() => null)
-      )
-    );
+    // Fetch EventOracle details + 3-deep orderbook snapshots (up to 48 active markets) in parallel
+    const snapTargets = overview.markets.slice(0, 48);
+    const [oracleDetailsList, snapList] = await Promise.all([
+      Promise.all(
+        overview.markets.map((m) =>
+          slxNodeRpc(rpc, 'eth_call', [
+            { to: m.oracleAddr, data: EventOracleAbi.getEventDetails(m.eventId) },
+            'latest',
+          ])
+            .then(decodeEventDetailsHex)
+            .catch(() => null)
+        )
+      ),
+      Promise.all(
+        snapTargets.map((m) =>
+          slxNodeRpc(rpc, 'eth_call', [
+            { to: cfg.addr, data: BettingExchangeAbi.getMarketSnapshot(m.eventId) },
+            'latest',
+          ])
+            .then(decodeMarketSnapshotHex)
+            .catch(() => null)
+        )
+      ),
+    ]);
+
+    const snapByEvent = new Map();
+    snapTargets.forEach((m, i) => {
+      if (snapList[i]) snapByEvent.set(m.eventId, snapList[i]);
+    });
 
     const enrichedMarkets = overview.markets.map((m, idx) => ({
       ...m,
       oracleDetails: oracleDetailsList[idx] || null,
+      snapshot: snapByEvent.get(m.eventId) || null,
     }));
 
     const activeWithBook = [...enrichedMarkets]
@@ -862,27 +890,32 @@ export class BettingExchangeClient {
       enrichedMarkets[0]?.eventId ||
       '';
 
-    let selectedSnapshot = null;
+    let selectedSnapshot = activeTargetEventId ? snapByEvent.get(activeTargetEventId) || null : null;
     let myReporterBond = null;
     if (activeTargetEventId) {
       const targetMarket = enrichedMarkets.find((m) => m.eventId === activeTargetEventId);
-      const snapCalls = [
-        slxNodeRpc(rpc, 'eth_call', [
-          { to: cfg.addr, data: BettingExchangeAbi.getMarketSnapshot(activeTargetEventId) },
-          'latest',
-        ]),
-      ];
+      const snapCalls = [];
+      if (!selectedSnapshot) {
+        snapCalls.push(
+          slxNodeRpc(rpc, 'eth_call', [
+            { to: cfg.addr, data: BettingExchangeAbi.getMarketSnapshot(activeTargetEventId) },
+            'latest',
+          ]).then((hx) => {
+            selectedSnapshot = decodeMarketSnapshotHex(hx);
+          })
+        );
+      }
       if (myIdentityAddr && myIdentityAddr !== ZERO_ADDR && targetMarket?.oracleAddr) {
         snapCalls.push(
           slxNodeRpc(rpc, 'eth_call', [
             { to: targetMarket.oracleAddr, data: EventOracleAbi.getReporterBond(myIdentityAddr) },
             'latest',
-          ])
+          ]).then((hx) => {
+            myReporterBond = decodeReporterBondHex(hx);
+          })
         );
       }
-      const [snapHex, repBondHex] = await Promise.all(snapCalls);
-      selectedSnapshot = decodeMarketSnapshotHex(snapHex);
-      if (repBondHex) myReporterBond = decodeReporterBondHex(repBondHex);
+      if (snapCalls.length) await Promise.all(snapCalls);
     }
 
     return {

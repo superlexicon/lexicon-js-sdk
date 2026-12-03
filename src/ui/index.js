@@ -65,6 +65,7 @@ import {
 } from './subnet-world-map.js';
 import { mountSlxSubnetPhaseDiagram } from './subnet-phase-diagram.js';
 export * from './game-guide.js';
+export * from './regulated-disclaimer.js';
 
 export {
   USECASE_DESCRIPTIONS,
