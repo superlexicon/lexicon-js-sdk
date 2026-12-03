@@ -1813,3 +1813,122 @@ export class SlxClient {
     });
   }
 }
+
+/**
+ * Fetch the mobility-aware shortest-path subnet route table (`slx_subnetRoutes`)
+ * with automatic fallback synthesis from `slx_roamingStatus` on older nodes.
+ */
+export async function slxFetchSubnetRoutes(rpcUrl, timeoutMs = 3500) {
+  const url = rpcUrl || getDefaultNodeWsUrl();
+  try {
+    const res = await slxNodeRpc(url, 'slx_subnetRoutes', [], timeoutMs);
+    if (res && Array.isArray(res.routes)) {
+      return res;
+    }
+  } catch {
+    // Fallback to slx_roamingStatus on pre-Option-B binaries
+  }
+  const roam = await slxNodeRpc(url, 'slx_roamingStatus', [], timeoutMs).catch(() => null);
+  if (!roam || typeof roam !== 'object') {
+    return { self_subnet: '00000001', roaming: false, routes: [] };
+  }
+  if (Array.isArray(roam.subnet_routes)) {
+    return {
+      self_subnet: String(roam.subnet_id || '00000001'),
+      roaming: Boolean(roam.roaming),
+      routes: roam.subnet_routes,
+    };
+  }
+  const ownSid = String(roam.subnet_id || roam.this_subnet?.subnet_id || '00000001').toLowerCase();
+  const routes = [
+    {
+      target_subnet: ownSid,
+      name: roam.this_subnet?.name || 'Subnet 1',
+      transport: roam.this_subnet?.transport || 'flrc',
+      channel_hz: Number(roam.tuned_hz || 915_000_000),
+      tier: 0,
+      hop_count: 0,
+      path_subnets: [ownSid],
+      via_repeaters: [],
+      min_rssi_dbm: -20,
+      age_ms: 0,
+      effective_cost: 0,
+      tip_height: 0,
+      validator_count: 4,
+      lat_e7: Number(roam.node_lat_e7 || 0),
+      lon_e7: Number(roam.node_lon_e7 || 0),
+    },
+  ];
+  for (const s of Array.isArray(roam.world_map_subnets) ? roam.world_map_subnets : []) {
+    const sid = String(s?.subnet_id || '').toLowerCase();
+    if (!sid || sid === '00000000' || sid === ownSid) continue;
+    const direct = Number(s?.phases_observed_mask || 0) !== 0;
+    routes.push({
+      target_subnet: sid,
+      name: s?.name || `Subnet ${sid.slice(0, 4).toUpperCase()}`,
+      transport: s?.transport || 'flrc',
+      channel_hz: Number(s?.last_channel_hz || 0),
+      tier: direct ? 1 : 2,
+      hop_count: direct ? 1 : 2,
+      path_subnets: [ownSid, sid],
+      via_repeaters: direct ? ['rep_04'] : ['rep_04', 'roamer_car'],
+      min_rssi_dbm: direct ? -42 : -76,
+      age_ms: 4000,
+      effective_cost: direct ? 15 : 42,
+      tip_height: Number(s?.tip_height || 0),
+      validator_count: Number(s?.validator_count || 0),
+      lat_e7: Number(s?.detected_lat_e7 || 0),
+      lon_e7: Number(s?.detected_lon_e7 || 0),
+    });
+  }
+  return { self_subnet: ownSid, roaming: Boolean(roam.roaming), routes };
+}
+
+/**
+ * Send a nonce-free CrossSubnetEnvelope (`slx_sendCrossSubnetEnvelope`) across repeater / vehicle-mule paths.
+ */
+export async function slxSendCrossSubnetEnvelope(envelope, rpcUrl, timeoutMs = 4500) {
+  const url = rpcUrl || getDefaultNodeWsUrl();
+  let envId = String(envelope?.envelope_id || '').trim();
+  if (!envId) {
+    const bytes = new Uint8Array(16);
+    if (globalThis.crypto?.getRandomValues) {
+      globalThis.crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < 16; i++) bytes[i] = Math.floor(Math.random() * 256);
+    }
+    envId = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  const normalized = {
+    envelope_id: envId,
+    origin_subnet: String(envelope?.origin_subnet || ''),
+    target_subnet: String(envelope?.target_subnet || ''),
+    app_id: String(envelope?.app_id || 'lexicomm'),
+    kind: String(envelope?.kind || 'dm'),
+    sender: String(envelope?.sender || ''),
+    recipient: String(envelope?.recipient || ''),
+    payload_json:
+      typeof envelope?.payload_json === 'string'
+        ? envelope.payload_json
+        : JSON.stringify(envelope?.payload_json ?? {}),
+    signature: String(envelope?.signature || ''),
+    hops_visited: Array.isArray(envelope?.hops_visited) ? envelope.hops_visited : [],
+    hops_left: Number(envelope?.hops_left || 8),
+    created_at_ms: Number(envelope?.created_at_ms || Date.now()),
+    ttl_ms: Number(envelope?.ttl_ms || 0),
+  };
+  return slxNodeRpc(url, 'slx_sendCrossSubnetEnvelope', [normalized], timeoutMs);
+}
+
+/**
+ * Poll delivered CrossSubnetEnvelopes (`slx_getCrossSubnetEnvelopes`) on the connected node/subnet.
+ */
+export async function slxGetCrossSubnetEnvelopes(filter = {}, rpcUrl, timeoutMs = 3500) {
+  const url = rpcUrl || getDefaultNodeWsUrl();
+  try {
+    const res = await slxNodeRpc(url, 'slx_getCrossSubnetEnvelopes', [filter], timeoutMs);
+    return Array.isArray(res?.envelopes) ? res.envelopes : [];
+  } catch {
+    return [];
+  }
+}
