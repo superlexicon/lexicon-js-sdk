@@ -239,7 +239,7 @@ export const SlxSubnetManager = {
     // 1. Hydrate all subnets registered on-chain in SubnetRegistry HFS
     for (const oc of onChainList) {
       const sid = String(oc?.subnetId || '').trim().toLowerCase();
-      if (!sid || seenIds.has(sid)) continue;
+      if (!sid || seenIds.has(sid) || oc?.endpoints?.kind) continue;
       seenIds.add(sid);
 
       const rm = roamingById.get(sid) || null;
