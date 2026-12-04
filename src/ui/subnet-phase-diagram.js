@@ -529,7 +529,7 @@ export function mountSlxSubnetPhaseDiagram({
     const c2 = Number(r2?.confirmed_foreign_responses || 0);
     if (c1 + c2 > 0) state.confirmedTotal = c1 + c2;
 
-    const s1Id = String(s1.subnetId || 'e40af3dd').toLowerCase();
+    const s1Id = String(s1.subnetId || 'af5c3bc3').toLowerCase();
     const ingestList = (arr, rank, maxTake = 2) => {
       if (!Array.isArray(arr)) return;
       for (const item of arr.slice(0, maxTake)) {
