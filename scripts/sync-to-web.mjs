@@ -7,8 +7,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const sdkRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const targetRoot =
-  process.env.SLX_WEB_SDK_DIR || path.resolve(sdkRoot, '../lexicon/web/packages/sdk');
 
 function copyRecursive(src, dest) {
   const stat = fs.statSync(src);
@@ -23,12 +21,20 @@ function copyRecursive(src, dest) {
   }
 }
 
-fs.rmSync(targetRoot, { recursive: true, force: true });
-fs.mkdirSync(targetRoot, { recursive: true });
+const targets = process.env.SLX_WEB_SDK_DIR
+  ? [process.env.SLX_WEB_SDK_DIR]
+  : [
+      path.resolve(sdkRoot, '../lexicon/web/packages/sdk'),
+      path.resolve(sdkRoot, '../lexicon-client-web/packages/sdk'),
+    ];
 
-for (const item of ['package.json', 'README.md', 'LICENSE', 'src']) {
-  copyRecursive(path.join(sdkRoot, item), path.join(targetRoot, item));
+for (const targetRoot of targets) {
+  if (!fs.existsSync(path.dirname(targetRoot))) continue;
+  fs.rmSync(targetRoot, { recursive: true, force: true });
+  fs.mkdirSync(targetRoot, { recursive: true });
+  for (const item of ['package.json', 'README.md', 'LICENSE', 'src']) {
+    copyRecursive(path.join(sdkRoot, item), path.join(targetRoot, item));
+  }
+  console.log(`✓ Synced @superlexicon/sdk -> ${targetRoot}`);
 }
-
-console.log(`✓ Synced @superlexicon/sdk -> ${targetRoot}`);
 process.exit(0);

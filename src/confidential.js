@@ -36,6 +36,11 @@ import {
   readU64BE,
   ZERO_ADDR,
 } from './abi.js';
+import {
+  wasmEdwards25519IsPrimeOrder,
+  wasmBlake3Domain,
+  wasmHybridKemKeygen,
+} from './vendor/slx-crypto-wasm.js';
 
 // ============================================================================
 // 1. Synchronous Pure-BigInt SHA-512 (FIPS 180-4)
@@ -292,7 +297,7 @@ export function edEncode(P) {
   return out;
 }
 
-export function edDecode(bytesOrHex) {
+export function edDecodeRawCurvePoint(bytesOrHex) {
   const bytes32 = bytesOrHex instanceof Uint8Array ? bytesOrHex : hexToBytes(bytesOrHex);
   if (!bytes32 || bytes32.length !== 32) return null;
   let y = 0n;
@@ -309,6 +314,27 @@ export function edDecode(bytesOrHex) {
     if (re[i] !== bytes32[i]) return null;
   }
   return P;
+}
+
+export function edDecode(bytesOrHex) {
+  const bytes32 = bytesOrHex instanceof Uint8Array ? bytesOrHex : hexToBytes(bytesOrHex);
+  if (!bytes32 || bytes32.length !== 32) return null;
+  let isIdentityBytes = bytes32[0] === 1;
+  if (isIdentityBytes) {
+    for (let i = 1; i < 32; i++) {
+      if (bytes32[i] !== 0) {
+        isIdentityBytes = false;
+        break;
+      }
+    }
+  }
+  if (isIdentityBytes) {
+    return ED_IDENTITY_PT;
+  }
+  if (!wasmEdwards25519IsPrimeOrder(bytes32)) {
+    return null;
+  }
+  return edDecodeRawCurvePoint(bytes32);
 }
 
 export function edIsIdentity(P) {
@@ -400,9 +426,15 @@ export function deriveEd25519Keypair(seed32Input, ctxInput) {
  */
 export function deriveIdentityEncryptionKeys(privateKeyHex, identityAddrHex) {
   const kp = deriveKeypairInfo(privateKeyHex);
+  const privBytes32 = hexToBytes(kp.privateKey);
   const secpPub64Bytes = hexToBytes(kp.uncompressedPubKey).slice(1, 65);
   const idBytes20 = hexToBytes(identityAddrHex).slice(-20);
-  const ed = deriveEd25519Keypair(hexToBytes(kp.privateKey), idBytes20);
+  const ed = deriveEd25519Keypair(privBytes32, idBytes20);
+  const kemSeed32 = wasmBlake3Domain(
+    utf8ToBytes('SLX_ID_HYBRID_KEM_SEED_V1'),
+    concatBytes(privBytes32, idBytes20)
+  );
+  const kem = wasmHybridKemKeygen(kemSeed32);
   return {
     secpPrivHex: kp.privateKey,
     secpPub64Bytes,
@@ -411,6 +443,9 @@ export function deriveIdentityEncryptionKeys(privateKeyHex, identityAddrHex) {
     edSecretHex32: ed.secretHex32,
     edPub32Bytes: ed.pub32Bytes,
     edPub32Hex: ed.pub32Hex,
+    hybridKemEk1600: kem.encapsKey1600,
+    hybridKemEkHex: bytesToHex(kem.encapsKey1600, true),
+    hybridKemDk3200: kem.decapsKey3200,
   };
 }
 

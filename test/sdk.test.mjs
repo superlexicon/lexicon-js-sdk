@@ -803,11 +803,14 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
   };
 
   try {
+    const s1ShortUuid = '0410610c1441e87424a30d8f20';
+    const s2ShortUuid = '0820c2182883d0e849461b1e41';
+    const s3ShortUuid = '0c3123243cc5b95c6de928ad62';
     store.set(
       'slx_discovered_subnets_meta_v1',
       JSON.stringify({
         thisSubnet: {
-          subnet_id: '00000001',
+          subnet_id: s1ShortUuid,
           name: 'Subnet 1 — 915 MHz LR2021 RF',
           transport: 'flrc',
           tip_height: 3250,
@@ -816,23 +819,27 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
           public_ws_url: 'wss://node1.superlexicon.com',
           hfs_registry: '0xe1dc7648205c3704eba81797325e6163a9404d64',
         },
+        subnet2: {
+          subnetId: s2ShortUuid,
+          transport: 'flrc',
+        },
         roamingSubnets: [
           {
-            subnet_id: '6eaa3da4',
-            last_channel_hz: 1,
+            subnet_id: s2ShortUuid,
+            last_channel_hz: 923_000_000,
             tip_height: 88,
             validator_count: 3,
-            name: 'Subnet 2 — Encrypted TCP/IP Mesh',
-            transport: 'tcp',
+            name: 'Subnet 2 — 923 MHz LR2021 RF',
+            transport: 'flrc',
             public_rpc_url: 'wss://node6.superlexicon.com/rpc',
             public_ws_url: 'wss://node6.superlexicon.com',
-            lan_rpc_url: 'ws://192.168.50.91:18545',
-            lan_ws_url: 'ws://192.168.50.91:18566',
+            lan_rpc_url: 'ws://192.168.50.93:8545',
+            lan_ws_url: 'ws://192.168.50.93:8566',
             manifest_url: '/contracts/subnet2-deployments.json',
             hfs_registry: '',
           },
           {
-            subnet_id: 'a1b2c3d4',
+            subnet_id: s3ShortUuid,
             last_channel_hz: 917_000_000,
             tip_height: 512,
             validator_count: 4,
@@ -856,11 +863,11 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
     };
     const httpsSubs = SlxSubnetManager.listSubnets();
     assert.equal(httpsSubs.length, 3);
-    assert.equal(httpsSubs[0].subnetId, '00000001');
+    assert.equal(httpsSubs[0].subnetId, s1ShortUuid);
     assert.equal(httpsSubs[0].rpcUrl, 'wss://node1.superlexicon.com/rpc');
     assert.equal(httpsSubs[1].key, 'subnet2');
-    assert.equal(httpsSubs[1].subnetId, '6eaa3da4');
-    assert.equal(httpsSubs[1].transport, 'tcp');
+    assert.equal(httpsSubs[1].subnetId, s2ShortUuid);
+    assert.equal(httpsSubs[1].transport, 'flrc');
     assert.equal(httpsSubs[1].rpcUrl, 'wss://node21.superlexicon.com/rpc');
     assert.deepEqual(httpsSubs[1].pubsubWsUrls, [
       'wss://node21.superlexicon.com',
@@ -868,7 +875,7 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
       'wss://node23.superlexicon.com',
     ]);
     assert.equal(httpsSubs[1].validatorNodes.length, 3);
-    assert.equal(httpsSubs[2].key, 'subnet_a1b2c3d4');
+    assert.equal(httpsSubs[2].key, `subnet_${s3ShortUuid}`);
     assert.equal(httpsSubs[2].rpcUrl, 'wss://node9.superlexicon.com/rpc');
     assert.equal(httpsSubs[2].hfsRegistry, '0x1111111111111111111111111111111111111111');
 
@@ -899,7 +906,7 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
     };
     const lanSubs = SlxSubnetManager.listSubnets();
     assert.equal(lanSubs.length, 3);
-    assert.equal(lanSubs[1].rpcUrl, 'ws://192.168.50.91:18545');
+    assert.equal(lanSubs[1].rpcUrl, 'ws://192.168.50.93:8545');
     assert.equal(lanSubs[2].rpcUrl, 'ws://192.168.50.99:8545');
   } finally {
     globalThis.localStorage = prevLs;
@@ -1129,12 +1136,13 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
   assert.ok(cdHex.startsWith('0x') && cdHex.length > 680);
 
   // Build a synthetic binary slice matching `subnet_registry.wasm` wire format and decode
-  const sidBytes = utf8ToBytes('9f31a8c2');
+  const genevaShortUuid = '1c5184305107a1d0928c363c83';
+  const sidBytes = utf8ToBytes(genevaShortUuid);
   const nameBytes = utf8ToBytes('Geneva Quantum Subnet');
-  const trBytes = utf8ToBytes('tcp');
+  const trBytes = utf8ToBytes('flrc');
   const epBytes = utf8ToBytes(
     JSON.stringify({
-      shortLabel: 'SUBNET 3 • TCP',
+      shortLabel: 'SUBNET 3 • RF',
       locationLabel: 'Geneva, Switzerland',
       publicRpcUrls: ['wss://node31.superlexicon.com/rpc', 'wss://node32.superlexicon.com/rpc'],
       publicWsUrls: ['wss://node31.superlexicon.com', 'wss://node32.superlexicon.com'],
@@ -1149,7 +1157,7 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
   hdr.set(u32BE(2), 6);
   hdr.set(u32BE(degToE7UnsignedBits(-33.8688)), 10);
   hdr.set(u32BE(degToE7UnsignedBits(151.2093)), 14);
-  hdr.set(u64BEBytes(1), 18);
+  hdr.set(u64BEBytes(917000000), 18);
   hdr.set(u64BEBytes(7000), 26);
   hdr.set(u64BEBytes(7010), 34);
   hdr.set(hexToBytes('0x1111111111111111111111111111111111111111'), 42);
@@ -1168,7 +1176,7 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
   const decoded = decodeSubnetRegistrySliceHex(bytesToHex(sliceBytes));
   assert.equal(decoded.totalCount, 1);
   assert.equal(decoded.items.length, 1);
-  assert.equal(decoded.items[0].subnetId, '9f31a8c2');
+  assert.equal(decoded.items[0].subnetId, genevaShortUuid);
   assert.ok(Math.abs(decoded.items[0].lat - -33.8688) < 1e-4);
   assert.ok(Math.abs(decoded.items[0].lon - 151.2093) < 1e-4);
   assert.deepEqual(decoded.items[0].statsRpcUrls, [
@@ -1198,7 +1206,7 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
       })
     );
     const list = SlxSubnetManager.listSubnets();
-    const s3 = list.find((s) => s.subnetId === '9f31a8c2');
+    const s3 = list.find((s) => s.subnetId === genevaShortUuid);
     assert.ok(s3);
     assert.equal(s3.onChainRegistered, true);
     assert.equal(s3.rpcUrl, 'wss://node31.superlexicon.com/rpc');
@@ -2536,7 +2544,7 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
 
   assert.equal(HFS_TYPE_ORACLE_REGISTRY, 'ORACLE_REGISTRY');
   assert.equal(HFS_TYPE_SUPER_ORACLE, 'SUPER_ORACLE');
-  assert.equal(SUPER_ORACLE_CAPABILITIES.ALL_PUBLIC, 0x7f);
+  assert.equal(SUPER_ORACLE_CAPABILITIES.ALL_PUBLIC, 0x1fffff);
   const packed = packSuperOracleFeedRules(
     SUPER_ORACLE_SCHEMAS.SCALAR_I64_STREAM,
     SUPER_ORACLE_CONNECTORS.FX_SPOT,
@@ -2561,5 +2569,155 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
   assert.ok(SuperOracleAbi.submitScalarStream(fid, 13482, 4, fid).startsWith('0x'));
 }
 
-console.log('✅ @superlexicon/sdk unit test suite passed (30/30 test groups)!');
+// 31. CNSA 2.0 / FIPS 203-205 Sovereign 0x54 Accounts, ShortUUID chain_id, Hybrid ML-KEM-1024+X25519 & Cofactor Guards
+{
+  const {
+    encodeShortUuid,
+    parseChainUuid,
+    deriveU53ChainId,
+    SlxSovereignAccount,
+    edDecode,
+    IDENTITY_POINT_BYTES,
+    chunkMemberWrapsForTx,
+    sealRtcSignalEnvelope,
+  } = await import('../src/index.js');
+
+  // 31a. 26-char Crockford Base32 ShortUUID lossless `.toLowerCase()` round-trip & per-subnet u53 projection
+  const u1 = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+  const u2 = new Uint8Array([16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1]);
+  const s1 = encodeShortUuid(u1);
+  const s2 = encodeShortUuid(u2);
+  assert.equal(s1.length, 26);
+  assert.equal(s1, s1.toLowerCase());
+  assert.notEqual(s1, s2);
+  assert.deepEqual(parseChainUuid(s1.toUpperCase()), u1);
+  assert.notEqual(deriveU53ChainId(s1), deriveU53ChainId(s2));
+
+  // 31b. 0x54 Sovereign Account: identical global 20B address across subnets, distinct per-subnet HD trees,
+  //      364B SubnetJoin -> 357B cold HdLeaf -> 69B warm active-ring HdLeaf -> #511 rollover -> 7,856B SLH-DSA PqRoot
+  const sov = new SlxSovereignAccount('alice-cnsa2-sovereign-seed-2026');
+  const sovSame = new SlxSovereignAccount('alice-cnsa2-sovereign-seed-2026');
+  assert.equal(sov.address, sovSame.address);
+  assert.notDeepEqual(sov.getBatchTree(s1, 0).hdRoot, sov.getBatchTree(s2, 0).hdRoot);
+
+  const txJoin = sov.signTx({
+    chainUuid: s1,
+    nonce: 0n,
+    to: '0x1111111111111111111111111111111111111111',
+    data: '0xdeadbeef',
+  });
+  assert.equal(txJoin.modeUsed, 'subnet_join');
+  assert.equal(txJoin.witnessBytesLen, 364);
+  assert.ok(txJoin.raw.startsWith('0x54'));
+
+  const txCold = sov.signTx({
+    chainUuid: s1,
+    nonce: 1n,
+    to: '0x1111111111111111111111111111111111111111',
+    data: '0xdeadbeef',
+    sovereignState: { initialized: true, batch_epoch: 0, min_leaf_idx: 0, active_ring: [] },
+    currentBlock: 10,
+  });
+  assert.equal(txCold.modeUsed, 'hd_leaf_merkle');
+  assert.equal(txCold.witnessBytesLen, 357);
+
+  const txWarm69 = sov.signTx({
+    chainUuid: s1,
+    nonce: 2n,
+    to: '0x1111111111111111111111111111111111111111',
+    data: '0xdeadbeef',
+    sovereignState: {
+      initialized: true,
+      batch_epoch: 0,
+      min_leaf_idx: 0,
+      active_ring: [{ batch_epoch: 0, leaf_idx: 0, expires_block: 16 }],
+    },
+    currentBlock: 11,
+  });
+  assert.equal(txWarm69.modeUsed, 'hd_leaf_cached_69b');
+  assert.equal(txWarm69.witnessBytesLen, 69);
+
+  const txRoll511 = sov.signTx({
+    chainUuid: s1,
+    nonce: 512n,
+    to: '0x1111111111111111111111111111111111111111',
+    data: '0xdeadbeef',
+    sovereignState: { initialized: true, batch_epoch: 0, min_leaf_idx: 511, active_ring: [] },
+    currentBlock: 50,
+  });
+  assert.equal(txRoll511.witnessBytesLen, 389); // 69 + 288 + 32B next_hd_root
+
+  const txPqRoot = sov.signTx({
+    chainUuid: s1,
+    nonce: 513n,
+    to: '0x1111111111111111111111111111111111111111',
+    data: '0xdeadbeef',
+    sovereignState: { initialized: true, batch_epoch: 1, min_leaf_idx: 0, active_ring: [] },
+    forcePqRoot: true,
+  });
+  assert.equal(txPqRoot.modeUsed, 'pq_root');
+  assert.equal(txPqRoot.witnessBytesLen, 2 + 32 + 32 + 7856);
+
+  // 31c. Edwards25519 cofactor-8 torsion point rejection (order-2 point y = p - 1 = [0xec, 0xff...0x7f])
+  assert.ok(edDecode(IDENTITY_POINT_BYTES) !== null, 'Identity point allowed as HE accumulator');
+  const order2Torsion = new Uint8Array(32).fill(0xff);
+  order2Torsion[0] = 0xec;
+  order2Torsion[31] = 0x7f;
+  assert.equal(edDecode(order2Torsion), null, 'Order-2 torsion point MUST be rejected by edDecode');
+
+  // 31d. Hybrid ML-KEM-1024 + X25519 (1,660 B) wrap/unwrap, <= 10/tx chunking, & ver=2 per-message ratcheting
+  const idA = '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const idB = '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const keysA = deriveIdentityEncryptionKeys(generatePrivateKeyHex(), idA);
+  const keysB = deriveIdentityEncryptionKeys(generatePrivateKeyHex(), idB);
+  assert.equal(keysA.hybridKemEk1600.length, 1600);
+  assert.equal(keysA.hybridKemDk3200.length, 3200);
+
+  const chKey = generateChannelAesKey256();
+  const packed2 = wrapChannelKeyForMembers(chKey, [
+    { identityAddr: idA, secpPub64Bytes: keysA.secpPub64Bytes, hybridKemEk1600: keysA.hybridKemEk1600 },
+    { identityAddr: idB, secpPub64Bytes: keysB.secpPub64Bytes, hybridKemEk1600: keysB.hybridKemEk1600 },
+  ]);
+  // 1B count + 2 * (20B addr + 2B len + 1660B hybrid wrap) = 3365 B
+  assert.equal(packed2.length, 1 + 2 * (20 + 2 + 1660));
+  const wrapSliceA = packed2.slice(1 + 22, 1 + 22 + 1660);
+  const unwrappedA = unwrapChannelKeyForEpoch(wrapSliceA, keysA);
+  assert.deepEqual(unwrappedA, chKey);
+
+  // Verify 14-member group automatically chunks into [10, 4] wraps
+  const roster14 = Array.from({ length: 14 }, (_, i) => ({
+    identityAddr: '0x' + String(i + 1).padStart(40, '0'),
+    secpPub64Bytes: keysA.secpPub64Bytes,
+    hybridKemEk1600: keysA.hybridKemEk1600,
+  }));
+  const chunks14 = chunkMemberWrapsForTx(chKey, roster14);
+  assert.equal(chunks14.length, 2);
+  assert.equal(chunks14[0][0], 10);
+  assert.equal(chunks14[1][0], 4);
+
+  // Verify ver=2 BLAKE3 per-message forward ratcheting
+  const msgAad = buildTopicMessageAad(
+    '0xcccccccccccccccccccccccccccccccccccccccc',
+    '0x' + '11'.repeat(32),
+    0,
+    1,
+    idA
+  );
+  const ctSeq7 = await encryptTopicMessageAesGcm(chKey, 'Post-Quantum Ratcheted Hello', msgAad, {
+    authorIdentityAddr: idA,
+    msgSeq: 7,
+  });
+  assert.equal(ctSeq7[0], 2);
+  const decSeq7 = await decryptTopicMessageAesGcm(chKey, ctSeq7, msgAad, { authorIdentityAddr: idA });
+  assert.equal(decSeq7.text, 'Post-Quantum Ratcheted Hello');
+  assert.equal(decSeq7.ratchetSeq, 7);
+
+  // 31e. WebRTC SDP/ICE plaintext fallback blocked by default
+  await assert.rejects(
+    () => sealRtcSignalEnvelope({ type: 'offer', sdp: 'v=0\r\n' }, {}),
+    /Refusing to seal unencrypted WebRTC/
+  );
+}
+
+console.log('✅ @superlexicon/sdk unit test suite passed (31/31 test groups)!');
 process.exit(0);

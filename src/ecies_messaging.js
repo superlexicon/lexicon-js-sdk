@@ -45,11 +45,20 @@ import {
 import {
   wrapSecretForRecipientSecp,
   unwrapSecretWithPrivKey,
+  deriveIdentityEncryptionKeys,
 } from './confidential.js';
 import { resolveIdentityEncryptionKeys } from './recovery.js';
+import {
+  HYBRID_KEM_EK_LEN,
+  HYBRID_SEALED_KEY32_LEN,
+  wasmHybridSealKey32,
+  wasmHybridOpenKey32,
+  wasmRatchetMsgKey,
+} from './vendor/slx-crypto-wasm.js';
 
 export const ECIES_CHANNEL_KEY_WRAP_TAG = 'SLX_ECIES_CH_KEY_V1';
 export const HFS_TYPE_MESSAGING_ECIES = 'MESSAGING_ECIES';
+export const MAX_HYBRID_WRAPS_PER_TX = 10;
 
 function asBytes(v) {
   if (v instanceof Uint8Array) return v;
@@ -151,8 +160,8 @@ export function generateChannelAesKey256() {
 }
 
 /**
- * Wraps `aesKey32` via `secp256k1` ECIES for every member in `memberPubKeys`
- * (`Array<{ identityAddr: string, secpPub64Bytes: Uint8Array|string }>`).
+ * Wraps `aesKey32` via Hybrid `ML-KEM-1024 + X25519` (`1,660 B`, FIPS 203 + RFC 7748) whenever a member
+ * has registered `hybridKemEk1600` on `Identity` v6, falling back to `secp256k1` ECIES (`112 B`) otherwise.
  * Wire format: `[count: u8][memberAddr: 20][wrapLen: u16 BE][wrapBytes]*`.
  */
 export function wrapChannelKeyForMembers(aesKey32, memberPubKeys = []) {
@@ -161,21 +170,67 @@ export function wrapChannelKeyForMembers(aesKey32, memberPubKeys = []) {
   if (!memberPubKeys.length || memberPubKeys.length > 16) {
     throw new Error('wrapChannelKeyForMembers expects 1..16 members');
   }
+  const aad = utf8ToBytes(ECIES_CHANNEL_KEY_WRAP_TAG);
   const chunks = [new Uint8Array([memberPubKeys.length])];
   for (const m of memberPubKeys) {
     const addr20 = hexToBytes(m.identityAddr).slice(-20);
-    const pk64 = asBytes(m.secpPub64Bytes);
-    if (pk64.length !== 64 || pk64.every((x) => x === 0)) {
-      throw new Error(`Identity ${m.identityAddr} has no registered 64-byte secp256k1 encryption public key`);
+    const ek1600 = m.hybridKemEk1600 ? asBytes(m.hybridKemEk1600) : null;
+    let env;
+    if (ek1600 && ek1600.length === HYBRID_KEM_EK_LEN && ek1600.some((x) => x !== 0)) {
+      env = wasmHybridSealKey32(ek1600, key, aad, randomBytes(32));
+    } else {
+      const pk64 = asBytes(m.secpPub64Bytes);
+      if (pk64.length !== 64 || pk64.every((x) => x === 0)) {
+        throw new Error(`Identity ${m.identityAddr} has no registered encryption public key`);
+      }
+      env = wrapSecretForRecipientSecp(key, pk64, ECIES_CHANNEL_KEY_WRAP_TAG);
     }
-    const env = wrapSecretForRecipientSecp(key, pk64, ECIES_CHANNEL_KEY_WRAP_TAG);
     chunks.push(addr20, u16BEBytes(env.length), env);
   }
   return concatBytes(...chunks);
 }
 
-export function unwrapChannelKeyForEpoch(wrapEnvelopeInput, identitySecpPrivHex) {
-  const key = unwrapSecretWithPrivKey(wrapEnvelopeInput, identitySecpPrivHex, ECIES_CHANNEL_KEY_WRAP_TAG);
+export function chunkMemberWrapsForTx(aesKey32, memberPubKeys = [], maxPerTx = MAX_HYBRID_WRAPS_PER_TX) {
+  const hasHybrid = memberPubKeys.some(
+    (m) => m.hybridKemEk1600 && asBytes(m.hybridKemEk1600).length === HYBRID_KEM_EK_LEN
+  );
+  if (!hasHybrid || memberPubKeys.length <= maxPerTx) {
+    return [wrapChannelKeyForMembers(aesKey32, memberPubKeys)];
+  }
+  const out = [];
+  for (let off = 0; off < memberPubKeys.length; off += maxPerTx) {
+    out.push(wrapChannelKeyForMembers(aesKey32, memberPubKeys.slice(off, off + maxPerTx)));
+  }
+  return out;
+}
+
+export function unwrapChannelKeyForEpoch(wrapEnvelopeInput, identityKeyOrSecpPrivHex, hybridKemDk3200 = null) {
+  const rawWrap = asBytes(wrapEnvelopeInput);
+  if (!rawWrap.length) return null;
+
+  let secpPrivHex = '';
+  let dk3200 = hybridKemDk3200 ? asBytes(hybridKemDk3200) : null;
+  if (typeof identityKeyOrSecpPrivHex === 'string') {
+    secpPrivHex = identityKeyOrSecpPrivHex;
+  } else if (identityKeyOrSecpPrivHex && typeof identityKeyOrSecpPrivHex === 'object') {
+    secpPrivHex = identityKeyOrSecpPrivHex.secpPrivHex || '';
+    if (!dk3200 && identityKeyOrSecpPrivHex.hybridKemDk3200) {
+      dk3200 = asBytes(identityKeyOrSecpPrivHex.hybridKemDk3200);
+    }
+  }
+
+  if (rawWrap.length === HYBRID_SEALED_KEY32_LEN) {
+    if (!dk3200 || dk3200.length !== 3200) return null;
+    try {
+      const key = wasmHybridOpenKey32(dk3200, rawWrap, utf8ToBytes(ECIES_CHANNEL_KEY_WRAP_TAG));
+      return key && key.length === 32 ? key : null;
+    } catch {
+      return null;
+    }
+  }
+
+  if (!secpPrivHex) return null;
+  const key = unwrapSecretWithPrivKey(rawWrap, secpPrivHex, ECIES_CHANNEL_KEY_WRAP_TAG);
   return key && key.length === 32 ? key : null;
 }
 
@@ -199,15 +254,36 @@ async function importAesGcmKey(aesKey32, usages) {
 /**
  * Encrypts a topic message payload using `AES-256-GCM` (`12B` random IV + `16B` auth tag)
  * bound to `AAD = messagingAddr || channelId || topicId || keyEpoch || authorIdentity`.
- * Wire format: `[ver=1 (1B) || iv12 (12B) || ciphertext || gcmTag16 (16B)]`.
+ * - `ver = 2` (default when `authorIdentityAddr` is provided): derives a per-message forward-ratcheted
+ *   `BLAKE3` key `wasmRatchetMsgKey(epochKey32, author20, msgSeq)` -> `[2 || msgSeq_u32BE || iv12 || ct || tag16]`.
+ * - `ver = 1`: `[1 || iv12 || ct || tag16]`.
  */
-export async function encryptTopicMessageAesGcm(aesKey32, payloadOrText, aadBytes) {
+export async function encryptTopicMessageAesGcm(
+  aesKey32,
+  payloadOrText,
+  aadBytes,
+  { authorIdentityAddr = null, msgSeq = null } = {}
+) {
   const bodyObj =
     typeof payloadOrText === 'string'
-      ? { v: 1, text: payloadOrText, ts: Date.now() }
-      : { v: 1, ts: Date.now(), ...payloadOrText };
+      ? { v: 2, text: payloadOrText, ts: Date.now() }
+      : { v: 2, ts: Date.now(), ...payloadOrText };
   const plain = utf8ToBytes(JSON.stringify(bodyObj));
   const iv12 = randomBytes(12);
+
+  if (authorIdentityAddr && msgSeq !== null && msgSeq !== undefined) {
+    const seqU32 = Number(msgSeq) >>> 0;
+    const author20 = hexToBytes(authorIdentityAddr).slice(-20);
+    const msgKey32 = wasmRatchetMsgKey(asBytes(aesKey32).slice(0, 32), author20, seqU32);
+    const cryptoKey = await importAesGcmKey(msgKey32, ['encrypt']);
+    const ctBuf = await globalThis.crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv: iv12, additionalData: asBytes(aadBytes) },
+      cryptoKey,
+      plain
+    );
+    return concatBytes(new Uint8Array([2]), u32BEBytes(seqU32), iv12, new Uint8Array(ctBuf));
+  }
+
   const cryptoKey = await importAesGcmKey(aesKey32, ['encrypt']);
   const ctBuf = await globalThis.crypto.subtle.encrypt(
     { name: 'AES-GCM', iv: iv12, additionalData: asBytes(aadBytes) },
@@ -217,8 +293,43 @@ export async function encryptTopicMessageAesGcm(aesKey32, payloadOrText, aadByte
   return concatBytes(new Uint8Array([1]), iv12, new Uint8Array(ctBuf));
 }
 
-export async function decryptTopicMessageAesGcm(aesKey32, frameInput, aadBytes) {
+export async function decryptTopicMessageAesGcm(
+  aesKey32,
+  frameInput,
+  aadBytes,
+  { authorIdentityAddr = null } = {}
+) {
   const frame = asBytes(frameInput);
+  if (frame.length >= 34 && frame[0] === 2) {
+    const seqU32 = readU32BE(frame, 1);
+    const iv12 = frame.slice(5, 17);
+    const ct = frame.slice(17);
+    const aad = asBytes(aadBytes);
+    const author20 = authorIdentityAddr
+      ? hexToBytes(authorIdentityAddr).slice(-20)
+      : aad.length >= 20
+        ? aad.slice(aad.length - 20)
+        : new Uint8Array(20);
+    try {
+      const msgKey32 = wasmRatchetMsgKey(asBytes(aesKey32).slice(0, 32), author20, seqU32);
+      const cryptoKey = await importAesGcmKey(msgKey32, ['decrypt']);
+      const plainBuf = await globalThis.crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv: iv12, additionalData: aad },
+        cryptoKey,
+        ct
+      );
+      const parsed = JSON.parse(bytesToUtf8(new Uint8Array(plainBuf)));
+      return {
+        text: String(parsed?.text ?? ''),
+        ts: Number(parsed?.ts || 0),
+        ratchetSeq: seqU32,
+        payload: parsed,
+      };
+    } catch {
+      return null;
+    }
+  }
+
   if (frame.length < 30 || frame[0] !== 1) return null;
   const iv12 = frame.slice(1, 13);
   const ct = frame.slice(13);
@@ -248,6 +359,12 @@ export const SlxEciesMessagingAbi = {
   secp256k1PubKey() {
     return bytesToHex(selectorBytes('secp256k1PubKey()'), true);
   },
+  hybridKemPubKey() {
+    return bytesToHex(selectorBytes('hybridKemPubKey()'), true);
+  },
+  setHybridKemKey(kemEkBytes) {
+    return encodeAbi('setHybridKemKey(bytes)', [['bytes', asBytes(kemEkBytes)]]);
+  },
   executeViaIdentity(targetHfsAddr, innerCalldataHex) {
     return encodeAbi('execute(address,bytes)', [
       ['address', targetHfsAddr],
@@ -260,6 +377,13 @@ export const SlxEciesMessagingAbi = {
       ['string', String(channelLabel || '').slice(0, 48)],
       ['string', String(topicTitle || 'General').slice(0, 64)],
       ['bytes', asBytes(epochWrapsPackedBytes || new Uint8Array(0))],
+    ]);
+  },
+  appendChannelEpochWraps(channelIdHex, epoch, extraWrapsPackedBytes) {
+    return encodeAbi('appendChannelEpochWraps(bytes32,uint64,bytes)', [
+      ['bytes32', channelIdHex],
+      ['uint64', epoch],
+      ['bytes', asBytes(extraWrapsPackedBytes)],
     ]);
   },
   createTopic(channelIdHex, topicTitle) {
@@ -544,13 +668,36 @@ export class SlxEciesChannelClient {
     return b.slice(0, 64);
   }
 
+  async fetchMemberHybridKemKey(identityAddr) {
+    try {
+      const rawHex = await slxNodeRpc(this.rpcUrl, 'eth_call', [
+        { to: identityAddr, data: SlxEciesMessagingAbi.hybridKemPubKey() },
+        'latest',
+      ]);
+      const b = hexToBytes(rawHex || '0x');
+      if (b.length === HYBRID_KEM_EK_LEN && b.some((x) => x !== 0)) {
+        return b;
+      }
+    } catch {
+      // Pre-v6 Identity or no hybrid KEM key published yet
+    }
+    return null;
+  }
+
   async fetchRosterPubKeys(memberAddrs = []) {
     const uniq = [...new Set(memberAddrs.map((a) => String(a || '').toLowerCase()).filter(Boolean))];
     const entries = await Promise.all(
-      uniq.map(async (identityAddr) => ({
-        identityAddr,
-        secpPub64Bytes: await this.fetchMemberEncryptionPubKey(identityAddr),
-      }))
+      uniq.map(async (identityAddr) => {
+        const [secpPub64Bytes, hybridKemEk1600] = await Promise.all([
+          this.fetchMemberEncryptionPubKey(identityAddr),
+          this.fetchMemberHybridKemKey(identityAddr),
+        ]);
+        return {
+          identityAddr,
+          secpPub64Bytes,
+          hybridKemEk1600,
+        };
+      })
     );
     return entries;
   }
@@ -660,17 +807,22 @@ export class SlxEciesChannelClient {
       'latest',
     ]);
     const existingCid = existingHex && existingHex.length >= 66 ? existingHex.slice(0, 66).toLowerCase() : ZERO_BYTES32;
-    let wrapsPacked = new Uint8Array(0);
+    let wrapChunks = [new Uint8Array(0)];
     let generatedAesKey = null;
 
     if (!existingCid || existingCid === ZERO_BYTES32) {
       const rosterPks = await this.fetchRosterPubKeys(fullMembers);
       generatedAesKey = generateChannelAesKey256();
-      wrapsPacked = wrapChannelKeyForMembers(generatedAesKey, rosterPks);
+      wrapChunks = chunkMemberWrapsForTx(generatedAesKey, rosterPks);
     }
 
     const isNew = !existingCid || existingCid === ZERO_BYTES32;
-    const inner = SlxEciesMessagingAbi.openChannelOrTopic(membersPacked, channelLabel, topicTitle, wrapsPacked);
+    const inner = SlxEciesMessagingAbi.openChannelOrTopic(
+      membersPacked,
+      channelLabel,
+      topicTitle,
+      wrapChunks[0]
+    );
     const { txHash, receipt } = await this._execViaIdentity(
       wallet,
       myIdentityAddr,
@@ -685,6 +837,18 @@ export class SlxEciesChannelClient {
       'latest',
     ]);
     const channelId = resolvedHex && resolvedHex.length >= 66 ? resolvedHex.slice(0, 66).toLowerCase() : existingCid;
+    if (isNew && channelId && wrapChunks.length > 1) {
+      for (let i = 1; i < wrapChunks.length; i++) {
+        await this._execViaIdentity(
+          wallet,
+          myIdentityAddr,
+          mAddr,
+          SlxEciesMessagingAbi.appendChannelEpochWraps(channelId, 1, wrapChunks[i]),
+          fullMembers,
+          `appendChannelEpochWraps(${i + 1}/${wrapChunks.length})`
+        );
+      }
+    }
     const detailsHex = await slxNodeRpc(this.rpcUrl, 'eth_call', [
       { to: mAddr, data: SlxEciesMessagingAbi.getChannelDetails(channelId, myIdentityAddr) },
       'latest',
@@ -851,13 +1015,18 @@ export class SlxEciesChannelClient {
       const wrapBytes = details.epochWraps.get(ep);
       if (!wrapBytes) throw new Error(`Missing wrapped AES key for epoch #${ep}`);
       const idEncKeys = await resolveIdentityEncryptionKeys(this.rpcUrl, privHex, myLow);
-      aesKey = unwrapChannelKeyForEpoch(wrapBytes, idEncKeys.secpPrivHex);
+      aesKey = unwrapChannelKeyForEpoch(wrapBytes, idEncKeys);
       if (!aesKey) throw new Error(`Unable to unwrap channel AES key for epoch #${ep}`);
       this._epochKeyCache.set(`${mAddr}:${cidLow}:${ep}:${myLow}`, aesKey);
     }
 
+    const topicEntry = details.topics.find((t) => Number(t.topicId) === Number(topicId));
+    const msgSeqHint = topicEntry ? Number(topicEntry.msgCount || 0) : 0;
     const aad = buildTopicMessageAad(mAddr, cidLow, topicId, ep, myLow);
-    const ct = await encryptTopicMessageAesGcm(aesKey, text, aad);
+    const ct = await encryptTopicMessageAesGcm(aesKey, text, aad, {
+      authorIdentityAddr: myLow,
+      msgSeq: msgSeqHint,
+    });
     const inner = SlxEciesMessagingAbi.postTopicMessage(cidLow, topicId, ep, ct);
     const { txHash, receipt } = await this._execViaIdentity(wallet, myLow, mAddr, inner, [], 'postTopicMessage');
     return { txHash, receipt, keyEpoch: ep, rotatedKeyAutomatically: false };
@@ -894,13 +1063,15 @@ export class SlxEciesChannelClient {
           if (!aesKey) {
             const w = details.epochWraps.get(m.keyEpoch);
             if (w) {
-              aesKey = unwrapChannelKeyForEpoch(w, idEncKeys.secpPrivHex);
+              aesKey = unwrapChannelKeyForEpoch(w, idEncKeys);
               if (aesKey) this._epochKeyCache.set(cacheK, aesKey);
             }
           }
           if (aesKey) {
             const aad = buildTopicMessageAad(mAddr, cidLow, topicId, m.keyEpoch, m.author);
-            plain = await decryptTopicMessageAesGcm(aesKey, m.ciphertextBytes, aad);
+            plain = await decryptTopicMessageAesGcm(aesKey, m.ciphertextBytes, aad, {
+              authorIdentityAddr: m.author,
+            });
           }
         }
         return {

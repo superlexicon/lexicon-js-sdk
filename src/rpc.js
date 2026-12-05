@@ -1427,6 +1427,36 @@ export async function slxNodeRpc(endpointUrl, method, params = [], timeoutMs = 1
   return j.result;
 }
 
+const _chainInfoByRpcCache = new Map();
+
+export async function slxResolveSubnetChainInfo(rpcUrl) {
+  const key = String(rpcUrl || '').trim();
+  if (_chainInfoByRpcCache.has(key)) {
+    return _chainInfoByRpcCache.get(key);
+  }
+  let info = { chainUuid: '', u53ChainId: 1337n };
+  try {
+    const res = await slxNodeRpc(rpcUrl, 'slx_chainId', [], 3500);
+    if (res && typeof res === 'object') {
+      const cu = String(res.chainId || res.chain_uuid || res.subnetId || res.subnet_id || '').trim();
+      const hex53 = String(res.ethChainId || res.eth_chain_id_hex || '').trim();
+      info = {
+        chainUuid: cu,
+        u53ChainId: hex53 ? BigInt(hex53) : 1337n,
+      };
+    }
+  } catch {
+    try {
+      const hexCid = await slxNodeRpc(rpcUrl, 'eth_chainId', [], 3000);
+      if (hexCid) info = { chainUuid: '', u53ChainId: BigInt(hexCid) };
+    } catch (_) {}
+  }
+  if (info.chainUuid || info.u53ChainId !== 1337n) {
+    _chainInfoByRpcCache.set(key, info);
+  }
+  return info;
+}
+
 /**
  * Per-EOA serialized nonce & intra-block `lowerBoundHashHex` pipelining manager.
  * Prevents nonce collisions when an app dispatches multiple concurrent transactions in the same round!
@@ -1458,16 +1488,19 @@ export class SlxNonceQueue {
   }
 
   async sendSigned({
-    privateKey,
+    privateKey = '',
+    sovereignAccount = null,
     to = null,
     data = '0x',
     gasLimit = 5_000_000n,
     gasPrice = 50_000_000_000n,
-    chainId = 1337n,
+    chainId = null,
+    chainUuid = '',
     extraTargets = [],
+    forcePqRoot = false,
     label = 'tx',
   }) {
-    const senderAddr = computeAddress(privateKey);
+    const senderAddr = sovereignAccount ? sovereignAccount.address : computeAddress(privateKey);
     const key = senderAddr.toLowerCase();
     const prevLock = this.mutexByAddr.get(key) || Promise.resolve();
 
@@ -1483,9 +1516,11 @@ export class SlxNonceQueue {
     await prevLock.catch(() => {});
     try {
       const rpcUrl = this.rpcUrlFn();
-      const chainNonce = BigInt(
-        await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [senderAddr, 'latest'])
-      );
+      const [chainNonceHex, chainInfo] = await Promise.all([
+        slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [senderAddr, 'latest']),
+        chainId === null || sovereignAccount ? slxResolveSubnetChainInfo(rpcUrl) : Promise.resolve(null),
+      ]);
+      const chainNonce = BigInt(chainNonceHex || '0x0');
       let inFlight = this.inFlightByAddr.get(key);
       if (!inFlight) {
         inFlight = new Map();
@@ -1512,17 +1547,53 @@ export class SlxNonceQueue {
         }
       }
 
-      const signed = signOrderedLexiconTx({
-        privateKey,
-        nonce,
-        to,
-        data,
-        gasLimit,
-        gasPrice,
-        chainId,
-        extraTargets,
-        lowerBoundHashHex,
-      });
+      let signed;
+      if (sovereignAccount) {
+        const effUuid = chainUuid || chainInfo?.chainUuid;
+        if (!effUuid) {
+          throw new Error('Target node did not report a 128-bit slx_chainId for 0x54 Sovereign Account');
+        }
+        const [sovAuth, blkHex] = await Promise.all([
+          slxNodeRpc(rpcUrl, 'slx_getSovereignAuth', [senderAddr]).catch(() => null),
+          slxNodeRpc(rpcUrl, 'eth_blockNumber', []).catch(() => '0x0'),
+        ]);
+        const curBlk = Number(BigInt(blkHex || '0x0'));
+        // Synthesize monotonic leaf increment across pipelined in-flight txs in the same block
+        let adjState = sovAuth;
+        if (adjState && adjState.initialized && inFlight.size > 0 && nonce > chainNonce) {
+          const delta = Number(nonce - chainNonce);
+          adjState = {
+            ...adjState,
+            minLeafIdx: Math.min(
+              511,
+              Number(adjState.minLeafIdx ?? adjState.min_leaf_idx ?? 0) + delta
+            ),
+          };
+        }
+        signed = sovereignAccount.signTx({
+          chainUuid: effUuid,
+          nonce,
+          to,
+          data,
+          extraTargets,
+          sovereignState: adjState,
+          currentBlock: curBlk,
+          forcePqRoot,
+        });
+      } else {
+        const effChainId = chainId !== null && chainId !== undefined ? BigInt(chainId) : (chainInfo?.u53ChainId ?? 1337n);
+        signed = signOrderedLexiconTx({
+          privateKey,
+          nonce,
+          to,
+          data,
+          gasLimit,
+          gasPrice,
+          chainId: effChainId,
+          extraTargets,
+          lowerBoundHashHex,
+        });
+      }
 
       const txHash = String(
         await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [signed.raw])

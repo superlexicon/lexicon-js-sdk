@@ -125,9 +125,51 @@ export function unwrapMasterSeedWithDeviceKey(wrappedSeedEnvelope, devicePrivate
  *  2. Falls back cleanly to `deriveIdentityEncryptionKeys(devicePrivateKeyHex, identityAddrHex)` for
  *     single-device Identities initialized without `wrappedEncSeed`.
  */
+const LOCAL_PAIRED_SEEDS_KEY = 'slx_local_paired_master_seeds_v1';
+const _memPairedSeeds = new Map();
+
+export function saveLocalPairedMasterSeed(identityAddrHex, masterSeedHex) {
+  const idLow = String(identityAddrHex || '').toLowerCase();
+  const cleanSeed = bytesToHex(asBytes(masterSeedHex).slice(0, 32), true);
+  if (!/^0x[0-9a-f]{40}$/.test(idLow)) return;
+  _memPairedSeeds.set(idLow, cleanSeed);
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const cur = JSON.parse(localStorage.getItem(LOCAL_PAIRED_SEEDS_KEY) || '{}') || {};
+      cur[idLow] = cleanSeed;
+      localStorage.setItem(LOCAL_PAIRED_SEEDS_KEY, JSON.stringify(cur));
+    } catch (_) {}
+  }
+}
+
+export function loadLocalPairedMasterSeed(identityAddrHex) {
+  const idLow = String(identityAddrHex || '').toLowerCase();
+  if (_memPairedSeeds.has(idLow)) return _memPairedSeeds.get(idLow);
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const cur = JSON.parse(localStorage.getItem(LOCAL_PAIRED_SEEDS_KEY) || '{}') || {};
+      if (cur[idLow]) return cur[idLow];
+    } catch (_) {}
+  }
+  return null;
+}
+
 export async function resolveIdentityEncryptionKeys(rpcUrl, devicePrivateKeyHex, identityAddrHex) {
   const devKp = deriveKeypairInfo(devicePrivateKeyHex);
   const devEoa = devKp.address.toLowerCase();
+  const localSeedHex = loadLocalPairedMasterSeed(identityAddrHex);
+  if (localSeedHex) {
+    const seed32 = hexToBytes(localSeedHex).slice(0, 32);
+    const derived = deriveIdentityEncryptionKeys(localSeedHex, identityAddrHex);
+    return {
+      ...derived,
+      masterSeedBytes32: seed32,
+      masterSeedHex: bytesToHex(seed32, true),
+      deviceEoa: devEoa,
+      deviceSecpPub64Bytes: hexToBytes(devKp.uncompressedPubKey).slice(1, 65),
+      unwrappedFromDeviceRing: true,
+    };
+  }
   try {
     const rawHex = await slxNodeRpc(rpcUrl, 'eth_call', [
       { to: identityAddrHex, data: IdentityV4RecoveryAbi.getOwnerDevices() },

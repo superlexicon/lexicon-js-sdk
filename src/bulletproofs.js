@@ -30,6 +30,7 @@ import {
   edMul,
   edEncode,
   edDecode,
+  edDecodeRawCurvePoint,
   edIsIdentity,
   IDENTITY_POINT_BYTES,
   leBytesToBigInt,
@@ -100,7 +101,7 @@ export function edHashToCurve(alphaInput) {
     const digest = sha512Bytes(concatBytes(prefix, lenBe, alpha, new Uint8Array([ctr])));
     const cand = digest.slice(0, 32);
     cand[31] &= 0x7f;
-    const rawPt = edDecode(cand);
+    const rawPt = edDecodeRawCurvePoint(cand);
     if (rawPt) {
       const cleared = edMulCofactor8(rawPt);
       if (!edIsIdentity(cleared)) return cleared;

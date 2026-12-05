@@ -416,7 +416,10 @@ async function gunzipBytesIfNeeded(compBytes) {
  * Compresses a WebRTC signaling payload (`{ v, type, sdp, candidates, senderPub33, ts }`) with Gzip
  * and optionally encrypts it via `secp256k1` ECDH + Keccak-CTR + 16-byte MAC for `recipientPub64`.
  */
-export async function sealRtcSignalEnvelope(payloadObj, { recipientPub64 = null } = {}) {
+export async function sealRtcSignalEnvelope(
+  payloadObj,
+  { recipientPub64 = null, allowPlaintextBroadcast = false } = {}
+) {
   const jsonStr = JSON.stringify(payloadObj);
   const rawUtf8 = utf8ToBytes(jsonStr);
   const { bytes: bodyBytes, gzipped } = await gzipBytesIfSupported(rawUtf8);
@@ -436,9 +439,13 @@ export async function sealRtcSignalEnvelope(payloadObj, { recipientPub64 = null 
     const tag = gzipped ? ENVELOPE_TAG_GZIP_ECDH : ENVELOPE_TAG_RAW_ECDH;
     outBytes = concatBytes(new Uint8Array([tag]), wrapped);
     encrypted = true;
-  } else {
+  } else if (allowPlaintextBroadcast === true) {
     const tag = gzipped ? ENVELOPE_TAG_GZIP_PLAIN : ENVELOPE_TAG_RAW_UTF8;
     outBytes = concatBytes(new Uint8Array([tag]), bodyBytes);
+  } else {
+    throw new Error(
+      'Refusing to seal unencrypted WebRTC SDP/ICE signaling envelope: recipientPub64 is required'
+    );
   }
 
   return {
@@ -454,7 +461,10 @@ export async function sealRtcSignalEnvelope(payloadObj, { recipientPub64 = null 
 /**
  * Opens & authenticates a signaling envelope produced by `sealRtcSignalEnvelope`.
  */
-export async function openRtcSignalEnvelope(envelopeInput, { signalPrivHex = null } = {}) {
+export async function openRtcSignalEnvelope(
+  envelopeInput,
+  { signalPrivHex = null, allowPlaintextBroadcast = false } = {}
+) {
   if (!envelopeInput) return null;
   const env = envelopeInput instanceof Uint8Array ? envelopeInput : hexToBytes(envelopeInput);
   if (!env.length) return null;
@@ -477,6 +487,10 @@ export async function openRtcSignalEnvelope(envelopeInput, { signalPrivHex = nul
       locked: false,
       wireBytes: env.length,
     };
+  }
+
+  if (!allowPlaintextBroadcast) {
+    return null;
   }
 
   if (tag === ENVELOPE_TAG_GZIP_PLAIN) {

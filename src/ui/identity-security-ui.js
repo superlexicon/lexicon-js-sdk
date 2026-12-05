@@ -30,7 +30,7 @@ import {
   GUARDIAN_SHARE_WRAP_TAG,
   IdentityV4RecoveryAbi,
   resolveIdentityEncryptionKeys,
-  wrapMasterSeedForDevice,
+  saveLocalPairedMasterSeed,
   encryptShareWithPassphrase,
   decryptShareWithPassphrase,
   splitSecretPedersenVss,
@@ -302,6 +302,11 @@ export function createIdentitySecurityTabController({
             <button type="button" class="slx-mini-btn emerald" id="slxSecSetupShamirBtn" ${state.busy ? 'disabled' : ''}>
               🛡️ Configure 2-of-3 Shamir
             </button>
+            ${
+              state.lastColdGuardianBackupJson
+                ? `<button type="button" class="slx-mini-btn sky" id="slxSecDownloadColdGuardBtn">⬇ Download Cold Guardian Key (#1)</button>`
+                : ''
+            }
           </div>
         `
             : ''
@@ -355,52 +360,34 @@ export function createIdentitySecurityTabController({
         const rpcUrl = getRpcUrl();
         const myKeys = await resolveIdentityEncryptionKeys(rpcUrl, wallet.keypair.privateKey, idRec.identityAddr);
 
-        // Ensure Device #0 also has its wrapped seed stored on-chain
-        const myDevEntry = state.devices.find((d) => d.eoa === wallet.keypair.address.toLowerCase());
-        if (!myDevEntry || myDevEntry.wrappedSeedBytes.length <= 80) {
-          const selfWrap = wrapMasterSeedForDevice(myKeys.masterSeedBytes32, myKeys.deviceSecpPub64Bytes);
-          await sendSignedChecked(
-            rpcUrl,
-            nonceQueue,
-            wallet,
-            wallet.keypair.privateKey,
-            idRec.identityAddr,
-            IdentityV4RecoveryAbi.updateDeviceWrappedSeed(
-              wallet.keypair.address,
-              myKeys.deviceSecpPub64Bytes,
-              selfWrap
-            ),
-            [idRec.identityAddr],
-            'updateDeviceWrappedSeed'
-          );
-        }
-
         const freshPriv = generatePrivateKeyHex();
         const freshKp = deriveKeypairInfo(freshPriv);
         const freshPub64 = hexToBytes(freshKp.uncompressedPubKey).slice(1, 65);
-        const wrappedForNew = wrapMasterSeedForDevice(myKeys.masterSeedBytes32, freshPub64);
 
+        // Identity v6 HNDL defense: never broadcast ECIES-wrapped master seeds on-chain (`new Uint8Array(0)`);
+        // include `masterSeedHex` exclusively inside the out-of-band paired `.json` bundle!
         await sendSignedChecked(
           rpcUrl,
           nonceQueue,
           wallet,
           wallet.keypair.privateKey,
           idRec.identityAddr,
-          IdentityV4RecoveryAbi.addOwnerDevice(freshKp.address, freshPub64, lbl, wrappedForNew),
+          IdentityV4RecoveryAbi.addOwnerDevice(freshKp.address, freshPub64, lbl, new Uint8Array(0)),
           [idRec.identityAddr],
           `addOwnerDevice("${lbl}")`
         );
 
         state.lastPairedDeviceJson = {
-          protocol: 'SuperLexicon-HFS-Wallet-v1',
+          protocol: 'SuperLexicon-HFS-Wallet-v2',
           address: freshKp.address,
           compressedPublicKey: freshKp.compressedPubKey,
           privateKey: freshKp.privateKey,
+          masterSeedHex: myKeys.masterSeedHex,
           identity: idRec,
           deviceLabel: lbl,
           exportedAt: new Date().toISOString(),
         };
-        setStatus(`✓ Paired "${lbl}" (${shortHex(freshKp.address)}) with ECIES-wrapped Identity encryption seed!`);
+        setStatus(`✓ Paired "${lbl}" (${shortHex(freshKp.address)}) — download the out-of-band paired .json bundle!`);
         await refresh();
       } catch (err) {
         setStatus(`⚠ ${err?.message || err}`);
@@ -422,6 +409,12 @@ export function createIdentitySecurityTabController({
 
     modalRoot.querySelector('#slxSecSwitchPairedBtn')?.addEventListener('click', async () => {
       if (!state.lastPairedDeviceJson) return;
+      if (state.lastPairedDeviceJson.identity?.identityAddr && state.lastPairedDeviceJson.masterSeedHex) {
+        saveLocalPairedMasterSeed(
+          state.lastPairedDeviceJson.identity.identityAddr,
+          state.lastPairedDeviceJson.masterSeedHex
+        );
+      }
       const switched = wallet.importPrivateKey(JSON.stringify(state.lastPairedDeviceJson));
       setStatus(`✓ Switched active browser keypair to paired device ${shortHex(switched.address)}!`);
       if (onWalletSwitch) await onWalletSwitch(switched);
@@ -524,6 +517,14 @@ export function createIdentitySecurityTabController({
           friendPub64,
           GUARDIAN_SHARE_WRAP_TAG
         );
+        state.lastColdGuardianBackupJson = {
+          protocol: 'SuperLexicon-Cold-Guardian-Share1-v1',
+          wardIdentity: idRec.identityAddr,
+          shareIdx: 1,
+          guardianAddress: friendKp.address,
+          guardianPrivateKey: friendKp.privateKey,
+          exportedAt: new Date().toISOString(),
+        };
         const env2 = await encryptShareWithPassphrase(vss.shares[2].plainShare128, pass, idRec.identityAddr);
 
         const sharesPacked = packConfiguredShamirShares([
@@ -559,7 +560,7 @@ export function createIdentitySecurityTabController({
           'configureShamirRecovery(2-of-3)',
           7_500_000n
         );
-        setStatus(`✓ 2-of-3 Pedersen-VSS Shamir Recovery active (${share0Spec.label} + Passphrase + Cold Guardian)!`);
+        setStatus(`✓ 2-of-3 Pedersen-VSS Shamir Recovery active — download Cold Guardian Key (#1) for offline backup!`);
         await refresh();
       } catch (err) {
         setStatus(`⚠ ${err?.message || err}`);
@@ -567,6 +568,18 @@ export function createIdentitySecurityTabController({
         state.busy = false;
         requestRender();
       }
+    });
+
+    modalRoot.querySelector('#slxSecDownloadColdGuardBtn')?.addEventListener('click', () => {
+      if (!state.lastColdGuardianBackupJson) return;
+      const blob = new Blob([JSON.stringify(state.lastColdGuardianBackupJson, null, 2)], {
+        type: 'application/json',
+      });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `superlexicon-cold-guardian-share1-${truncAddr4(state.lastColdGuardianBackupJson.wardIdentity)}.json`;
+      a.click();
+      URL.revokeObjectURL(a.href);
     });
 
     modalRoot.querySelector('#slxSecVetoBtn')?.addEventListener('click', async () => {

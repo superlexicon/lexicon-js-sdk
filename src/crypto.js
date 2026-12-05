@@ -1,13 +1,33 @@
 /**
  * @superlexicon/sdk/crypto
  *
- * Zero-dependency cryptographic, RLP, and transaction-signing primitives for SuperLexicon:
+ * Constant-time WASM-backed CNSA 2.0 / FIPS 203-205 & sovereign account primitives for SuperLexicon:
  *  - Byte, hex & UTF-8 conversion helpers + CSPRNG `randomBytes`
- *  - Pure-BigInt Keccak-256 (`keccak256Bytes`, `keccak256Hex`, `selectorBytes`, `eventTopic`)
- *  - Pure-BigInt `secp256k1` key generation, public-key/EOA derivation & canonical low-S ECDSA signing
- *  - Lexicon 10-field EIP-155 `$0`-gas `extraTargets` RLP transaction signing (`signLexiconTx`)
- *  - Canonical intra-block `txHash` ordering (`signOrderedLexiconTx` via `lowerBoundHashHex`)
+ *  - Constant-time WASM Keccak-256 & domain-separated BLAKE3 (`keccak256Bytes`, `blake3DomainBytes`)
+ *  - Constant-time WASM `secp256k1` keypair derivation, ECDH & RFC 6979 low-S ECDSA signing
+ *  - Per-subnet 128-bit ShortUUID `ChainUuid` helpers (`encodeShortUuid`, `parseChainUuid`, `deriveU53ChainId`)
+ *  - `0x53` Zero-Gas Typed Envelope & `0x54` Hash-Anchored Sovereign Account Envelope (`SlxSovereignAccount`, `signSovereignTx`)
  */
+
+import {
+  wasmKeccak256,
+  wasmBlake3Domain,
+  wasmSecpPubkey64,
+  wasmSecpEoa20,
+  wasmSecpSign65,
+  wasmSecpRecoverPub64,
+  wasmSecpRecoverEoa20,
+  wasmSecpEcdh32,
+  wasmEncodeShortUuid,
+  wasmDecodeShortUuid,
+  wasmDeriveSovereignRoots,
+  wasmDeriveSubnetJoinMaterial,
+  wasmBuildHdBatchTree,
+  wasmExtractHdLeaf,
+  wasmSolveGenesisPow,
+  wasmSlhSign,
+  wasmVerifyPqSig,
+} from './vendor/slx-crypto-wasm.js';
 
 // ---------------------------------------------------------------------------
 // 1. Byte, Hex, UTF-8 & CSPRNG Utilities
@@ -67,60 +87,6 @@ export function randomBytes(len) {
 // 2. Keccak-256 (Ethereum / SuperLexicon Standard, 0x01 Domain Byte)
 // ---------------------------------------------------------------------------
 
-const KECCAK_RC = [
-  0x0000000000000001n, 0x0000000000008082n, 0x800000000000808an, 0x8000000080008000n,
-  0x000000000000808bn, 0x0000000080000001n, 0x8000000080008081n, 0x8000000000008009n,
-  0x000000000000008an, 0x0000000000000088n, 0x0000000080008009n, 0x000000008000000an,
-  0x000000008000808bn, 0x800000000000008bn, 0x8000000000008089n, 0x8000000000008003n,
-  0x8000000000008002n, 0x8000000000000080n, 0x000000000000800an, 0x800000008000000an,
-  0x8000000080008081n, 0x8000000000008080n, 0x0000000080000001n, 0x8000000080008008n,
-];
-
-const KECCAK_ROTC = [
-  1, 3, 6, 10, 15, 21, 28, 36, 45, 55, 2, 14,
-  27, 41, 56, 8, 25, 43, 62, 18, 39, 61, 20, 44,
-];
-
-const KECCAK_PILN = [
-  10, 7, 11, 17, 18, 3, 5, 16, 8, 21, 24, 4,
-  15, 23, 19, 13, 12, 2, 20, 14, 22, 9, 6, 1,
-];
-
-const MASK_64 = 0xffffffffffffffffn;
-
-function rotl64(x, n) {
-  return ((x << BigInt(n)) | (x >> BigInt(64 - n))) & MASK_64;
-}
-
-function keccakF1600(st) {
-  const bc = new Array(5);
-  for (let round = 0; round < 24; round++) {
-    for (let i = 0; i < 5; i++) {
-      bc[i] = st[i] ^ st[i + 5] ^ st[i + 10] ^ st[i + 15] ^ st[i + 20];
-    }
-    for (let i = 0; i < 5; i++) {
-      const t = bc[(i + 4) % 5] ^ rotl64(bc[(i + 1) % 5], 1);
-      for (let j = 0; j < 25; j += 5) {
-        st[j + i] = (st[j + i] ^ t) & MASK_64;
-      }
-    }
-    let t = st[1];
-    for (let i = 0; i < 24; i++) {
-      const j = KECCAK_PILN[i];
-      const tmp = st[j];
-      st[j] = rotl64(t, KECCAK_ROTC[i]);
-      t = tmp;
-    }
-    for (let j = 0; j < 25; j += 5) {
-      for (let i = 0; i < 5; i++) bc[i] = st[j + i];
-      for (let i = 0; i < 5; i++) {
-        st[j + i] = (st[j + i] ^ ((~bc[(i + 1) % 5] & MASK_64) & bc[(i + 2) % 5])) & MASK_64;
-      }
-    }
-    st[0] = (st[0] ^ KECCAK_RC[round]) & MASK_64;
-  }
-}
-
 export function keccak256Bytes(input) {
   const data =
     typeof input === 'string'
@@ -128,35 +94,18 @@ export function keccak256Bytes(input) {
         ? hexToBytes(input)
         : utf8ToBytes(input)
       : input;
-  const rate = 136; // 1088 bits
-  const st = new Array(25).fill(0n);
+  return wasmKeccak256(data);
+}
 
-  const rem = data.length % rate;
-  const padded = new Uint8Array(data.length + (rate - rem));
-  padded.set(data);
-  padded[data.length] |= 0x01;
-  padded[padded.length - 1] |= 0x80;
-
-  for (let off = 0; off < padded.length; off += rate) {
-    for (let i = 0; i < 17; i++) {
-      let lane = 0n;
-      const base = off + i * 8;
-      for (let b = 0; b < 8; b++) {
-        lane |= BigInt(padded[base + b]) << BigInt(8 * b);
-      }
-      st[i] = (st[i] ^ lane) & MASK_64;
-    }
-    keccakF1600(st);
-  }
-
-  const out = new Uint8Array(32);
-  for (let i = 0; i < 4; i++) {
-    const lane = st[i];
-    for (let b = 0; b < 8; b++) {
-      out[i * 8 + b] = Number((lane >> BigInt(8 * b)) & 0xffn);
-    }
-  }
-  return out;
+export function blake3DomainBytes(domain, input) {
+  const domBytes = typeof domain === 'string' ? utf8ToBytes(domain) : domain;
+  const dataBytes =
+    typeof input === 'string'
+      ? input.startsWith('0x') || input.startsWith('0X')
+        ? hexToBytes(input)
+        : utf8ToBytes(input)
+      : input;
+  return wasmBlake3Domain(domBytes, dataBytes);
 }
 
 export function keccak256Hex(input) {
@@ -176,100 +125,77 @@ export function eventTopic(signature) {
 }
 
 // ---------------------------------------------------------------------------
-// 3. Pure-BigInt secp256k1 Keypair Derivation & Canonical Low-S ECDSA Signing
+// 2b. Per-Subnet 128-bit ShortUUID `chain_id` Helpers
+// ---------------------------------------------------------------------------
+
+export const ZERO_CHAIN_UUID_BYTES = new Uint8Array(16);
+
+export function encodeShortUuid(uuidBytesOrHex) {
+  const b =
+    uuidBytesOrHex instanceof Uint8Array
+      ? uuidBytesOrHex
+      : parseChainUuid(uuidBytesOrHex);
+  if (!b || b.length !== 16) throw new Error('Expected 16-byte ChainUuid');
+  return wasmEncodeShortUuid(b);
+}
+
+export function parseChainUuid(input) {
+  if (input instanceof Uint8Array) {
+    if (input.length === 16) return new Uint8Array(input);
+    throw new Error(`Expected 16-byte ChainUuid Uint8Array, got ${input.length} bytes`);
+  }
+  const t = String(input ?? '').trim();
+  if (
+    !t ||
+    t === '0' ||
+    t === '0x0' ||
+    t === '00000000' ||
+    t === '00000000000000000000000000' ||
+    t === '00000000000000000000000000000000'
+  ) {
+    return new Uint8Array(16);
+  }
+  if (t.length === 26) {
+    const dec = wasmDecodeShortUuid(t);
+    if (dec) return dec;
+  }
+  if (t.length === 36 && t[8] === '-') {
+    const bareUuid = t.replace(/-/g, '');
+    if (/^[0-9a-fA-F]{32}$/.test(bareUuid)) {
+      return hexToBytes(bareUuid);
+    }
+  }
+  const bare = t.startsWith('0x') || t.startsWith('0X') ? t.slice(2) : t;
+  if (/^[0-9a-fA-F]{32}$/.test(bare)) {
+    return hexToBytes(bare);
+  }
+  throw new Error(`Invalid ShortUUID / 128-bit chain_id: ${t}`);
+}
+
+export function deriveU53ChainId(chainUuidInput) {
+  const u16 = parseChainUuid(chainUuidInput);
+  let allZero = true;
+  for (let i = 0; i < 16; i++) {
+    if (u16[i] !== 0) {
+      allZero = false;
+      break;
+    }
+  }
+  if (allZero) return 1337n;
+  let top64 = 0n;
+  for (let i = 0; i < 8; i++) {
+    top64 = (top64 << 8n) | BigInt(u16[i]);
+  }
+  const u53 = top64 & 0x001fffffffffffffn;
+  return u53 === 0n ? 1n : u53;
+}
+
+// ---------------------------------------------------------------------------
+// 3. Constant-Time WASM secp256k1 Keypair Derivation, ECDH & RFC 6979 ECDSA
 // ---------------------------------------------------------------------------
 
 export const SECP256K1_P = 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2fn;
 export const SECP256K1_N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
-const SECP_HALF_N = SECP256K1_N >> 1n;
-const SECP_GX = 0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798n;
-const SECP_GY = 0x483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8n;
-
-function mod(a, m = SECP256K1_P) {
-  const r = a % m;
-  return r >= 0n ? r : r + m;
-}
-
-function modInv(a, m = SECP256K1_P) {
-  let t = 0n;
-  let newT = 1n;
-  let r = m;
-  let newR = mod(a, m);
-  while (newR !== 0n) {
-    const q = r / newR;
-    [t, newT] = [newT, t - q * newT];
-    [r, newR] = [newR, r - q * newR];
-  }
-  if (r > 1n) throw new Error('secp256k1 value not invertible');
-  return t < 0n ? t + m : t;
-}
-
-function pointDouble([X1, Y1, Z1]) {
-  if (Z1 === 0n || Y1 === 0n) return [0n, 1n, 0n];
-  const Y1_2 = mod(Y1 * Y1);
-  const S = mod(4n * X1 * Y1_2);
-  const M = mod(3n * mod(X1 * X1));
-  const X3 = mod(M * M - 2n * S);
-  const Y3 = mod(M * (S - X3) - 8n * mod(Y1_2 * Y1_2));
-  const Z3 = mod(2n * Y1 * Z1);
-  return [X3, Y3, Z3];
-}
-
-function pointAdd([X1, Y1, Z1], [X2, Y2, Z2]) {
-  if (Z1 === 0n) return [X2, Y2, Z2];
-  if (Z2 === 0n) return [X1, Y1, Z1];
-  const Z1Z1 = mod(Z1 * Z1);
-  const Z2Z2 = mod(Z2 * Z2);
-  const U1 = mod(X1 * Z2Z2);
-  const U2 = mod(X2 * Z1Z1);
-  const S1 = mod(Y1 * mod(Z2 * Z2Z2));
-  const S2 = mod(Y2 * mod(Z1 * Z1Z1));
-  if (U1 === U2) {
-    return S1 === S2 ? pointDouble([X1, Y1, Z1]) : [0n, 1n, 0n];
-  }
-  const H = mod(U2 - U1);
-  const I = mod(4n * H * H);
-  const J = mod(H * I);
-  const r = mod(2n * (S2 - S1));
-  const V = mod(U1 * I);
-  const X3 = mod(r * r - J - 2n * V);
-  const Y3 = mod(r * (V - X3) - 2n * S1 * J);
-  const Z3 = mod(((Z1 + Z2) * (Z1 + Z2) - Z1Z1 - Z2Z2) * H);
-  return [X3, Y3, Z3];
-}
-
-function scalarMulPoint(k, px, py) {
-  const x = mod(px, SECP256K1_P);
-  const y = mod(py, SECP256K1_P);
-  // Verify point lies on secp256k1: y^2 == x^3 + 7 (mod p)
-  const lhs = mod(y * y, SECP256K1_P);
-  const rhs = mod(mod(x * x, SECP256K1_P) * x + 7n, SECP256K1_P);
-  if (lhs !== rhs) {
-    throw new Error('Invalid peer secp256k1 public key point');
-  }
-  let n = mod(k, SECP256K1_N);
-  if (n === 0n) throw new Error('Invalid zero ECDH scalar');
-  let res = [0n, 1n, 0n];
-  let addend = [x, y, 1n];
-  while (n > 0n) {
-    if (n & 1n) res = pointAdd(res, addend);
-    addend = pointDouble(addend);
-    n >>= 1n;
-  }
-  if (res[2] === 0n) throw new Error('Invalid ECDH point at infinity');
-  const zInv = modInv(res[2], SECP256K1_P);
-  const zInv2 = mod(zInv * zInv);
-  const zInv3 = mod(zInv2 * zInv);
-  return [mod(res[0] * zInv2), mod(res[1] * zInv3)];
-}
-
-function scalarMulG(k) {
-  return scalarMulPoint(k, SECP_GX, SECP_GY);
-}
-
-function bigIntTo32Bytes(n) {
-  return hexToBytes(n.toString(16).padStart(64, '0'));
-}
 
 function bytesToBigInt(bytes) {
   if (bytes.length === 0) return 0n;
@@ -300,35 +226,28 @@ export function normalizePrivateKeyHex(rawInput) {
 
 export function deriveKeypairInfo(privateKeyHex) {
   const normPriv = normalizePrivateKeyHex(privateKeyHex);
-  const d = bytesToBigInt(hexToBytes(normPriv));
-  const [px, py] = scalarMulG(d);
-  const xBytes = bigIntTo32Bytes(px);
-  const yBytes = bigIntTo32Bytes(py);
-  const pubRaw64 = concatBytes(xBytes, yBytes);
-  const hash = keccak256Bytes(pubRaw64);
-  const address = bytesToHex(hash.slice(12, 32), true);
-  const prefixByte = (py & 1n) === 0n ? 0x02 : 0x03;
+  const privBytes = hexToBytes(normPriv);
+  const pubRaw64 = wasmSecpPubkey64(privBytes);
+  const eoa20 = wasmSecpEoa20(privBytes);
+  const xBytes = pubRaw64.subarray(0, 32);
+  const prefixByte = (pubRaw64[63] & 1) === 0 ? 0x02 : 0x03;
   const compressedPubKey = bytesToHex(concatBytes(new Uint8Array([prefixByte]), xBytes), true);
   const uncompressedPubKey = bytesToHex(concatBytes(new Uint8Array([0x04]), pubRaw64), true);
   return {
     privateKey: normPriv,
     compressedPubKey,
     uncompressedPubKey,
-    address,
+    address: bytesToHex(eoa20, true),
   };
 }
 
 export function computeAddress(privateKeyHex) {
   const normPriv = normalizePrivateKeyHex(privateKeyHex);
-  const d = bytesToBigInt(hexToBytes(normPriv));
-  const [px, py] = scalarMulG(d);
-  const pubUncompressed = concatBytes(bigIntTo32Bytes(px), bigIntTo32Bytes(py));
-  const hash = keccak256Bytes(pubUncompressed);
-  return bytesToHex(hash.slice(12, 32), true);
+  return bytesToHex(wasmSecpEoa20(hexToBytes(normPriv)), true);
 }
 
 /**
- * Compute a 32-byte `secp256k1` ECDH shared secret (`keccak256(domain || sharedX)`)
+ * Compute a constant-time 32-byte `secp256k1` ECDH shared secret (`keccak256(domain || sharedX)`)
  * from `privateKeyHex` and `peerUncompressedPubHex` (`64`-byte `X||Y` or `65`-byte `0x04||X||Y`).
  */
 export function ecdhSharedSecretBytes(
@@ -337,7 +256,7 @@ export function ecdhSharedSecretBytes(
   domain = 'SLX_ECDH_V1'
 ) {
   const normPriv = normalizePrivateKeyHex(privateKeyHex);
-  const d = bytesToBigInt(hexToBytes(normPriv));
+  const privBytes = hexToBytes(normPriv);
   const raw =
     peerUncompressedPubHex instanceof Uint8Array
       ? peerUncompressedPubHex
@@ -350,10 +269,8 @@ export function ecdhSharedSecretBytes(
   } else {
     throw new Error('ECDH expects 64-byte raw X||Y or 65-byte 0x04||X||Y uncompressed public key');
   }
-  const px = bytesToBigInt(xy.slice(0, 32));
-  const py = bytesToBigInt(xy.slice(32, 64));
-  const [sx] = scalarMulPoint(d, px, py);
-  return keccak256Bytes(concatBytes(utf8ToBytes(domain), bigIntTo32Bytes(sx)));
+  const sharedX32 = wasmSecpEcdh32(privBytes, xy);
+  return keccak256Bytes(concatBytes(utf8ToBytes(domain), sharedX32));
 }
 
 /**
@@ -387,36 +304,31 @@ export function ecdhXorTransform(sharedSecret32, contextBytes, payloadBytes) {
 
 export function signSecp256k1(privateKeyHex, digest32) {
   const normPriv = normalizePrivateKeyHex(privateKeyHex);
-  const d = bytesToBigInt(hexToBytes(normPriv));
+  const privBytes = hexToBytes(normPriv);
   const digestBytes = typeof digest32 === 'string' ? hexToBytes(digest32) : digest32;
   if (digestBytes.length !== 32) {
     throw new Error('signSecp256k1 expects a 32-byte message digest');
   }
-  const z = bytesToBigInt(digestBytes);
+  const sig65 = wasmSecpSign65(privBytes, digestBytes);
+  return {
+    r: bytesToBigInt(sig65.subarray(0, 32)),
+    s: bytesToBigInt(sig65.subarray(32, 64)),
+    yParity: sig65[64] & 1,
+    sig65,
+  };
+}
 
-  for (let counter = 0; counter < 64; counter++) {
-    const kSeed = keccak256Bytes(
-      concatBytes(bigIntTo32Bytes(d), digestBytes, new Uint8Array([counter]))
-    );
-    const k = bytesToBigInt(kSeed);
-    if (k === 0n || k >= SECP256K1_N) continue;
+export function recoverSecp256k1Eoa(digest32, sig65) {
+  const d = typeof digest32 === 'string' ? hexToBytes(digest32) : digest32;
+  const s = typeof sig65 === 'string' ? hexToBytes(sig65) : sig65;
+  const eoa = wasmSecpRecoverEoa20(d, s);
+  return eoa ? bytesToHex(eoa, true).toLowerCase() : null;
+}
 
-    const [rx, ry] = scalarMulG(k);
-    const r = rx % SECP256K1_N;
-    if (r === 0n) continue;
-
-    const kInv = modInv(k, SECP256K1_N);
-    let s = mod(kInv * mod(z + r * d, SECP256K1_N), SECP256K1_N);
-    if (s === 0n) continue;
-
-    let yParity = Number(ry & 1n);
-    if (s > SECP_HALF_N) {
-      s = SECP256K1_N - s;
-      yParity ^= 1;
-    }
-    return { r, s, yParity };
-  }
-  throw new Error('Failed to generate canonical secp256k1 signature');
+export function recoverSecp256k1Pub64(digest32, sig65) {
+  const d = typeof digest32 === 'string' ? hexToBytes(digest32) : digest32;
+  const s = typeof sig65 === 'string' ? hexToBytes(sig65) : sig65;
+  return wasmSecpRecoverPub64(d, s);
 }
 
 // ---------------------------------------------------------------------------
@@ -465,17 +377,13 @@ export function computeCreateAddress(senderAddr, nonce = 0n) {
 }
 
 export const SLX_ZEROGAS_TX_TYPE = 0x53;
+export const SLX_SOVEREIGN_TX_TYPE = 0x54;
+export const AUTH_MODE_HD_LEAF = 0x01;
+export const AUTH_MODE_SUBNET_JOIN = 0x02;
+export const AUTH_MODE_PQ_ROOT = 0x03;
 
 function _shouldUseLegacyRlp(legacyRlp) {
-  if (legacyRlp === true) return true;
-  if (legacyRlp === false) return false;
-  if (
-    typeof globalThis !== 'undefined' &&
-    globalThis.window?.__SLX_ACTIVE_SUBNET__?.key === 'subnet2'
-  ) {
-    return true;
-  }
-  return false;
+  return legacyRlp === true;
 }
 
 function signLexiconTxSingle({
@@ -668,7 +576,7 @@ export function signOrderedLexiconTx({
 
   let best = null;
   let valid = 0;
-  const hardCap = BigInt(maxSalt) < 16384n ? 16384n : BigInt(maxSalt);
+  const hardCap = BigInt(maxSalt) > 256n ? BigInt(maxSalt) : 256n;
   for (let salt = 0n; salt < hardCap; salt++) {
     if (salt >= BigInt(maxSalt) && valid > 0) break;
     const tryGas = useLegacy ? baseGas + salt : 0n;
@@ -730,4 +638,345 @@ export function signLexiconTx(txParams) {
     _recordSignedTxMeta(computeRawTxHash(raw), txParams);
   }
   return raw;
+}
+
+// ---------------------------------------------------------------------------
+// 5. `0x54` Hash-Anchored Sovereign Account Envelope (`SLH-DSA-SHAKE-128s` + 512-Leaf HD Tree)
+// ---------------------------------------------------------------------------
+
+function _u16LeBytes(v) {
+  const n = Number(v) & 0xffff;
+  return new Uint8Array([n & 0xff, (n >>> 8) & 0xff]);
+}
+
+function _u32LeBytes(v) {
+  const n = Number(v) >>> 0;
+  return new Uint8Array([n & 0xff, (n >>> 8) & 0xff, (n >>> 16) & 0xff, (n >>> 24) & 0xff]);
+}
+
+function _u64LeBytes(v) {
+  let n = BigInt(v);
+  const out = new Uint8Array(8);
+  for (let i = 0; i < 8; i++) {
+    out[i] = Number(n & 0xffn);
+    n >>= 8n;
+  }
+  return out;
+}
+
+function _buildTargetItems(to, extraTargets) {
+  const targetSet = [];
+  if (to) targetSet.push(String(to).toLowerCase());
+  for (const t of extraTargets || []) {
+    if (!t) continue;
+    const low = String(t).toLowerCase();
+    if (!targetSet.includes(low)) targetSet.push(low);
+  }
+  return targetSet.map((a) => hexToBytes(a).slice(-20));
+}
+
+export function computeSovereignSigningDigest({
+  chainUuid,
+  sender,
+  nonce = 0n,
+  salt = 0n,
+  to = null,
+  value = 0n,
+  data = '0x',
+  extraTargets = [],
+  hdRootUpdate = null,
+}) {
+  const chainUuid16 = parseChainUuid(chainUuid);
+  const sender20 = (sender instanceof Uint8Array ? sender : hexToBytes(sender)).slice(-20);
+  const toBytes = to ? hexToBytes(to).slice(-20) : new Uint8Array(0);
+  const dataBytes = typeof data === 'string' ? hexToBytes(data) : data;
+  const targetItems = _buildTargetItems(to, extraTargets);
+
+  const body = encodeRlpBytes([
+    bigIntToRlpItem(nonce),
+    bigIntToRlpItem(salt),
+    toBytes,
+    bigIntToRlpItem(value),
+    dataBytes,
+    targetItems,
+  ]);
+  const hdFlagAndRoot = hdRootUpdate
+    ? concatBytes(new Uint8Array([1]), hdRootUpdate instanceof Uint8Array ? hdRootUpdate : hexToBytes(hdRootUpdate))
+    : new Uint8Array([0]);
+
+  const preimage = concatBytes(
+    chainUuid16,
+    sender20,
+    _u32LeBytes(body.length),
+    body,
+    hdFlagAndRoot
+  );
+  return wasmBlake3Domain(utf8ToBytes('SLX_SOVEREIGN_0X54_SIGN_PREIMAGE_V1'), preimage);
+}
+
+export function encodeSovereignWitness(spec) {
+  if (spec.mode === AUTH_MODE_HD_LEAF) {
+    let flags = 0;
+    if (spec.merkleProof288) flags |= 0x01;
+    if (spec.nextHdRoot32) flags |= 0x02;
+    return concatBytes(
+      new Uint8Array([AUTH_MODE_HD_LEAF, flags]),
+      _u16LeBytes(spec.leafIdx),
+      spec.sig65,
+      spec.merkleProof288 || new Uint8Array(0),
+      spec.nextHdRoot32 || new Uint8Array(0)
+    );
+  }
+  if (spec.mode === AUTH_MODE_SUBNET_JOIN) {
+    return concatBytes(
+      new Uint8Array([AUTH_MODE_SUBNET_JOIN]),
+      _u16LeBytes(spec.joinIdx || 0),
+      _u64LeBytes(spec.powNonce ?? 0n),
+      spec.pqRootHash32,
+      spec.joinRoot32,
+      spec.subnetHdRoot32,
+      spec.joinProof192,
+      spec.sig65
+    );
+  }
+  if (spec.mode === AUTH_MODE_PQ_ROOT) {
+    let flags = 0;
+    if (spec.joinRootIfInit32) flags |= 0x01;
+    if (spec.newHdRoot32) flags |= 0x02;
+    return concatBytes(
+      new Uint8Array([AUTH_MODE_PQ_ROOT, flags]),
+      spec.slhPk32,
+      spec.joinRootIfInit32 || new Uint8Array(0),
+      spec.newHdRoot32 || new Uint8Array(0),
+      spec.slhSig7856
+    );
+  }
+  throw new Error(`Unsupported SovereignAuthWitness mode: ${spec.mode}`);
+}
+
+/**
+ * Stateful client-side `0x54` Sovereign Account Wallet:
+ *  - Permanent global 20-byte `address` (`0x...`) across all subnets
+ *  - Automatic `nonce == 0` `SubnetJoin` onboarding (`364 B` witness + 12-bit BLAKE3 PoW)
+ *  - Per-subnet `512`-leaf hardened `secp256k1` HD tree cache + `69 B` active-ring proof omission
+ *  - Automatic leaf `#511` -> `batchEpoch + 1` in-band `hd_root` rollover (`0` SLH-DSA signatures!)
+ *  - Cold `SLH-DSA-SHAKE-128s` (`FIPS 205`) `PqRoot` emergency cutover & key rotation
+ */
+export class SlxSovereignAccount {
+  constructor(masterSeedInput, { deviceSlot = 0, powBits = 12 } = {}) {
+    this.seedBytes =
+      masterSeedInput instanceof Uint8Array
+        ? new Uint8Array(masterSeedInput)
+        : typeof masterSeedInput === 'string' && masterSeedInput.startsWith('0x')
+          ? hexToBytes(masterSeedInput)
+          : utf8ToBytes(String(masterSeedInput));
+    if (this.seedBytes.length < 16) {
+      throw new Error('Master seed for SlxSovereignAccount must be at least 16 bytes');
+    }
+    this.deviceSlot = deviceSlot >>> 0;
+    this.powBits = powBits >>> 0;
+    this.roots = wasmDeriveSovereignRoots(this.seedBytes, this.deviceSlot);
+    this.senderBytes = this.roots.sender;
+    this.address = bytesToHex(this.roots.sender, true).toLowerCase();
+    this.pqRootHashHex = bytesToHex(this.roots.pqRootHash, true).toLowerCase();
+    this.joinRootHex = bytesToHex(this.roots.joinRoot, true).toLowerCase();
+    this._batchTreeCache = new Map(); // `${shortUuid}:${batchEpoch}` -> { hdRoot, treeNodes }
+  }
+
+  getBatchTree(chainUuidInput, batchEpoch = 0) {
+    const chainUuid16 = parseChainUuid(chainUuidInput);
+    const shortId = wasmEncodeShortUuid(chainUuid16);
+    const key = `${shortId}:${batchEpoch >>> 0}`;
+    let hit = this._batchTreeCache.get(key);
+    if (!hit) {
+      hit = wasmBuildHdBatchTree(this.seedBytes, chainUuid16, this.deviceSlot, batchEpoch >>> 0);
+      this._batchTreeCache.set(key, hit);
+    }
+    return { chainUuid16, shortId, ...hit };
+  }
+
+  signTx({
+    chainUuid,
+    nonce = 0n,
+    salt = 0n,
+    to = null,
+    value = 0n,
+    data = '0x',
+    extraTargets = [],
+    sovereignState = null,
+    currentBlock = 0,
+    leafIdx = null,
+    batchEpoch = null,
+    joinIdx = 0,
+    forcePqRoot = false,
+    newBatchEpochOnPq = null,
+  }) {
+    const chainUuid16 = parseChainUuid(chainUuid);
+    const nonceBig = BigInt(nonce);
+    const saltBig = BigInt(salt || 0n);
+    const valBig = BigInt(value || 0n);
+    const toBytes = to ? hexToBytes(to).slice(-20) : new Uint8Array(0);
+    const dataBytes = typeof data === 'string' ? hexToBytes(data) : data;
+    const targetItems = _buildTargetItems(to, extraTargets);
+
+    const initialized =
+      sovereignState !== null ? Boolean(sovereignState.initialized) : nonceBig > 0n;
+
+    let witnessBytes;
+    let modeUsed;
+
+    if (forcePqRoot) {
+      const targetBatch =
+        newBatchEpochOnPq !== null
+          ? newBatchEpochOnPq >>> 0
+          : ((sovereignState?.batch_epoch ?? batchEpoch ?? 0) + 1) >>> 0;
+      const nextTree = this.getBatchTree(chainUuid16, targetBatch);
+      const joinRootIfInit32 = initialized ? null : this.roots.joinRoot;
+      const digest = computeSovereignSigningDigest({
+        chainUuid: chainUuid16,
+        sender: this.senderBytes,
+        nonce: nonceBig,
+        salt: saltBig,
+        to,
+        value: valBig,
+        data: dataBytes,
+        extraTargets,
+        hdRootUpdate: nextTree.hdRoot,
+      });
+      const slhSig7856 = wasmSlhSign(this.roots.slhSk, digest, randomBytes(32));
+      witnessBytes = encodeSovereignWitness({
+        mode: AUTH_MODE_PQ_ROOT,
+        slhPk32: this.roots.slhPk,
+        joinRootIfInit32,
+        newHdRoot32: nextTree.hdRoot,
+        slhSig7856,
+      });
+      modeUsed = 'pq_root';
+    } else if (!initialized && nonceBig === 0n) {
+      const batch0 = this.getBatchTree(chainUuid16, 0);
+      const joinMat = wasmDeriveSubnetJoinMaterial(this.seedBytes, this.deviceSlot, joinIdx & 0x3f);
+      const digest = computeSovereignSigningDigest({
+        chainUuid: chainUuid16,
+        sender: this.senderBytes,
+        nonce: 0n,
+        salt: saltBig,
+        to,
+        value: valBig,
+        data: dataBytes,
+        extraTargets,
+        hdRootUpdate: batch0.hdRoot,
+      });
+      const powNonce = wasmSolveGenesisPow(chainUuid16, this.senderBytes, digest, this.powBits);
+      const sig65 = wasmSecpSign65(joinMat.joinPriv32, digest);
+      witnessBytes = encodeSovereignWitness({
+        mode: AUTH_MODE_SUBNET_JOIN,
+        joinIdx: joinIdx & 0x3f,
+        powNonce,
+        pqRootHash32: this.roots.pqRootHash,
+        joinRoot32: this.roots.joinRoot,
+        subnetHdRoot32: batch0.hdRoot,
+        joinProof192: joinMat.joinProof192,
+        sig65,
+      });
+      modeUsed = 'subnet_join';
+    } else {
+      const stateBatch = sovereignState?.batchEpoch ?? sovereignState?.batch_epoch;
+      const stateMinLeaf = sovereignState?.minLeafIdx ?? sovereignState?.min_leaf_idx;
+      const stateRing = sovereignState?.activeRing ?? sovereignState?.active_ring;
+
+      const effBatch =
+        batchEpoch !== null
+          ? batchEpoch >>> 0
+          : stateBatch !== undefined
+            ? stateBatch >>> 0
+            : Number((nonceBig > 0n ? nonceBig - 1n : 0n) / 512n);
+      const effLeaf =
+        leafIdx !== null
+          ? leafIdx & 0x1ff
+          : stateMinLeaf !== undefined
+            ? Math.min(511, stateMinLeaf >>> 0)
+            : Number((nonceBig > 0n ? nonceBig - 1n : 0n) % 512n);
+
+      const curTree = this.getBatchTree(chainUuid16, effBatch);
+      const leafMat = wasmExtractHdLeaf(
+        this.seedBytes,
+        chainUuid16,
+        this.deviceSlot,
+        effBatch,
+        effLeaf,
+        curTree.treeNodes
+      );
+
+      let nextHdRoot32 = null;
+      if (effLeaf === 511) {
+        nextHdRoot32 = this.getBatchTree(chainUuid16, effBatch + 1).hdRoot;
+      }
+
+      // Check whether `(effBatch, effLeaf)` is already warm in the node's 4-slot `activeRing`
+      const effCurBlk = currentBlock || Number(sovereignState?.currentBlock || 0);
+      let omitProof = false;
+      if (
+        effLeaf < 511 &&
+        Array.isArray(stateRing) &&
+        effCurBlk > 0
+      ) {
+        omitProof = stateRing.some(
+          (slot) =>
+            Number(slot.batchEpoch ?? slot.batch_epoch) === effBatch &&
+            Number(slot.leafIdx ?? slot.leaf_idx) === effLeaf &&
+            Number(slot.expiresBlock ?? slot.expires_block) > effCurBlk
+        );
+      }
+
+      const digest = computeSovereignSigningDigest({
+        chainUuid: chainUuid16,
+        sender: this.senderBytes,
+        nonce: nonceBig,
+        salt: saltBig,
+        to,
+        value: valBig,
+        data: dataBytes,
+        extraTargets,
+        hdRootUpdate: nextHdRoot32,
+      });
+      const sig65 = wasmSecpSign65(leafMat.leafPriv32, digest);
+      witnessBytes = encodeSovereignWitness({
+        mode: AUTH_MODE_HD_LEAF,
+        leafIdx: effLeaf,
+        sig65,
+        merkleProof288: omitProof ? null : leafMat.merkleProof288,
+        nextHdRoot32,
+      });
+      modeUsed = omitProof ? 'hd_leaf_cached_69b' : 'hd_leaf_merkle';
+    }
+
+    const rlpWire = encodeRlpBytes([
+      chainUuid16,
+      this.senderBytes,
+      bigIntToRlpItem(nonceBig),
+      bigIntToRlpItem(saltBig),
+      toBytes,
+      bigIntToRlpItem(valBig),
+      dataBytes,
+      targetItems,
+      witnessBytes,
+    ]);
+    const rawBytes = new Uint8Array(1 + rlpWire.length);
+    rawBytes[0] = SLX_SOVEREIGN_TX_TYPE;
+    rawBytes.set(rlpWire, 1);
+    const raw = bytesToHex(rawBytes, true);
+    const txHash = keccak256Hex(rawBytes).toLowerCase();
+    return {
+      raw,
+      txHash,
+      sender: this.address,
+      witnessBytesLen: witnessBytes.length,
+      rawBytesLen: rawBytes.length,
+      modeUsed,
+    };
+  }
+}
+
+export function verifyPqSignature(algId, pubKeyBytes, messageBytes, sigBytes) {
+  return wasmVerifyPqSig(algId, pubKeyBytes, messageBytes, sigBytes);
 }
