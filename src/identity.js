@@ -1369,43 +1369,6 @@ export class SlxWalletManager {
     );
   }
 
-  async bindExistingMultiDeviceIdentity(identityAddrHex, { rpcUrl = getDefaultNodeWsUrl() } = {}) {
-    const cleanAddr = String(identityAddrHex || '').trim().toLowerCase();
-    if (!/^0x[0-9a-f]{40}$/.test(cleanAddr) || cleanAddr === ZERO_ADDR) {
-      throw new Error('Enter a valid 20-byte Identity HFS address (0x…).');
-    }
-    const myEoa = this.keypair.address.toLowerCase();
-    const chk = await checkIdentityDeployedOnChain(rpcUrl, cleanAddr);
-    if (!chk.deployed) {
-      throw new Error(`No deployed Identity HFS found at ${shortHex(cleanAddr)}.`);
-    }
-    let isOwner = chk.owner.toLowerCase() === myEoa;
-    if (!isOwner) {
-      const devRaw = await slxNodeRpc(rpcUrl, 'eth_call', [
-        { to: cleanAddr, data: encodeAbi('isOwnerDevice(address)', [['address', myEoa]]) },
-        'latest',
-      ]);
-      isOwner = decodeUintWord(devRaw) === 1;
-    }
-    if (!isOwner) {
-      throw new Error(`Current device EOA (${shortHex(myEoa)}) is not an active owner device on ${shortHex(cleanAddr)}.`);
-    }
-    const prof = await readOnChainIdentityProfile(rpcUrl, cleanAddr, this.keypair.privateKey);
-    const nickname = prof.nickname || `Capt_${truncAddr4(cleanAddr)}`;
-    this._verifiedCache.clear();
-    return this.saveIdentityRecord(
-      {
-        identityAddr: cleanAddr,
-        nickname,
-        handle: nickname,
-        fullName: prof.fullName || '',
-        billingAddress: prof.billingAddress || '',
-        shippingAddress: prof.shippingAddress || '',
-      },
-      myEoa
-    );
-  }
-
   /**
    * 1-Block Seedless WebAuthn Passkey Onboarding (`Identity` v7):
    *  1. Generates a fresh `nonce = 0` `SessionDelegate` EOA + independent `32B` `e2eeMasterKey` in RAM.

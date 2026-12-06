@@ -2,9 +2,8 @@
  * @superlexicon/sdk/ui/identity-security-ui
  *
  * Interactive UI controllers for:
- *  1. `📱 Devices & Shamir Recovery` tab inside `mountSlxWalletHeader` (`Identity` v4 Multi-Device Ring,
- *     `N`-Capped `GuardianKeychain` Blast-Radius Sharding, `2-of-3` Pedersen-VSS Shamir Setup,
- *     Timelock Veto `cancelRecovery()`, & Live Stateless Biometric Oracle + Passphrase Recovery).
+ *  1. `🔐 Passkeys & Recovery` tab inside `mountSlxWalletHeader` (`Identity` v8 Multi-Slot WebAuthn Passkeys,
+ *     ML-KEM-1024 SAS Device Pairing, Option A `2`-Key Custody, & 3-Oracle Video-Selfie Gesture OTP Recovery).
  *  2. `🔐 ECIES` Multi-Topic Encrypted Channels subtab inside `mountSlxSocialWidgets`.
  */
 
@@ -16,9 +15,8 @@ import {
   signSecp256k1,
 } from '../crypto.js';
 import { shortHex, truncAddr4, ZERO_ADDR, decodeUintWord } from '../abi.js';
-import { SlxNonceQueue, SlxHfsCache, slxNodeRpc, slxResolveSubnetChainInfo } from '../rpc.js';
+import { SlxNonceQueue, slxNodeRpc, slxResolveSubnetChainInfo } from '../rpc.js';
 import { slxWaitForReceipt } from '../events.js';
-import { wrapSecretForRecipientSecp } from '../confidential.js';
 import { readOnChainIdentityProfile } from '../identity.js';
 import {
   PASSKEY_STATUS_ACTIVE,
@@ -38,12 +36,9 @@ import {
   clearLocalMasterRecoveryKey,
   buildMasterRecoveryKitObject,
   parseMasterRecoveryKitObject,
-  computePasskeyAddChallenge32,
   computePasskeyAddDualChallenge32,
   computePasskeySealChallenge32,
-  computePasskeyRemoveChallenge32,
   computePasskeyRemoveDualChallenge32,
-  computeSetInitialMasterChallenge32,
   computeMasterRotateDualChallenge32,
   computeMasterEmergInitiateChallenge32,
   computeMasterEmergCancelChallenge32,
@@ -64,31 +59,8 @@ import {
 import { fetchBioOracleStatus } from '../bio-selfie-recovery.js';
 import { openBioSelfieModal } from './bio-selfie-modal.js';
 import {
-  DEV_STATUS_ACTIVE,
-  SLOT_STATUS_ACTIVE,
-  SLOT_STATUS_SEALED_FULL,
-  SHARE_KIND_GUARDIAN_SLOT,
-  SHARE_KIND_DIRECT_EOA,
-  SHARE_KIND_SELF_PASSPHRASE,
-  REC_STATUS_COLLECTING,
-  REC_STATUS_TIMELOCKED,
-  GUARDIAN_SHARE_WRAP_TAG,
-  IdentityV4RecoveryAbi,
   resolveIdentityEncryptionKeys,
   saveLocalPairedMasterSeed,
-  wrapMasterSeedForDevice,
-  encryptShareWithPassphrase,
-  decryptShareWithPassphrase,
-  splitSecretPedersenVss,
-  packConfiguredShamirShares,
-  proveBlindedRecoveryShare,
-  unblindAndRecoverMasterSeed,
-  deriveRecoverySessionKeypair,
-  buildStatelessOracleRecoverySubmission,
-  decodeOwnerDevicesHex,
-  decodeGuardianSlotDescriptorHex,
-  decodeGuardianKeychainHex,
-  decodeRecoveryStateHex,
 } from '../recovery.js';
 
 function esc(s) {
@@ -118,7 +90,7 @@ async function sendSignedChecked(rpcUrl, nonceQueue, wallet, privateKey, to, dat
       rawTx: sent.rawTx,
       from: sent.senderAddr,
       to,
-      contractLabel: 'IdentityV4',
+      contractLabel: 'IdentityV8',
       fnLabel,
       dataHex: data,
       blockNumber: Number(rcpt.blockNumber || 0),
@@ -151,26 +123,17 @@ export function createIdentitySecurityTabController({
   const state = {
     loading: false,
     busy: false,
-    devices: [],
     passkeys: [],
     passkeyNonce: 0,
-    recState: null,
-    myKeychain: [],
-    oracleMeta: null,
-    oracleKeychain: [],
-    lastPairedDeviceJson: null,
     recoverTargetAddr: '',
     currentBlock: 0,
-    // Device 1 outbound pairing invite & detected Device 2 announcement
     outboundPairingInvite: null,
     outboundPairingFromBlock: 0,
     detectedNewDeviceAnnounce: null,
     pairingPollTimer: null,
-    // Device 2 inbound pairing invite (`?slxPairId=...&slxPairKey=...`)
     inboundPairingInvite: initialInvite,
     inboundSas4Digits: '',
     inboundAwaitingApproval: false,
-    // Identity v8 Option A Master Key & 3-Oracle Video Selfie state
     masterInfo: null,
     bioStatus: null,
     showImportMasterBox: false,
@@ -259,7 +222,6 @@ export function createIdentitySecurityTabController({
       );
     }
 
-    // Restore 32-byte E2EE Master Seed from on-chain 60B AES-256-GCM(HKDF(M)) wrap!
     let restoredE2ee32 = null;
     if (mInfo.masterWrapped60) {
       restoredE2ee32 = await unwrapE2eeMasterSeedWithMasterKey(
@@ -401,40 +363,15 @@ export function createIdentitySecurityTabController({
     requestRender();
     try {
       const rpcUrl = getRpcUrl();
-      const { manifest } = await SlxHfsCache.hydrateWithManifest().catch(() => ({ manifest: null }));
-      state.oracleMeta = manifest?.recoveryOracle || null;
-
       const blkHex = await slxNodeRpc(rpcUrl, 'eth_blockNumber', []).catch(() => '0x0');
       state.currentBlock = Number(BigInt(blkHex || '0x0'));
-
-      if (state.oracleMeta?.identityAddr) {
-        const okHex = await slxNodeRpc(rpcUrl, 'eth_call', [
-          { to: state.oracleMeta.identityAddr, data: IdentityV4RecoveryAbi.getGuardianKeychain() },
-          'latest',
-        ]).catch(() => '0x');
-        state.oracleKeychain = decodeGuardianKeychainHex(okHex);
-      } else {
-        state.oracleKeychain = [];
-      }
 
       const idRec = wallet.getIdentityRecord?.();
       const bioTarget = idRec?.identityAddr || state.recoverTargetAddr || '';
       const bioPromise = fetchBioOracleStatus(rpcUrl, bioTarget).catch(() => null);
 
       if (idRec?.identityAddr) {
-        const [devHex, recHex, gkHex, pkHex, pkNonceHex, masterHex, bioSt] = await Promise.all([
-          slxNodeRpc(rpcUrl, 'eth_call', [
-            { to: idRec.identityAddr, data: IdentityV4RecoveryAbi.getOwnerDevices() },
-            'latest',
-          ]).catch(() => '0x'),
-          slxNodeRpc(rpcUrl, 'eth_call', [
-            { to: idRec.identityAddr, data: IdentityV4RecoveryAbi.getRecoveryState() },
-            'latest',
-          ]).catch(() => '0x'),
-          slxNodeRpc(rpcUrl, 'eth_call', [
-            { to: idRec.identityAddr, data: IdentityV4RecoveryAbi.getGuardianKeychain() },
-            'latest',
-          ]).catch(() => '0x'),
+        const [pkHex, pkNonceHex, masterHex, bioSt] = await Promise.all([
           slxNodeRpc(rpcUrl, 'eth_call', [
             { to: idRec.identityAddr, data: IdentityPasskeyAbi.getPasskeys() },
             'latest',
@@ -449,19 +386,13 @@ export function createIdentitySecurityTabController({
           ]).catch(() => '0x'),
           bioPromise,
         ]);
-        state.devices = decodeOwnerDevicesHex(devHex);
-        state.recState = decodeRecoveryStateHex(recHex);
-        state.myKeychain = decodeGuardianKeychainHex(gkHex);
         state.passkeys = decodeIdentityPasskeysHex(pkHex);
         state.passkeyNonce = Number(decodeUintWord(pkNonceHex));
         state.masterInfo = decodeMasterRecoveryInfoHex(masterHex);
         state.bioStatus = bioSt;
       } else {
-        state.devices = [];
         state.passkeys = [];
         state.passkeyNonce = 0;
-        state.recState = null;
-        state.myKeychain = [];
         state.masterInfo = null;
         state.bioStatus = await bioPromise;
       }
@@ -473,33 +404,8 @@ export function createIdentitySecurityTabController({
   function renderHtml() {
     const idRec = wallet.getIdentityRecord?.();
     const myEoa = wallet.keypair.address.toLowerCase();
-    const activeDevices = state.devices.filter((d) => d.status === DEV_STATUS_ACTIVE);
     const activePasskeys = state.passkeys.filter((p) => p.status === PASSKEY_STATUS_ACTIVE);
     const webauthnEnv = getWebAuthnEnvironmentSupport();
-    const rs = state.recState;
-    const activeSess =
-      rs?.session && (rs.session.status === REC_STATUS_COLLECTING || rs.session.status === REC_STATUS_TIMELOCKED)
-        ? rs.session
-        : null;
-
-    const oracleSlotsHtml = state.oracleKeychain.length
-      ? state.oracleKeychain
-          .map((sl) => {
-            const full = sl.status === SLOT_STATUS_SEALED_FULL || sl.assignedCount >= sl.maxCapacity;
-            return `
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:0.45rem;padding:0.38rem 0.55rem;border-radius:0.45rem;background:#060c18;border:1px solid ${full ? 'rgba(245,158,11,0.5)' : 'rgba(52,211,153,0.4)'};font-family:monospace;font-size:0.69rem;">
-                <div>
-                  <strong style="color:${full ? '#fde68a' : '#6ee7b7'};">Slot #${sl.slotId} • ${esc(sl.label)}</strong>
-                  <span style="color:#94a3b8;"> (${shortHex(sl.operatorEoa)})</span>
-                </div>
-                <span style="color:${full ? '#fbbf24' : '#7dd3fc'};font-weight:700;">
-                  ${sl.assignedCount} / ${sl.maxCapacity} Wards ${full ? '• SEALED_FULL' : '• ACTIVE'}
-                </span>
-              </div>
-            `;
-          })
-          .join('')
-      : `<div style="font-size:0.71rem;color:#94a3b8;">No Stateless Biometric Oracle slots detected in manifest yet.</div>`;
 
     const inboundInviteHtml = state.inboundPairingInvite
       ? `
@@ -519,7 +425,7 @@ export function createIdentitySecurityTabController({
               <div style="padding:0.5rem 0.65rem;border-radius:0.48rem;background:#040b16;border:1px solid rgba(56,189,248,0.5);font-family:monospace;font-size:0.74rem;color:#e2e8f0;">
                 🔑 Match 4-Digit SAS Code on Existing Device: <strong style="color:#fde68a;font-size:0.95rem;letter-spacing:0.12em;">${esc(state.inboundSas4Digits)}</strong>
                 <div style="font-size:0.67rem;color:#94a3b8;margin-top:3px;">
-                  ${state.inboundAwaitingApproval ? '⏳ Waiting for FaceID / TouchID confirmation on your existing device…' : '✓ Pairing announcement broadcast.'}
+                  ${state.inboundAwaitingApproval ? '⏳ Waiting for 2-Key Option A confirmation on your existing device…' : '✓ Pairing announcement broadcast.'}
                 </div>
               </div>
             `
@@ -545,9 +451,9 @@ export function createIdentitySecurityTabController({
       <div class="slx-panel-box" style="border-color:rgba(56,189,248,0.45);">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
           <div>
-            <strong style="color:#6ee7b7;font-size:0.84rem;">🔐 Seedless Hardware WebAuthn Passkeys (<code>Identity</code> v7 • <code>NIST P-256</code>)</strong>
+            <strong style="color:#6ee7b7;font-size:0.84rem;">🔐 Seedless Hardware WebAuthn Passkeys (<code>Identity</code> v8 • <code>NIST P-256</code>)</strong>
             <div style="font-size:0.7rem;color:#94a3b8;margin-top:2px;">
-              Up to 4 hardware Passkey slots (FaceID, TouchID, Android Biometric, YubiKey Bio). Hot browser session keys cannot alter Passkeys or recovery; wiped browsers self-heal via <code>60B AES-256-GCM(PRF)</code>.
+              Up to 4 hardware Passkey slots (FaceID, TouchID, Android Biometric, YubiKey Bio). Ephemeral browser <code>SessionDelegate</code> (<code>${shortHex(myEoa)}</code>) signs zero-gas txs with zero admin custody power.
             </div>
           </div>
           <button type="button" class="slx-mini-btn" id="slxSecRefreshBtn">${state.loading ? '⏳ Syncing…' : '↻ Sync'}</button>
@@ -572,7 +478,7 @@ export function createIdentitySecurityTabController({
             ${
               activePasskeys.length === 0
                 ? `<div style="padding:0.45rem 0.6rem;border-radius:0.45rem;background:rgba(245,158,11,0.12);border:1px solid rgba(251,191,36,0.4);font-size:0.71rem;color:#fde68a;">
-                     No Hardware Passkey enrolled yet — add This Device or a Hardware Security Key below to upgrade this Identity to seedless hardware custody.
+                     No Hardware Passkey enrolled yet — add This Device or a Hardware Security Key below to bind Option A 2-Key hardware custody.
                    </div>`
                 : activePasskeys
                     .map(
@@ -743,15 +649,10 @@ export function createIdentitySecurityTabController({
                   ? `<span style="color:#6ee7b7;font-weight:700;">✓ Master Key Bound:</span> <code>${shortHex(mInfo.masterAddress)}</code>
                      • <span style="color:${mInfo.hasMasterWrappedE2ee ? '#7dd3fc' : '#fbbf24'};">${mInfo.hasMasterWrappedE2ee ? '🔒 60B E2EE Continuity Sealed' : '⚠ No Master E2EE Wrap'}</span>
                      • <span style="color:${hasMatchingLocalMaster ? '#fde68a' : '#94a3b8'};">${hasMatchingLocalMaster ? '🗝️ Cached on Browser' : '🧊 Air-Gapped (Not Cached)'}</span>`
-                  : `<span style="color:#fbbf24;">⚠ Legacy v7 Mode (No Master Key bound yet) — activate Option A Master Key below:</span>`
+                  : `<span style="color:#fbbf24;">Enroll a Hardware Passkey above to auto-generate and bind your Option A Master Key.</span>`
               }
             </div>
             <div style="display:flex;gap:0.3rem;flex-wrap:wrap;">
-              ${
-                !mInfo?.configured && activePasskeys.length > 0
-                  ? `<button type="button" class="slx-mini-btn emerald" id="slxMkInitBtn" ${state.busy || !webauthnEnv.supported ? 'disabled' : ''}>🛡️ Activate Option A Master Key</button>`
-                  : ''
-              }
               ${
                 hasMatchingLocalMaster
                   ? `<button type="button" class="slx-mini-btn sky" id="slxMkDownloadKitBtn" ${state.busy ? 'disabled' : ''}>⬇ Recovery Kit (.json)</button>
@@ -822,146 +723,8 @@ export function createIdentitySecurityTabController({
 
     return `
       ${inboundInviteHtml}
-      ${
-        activeSess && idRec
-          ? `
-        <div class="slx-panel-box" style="border-color:rgba(244,63,94,0.75);background:rgba(76,5,25,0.35);">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
-            <div>
-              <strong style="color:#fda4af;font-size:0.82rem;">🚨 Active Recovery Session #${activeSess.sessionId} In Progress!</strong>
-              <div style="font-size:0.71rem;color:#fecdd3;margin-top:2px;">
-                New Device <code>${shortHex(activeSess.newOwnerEoa)}</code> (${esc(activeSess.label)}) • Shares: <strong>${activeSess.submittedCount}/${rs.threshold}</strong>
-                ${activeSess.unlockBlock > 0 ? ` • Timelock Unlock Blk <strong>#${activeSess.unlockBlock}</strong> (Now #${state.currentBlock})` : ''}
-              </div>
-            </div>
-            <button type="button" class="slx-mini-btn rose" id="slxSecVetoBtn" ${state.busy ? 'disabled' : ''}>
-              🛑 Veto &amp; Cancel Recovery
-            </button>
-          </div>
-        </div>
-      `
-          : ''
-      }
-
       ${passkeyCardHtml}
       ${optionACardHtml}
-
-      <div class="slx-panel-box">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
-          <div>
-            <strong style="color:#7dd3fc;font-size:0.83rem;">📱 Session &amp; Multi-Device Key Ring (<code>Identity</code> v4/v7)</strong>
-            <div style="font-size:0.7rem;color:#94a3b8;margin-top:2px;">
-              Authorize hot session delegates or secondary device keypairs (laptop, phone, radio slate) for zero-prompt gameplay and high-frequency messaging.
-            </div>
-          </div>
-        </div>
-
-        ${
-          !idRec
-            ? `
-          <div style="font-size:0.73rem;color:#cbd5e1;">
-            Already added this keypair (<code>${shortHex(myEoa)}</code>) as a secondary device on an existing Identity HFS? Link it below:
-          </div>
-          <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
-            <input id="slxSecBindIdInput" type="text" class="slx-input-field" placeholder="0x… Existing Identity HFS Address" value="${esc(state.recoverTargetAddr)}" />
-            <button type="button" class="slx-mini-btn emerald" id="slxSecBindIdBtn" ${state.busy ? 'disabled' : ''}>🔗 Link Multi-Device Identity</button>
-          </div>
-        `
-            : `
-          <div style="display:flex;flex-direction:column;gap:0.38rem;max-height:175px;overflow-y:auto;">
-            ${state.devices
-              .map((d) => {
-                const isMe = d.eoa === myEoa;
-                const isAct = d.status === DEV_STATUS_ACTIVE;
-                return `
-                  <div class="slx-hfs-row ${isAct ? 'valid' : 'blocked'}">
-                    <div style="display:flex;flex-direction:column;gap:2px;">
-                      <div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;">
-                        <strong>${isAct ? '📱' : '🚫'} ${esc(d.label || 'Device')}</strong>
-                        ${isMe ? `<span style="padding:0.08rem 0.38rem;border-radius:999px;background:rgba(14,165,233,0.22);color:#7dd3fc;font-family:monospace;font-size:0.63rem;">THIS DEVICE</span>` : ''}
-                        <span style="font-family:monospace;font-size:0.65rem;color:${isAct ? '#6ee7b7' : '#fda4af'};">${isAct ? 'ACTIVE' : 'REVOKED'}</span>
-                        ${d.wrappedSeedBytes.length > 80 ? `<span style="font-family:monospace;font-size:0.63rem;color:#fcd34d;">🔑 ECIES Seed Wrapped</span>` : ''}
-                      </div>
-                      <div style="font-family:monospace;font-size:0.68rem;color:#94a3b8;">
-                        EOA <code>${d.eoa}</code> • Added Blk #${d.addedBlock}
-                      </div>
-                    </div>
-                    ${
-                      isAct && activeDevices.length > 1
-                        ? `<button type="button" class="slx-mini-btn rose" data-sec-revoke="${d.eoa}" ${state.busy ? 'disabled' : ''}>✕ Revoke</button>`
-                        : ''
-                    }
-                  </div>
-                `;
-              })
-              .join('')}
-          </div>
-
-          <div style="display:flex;gap:0.4rem;flex-wrap:wrap;align-items:center;padding-top:0.25rem;border-top:1px solid rgba(71,85,105,0.35);">
-            <input id="slxSecNewDevLabel" type="text" maxlength="28" class="slx-input-field" placeholder="New device label (e.g. Field Phone #2)" style="max-width:220px;" />
-            <button type="button" class="slx-mini-btn emerald" id="slxSecGenPairBtn" ${state.busy ? 'disabled' : ''}>
-              ⚡ Pair New Device Keypair (ECIES Seed Wrap)
-            </button>
-            ${
-              state.lastPairedDeviceJson
-                ? `<button type="button" class="slx-mini-btn sky" id="slxSecDownloadPairedBtn">⬇ Download Paired .json (${truncAddr4(state.lastPairedDeviceJson.address)})</button>
-                   <button type="button" class="slx-mini-btn amber" id="slxSecSwitchPairedBtn">⇄ Switch to Paired Device</button>`
-                : ''
-            }
-          </div>
-        `
-        }
-      </div>
-
-      <div class="slx-panel-box">
-        <strong style="color:#6ee7b7;font-size:0.83rem;">🛡️ Unhackable Pedersen-VSS Shamir Key Recovery &amp; <code>N</code>-Capped Keychain</strong>
-        <div style="font-size:0.7rem;color:#94a3b8;">
-          Splits your 256-bit encryption seed via <code>2-of-3</code> Pedersen Verifiable Secret Sharing (<code>C_k = a_k·B + b_k·H_bp</code>). The Stateless Biometric Oracle holds <strong>zero database</strong> — it reads its 1-of-3 encrypted share from your <code>Identity</code> HFS and submits a <code>416 B</code> ECDH-blinded proof so neither validators nor the Oracle ever see your recovered key!
-        </div>
-
-        <div style="display:flex;flex-direction:column;gap:0.32rem;">
-          <span class="slx-kv-label">Subnet 1 Stateless Biometric Oracle Keychain (<code>maxCapacity = N</code> Blast-Radius Sharding)</span>
-          ${oracleSlotsHtml}
-        </div>
-
-        ${
-          idRec
-            ? `
-          <div style="padding:0.52rem 0.65rem;border-radius:0.5rem;background:#060c18;border:1px solid rgba(56,189,248,0.35);font-family:monospace;font-size:0.7rem;">
-            ${
-              rs && rs.configEpoch > 0
-                ? `<strong style="color:#6ee7b7;">✓ Configured (Epoch #${rs.configEpoch}):</strong> <strong>${rs.threshold}-of-${rs.shareCount}</strong> Pedersen-VSS • Timelock <strong>${rs.timelockBlocks} blks</strong><br/>
-                   Shares: ${rs.shares.map((s) => `<span style="color:#bae6fd;">#${s.shareIdx} ${esc(s.label)}</span>`).join(' · ')}`
-                : `<span style="color:#fcd34d;">Not yet configured on this Identity — set a Recovery Passphrase below to configure 2-of-3 Shamir Recovery in 1 click:</span>`
-            }
-          </div>
-          <div style="display:flex;gap:0.4rem;flex-wrap:wrap;align-items:center;">
-            <input id="slxSecSetupPass" type="password" class="slx-input-field" placeholder="Recovery Passphrase (encrypts Share #2 via PBKDF2 + AES-256-GCM)" />
-            <input id="slxSecTimelockInput" type="number" min="0" max="1000" value="2" class="slx-input-field" style="max-width:95px;min-width:80px;" title="Cancelable timelock blocks" />
-            <button type="button" class="slx-mini-btn emerald" id="slxSecSetupShamirBtn" ${state.busy ? 'disabled' : ''}>
-              🛡️ Configure 2-of-3 Shamir
-            </button>
-            ${
-              state.lastColdGuardianBackupJson
-                ? `<button type="button" class="slx-mini-btn sky" id="slxSecDownloadColdGuardBtn">⬇ Download Cold Guardian Key (#1)</button>`
-                : ''
-            }
-          </div>
-        `
-            : ''
-        }
-
-        <div style="padding-top:0.45rem;border-top:1px solid rgba(71,85,105,0.35);display:flex;flex-direction:column;gap:0.4rem;">
-          <span class="slx-kv-label">🔑 Lost All Devices? Recover an Identity onto Current Keypair (<code>${shortHex(myEoa)}</code>)</span>
-          <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
-            <input id="slxSecRecIdAddr" type="text" class="slx-input-field" placeholder="0x… Ward Identity HFS to Recover" value="${esc(state.recoverTargetAddr || idRec?.identityAddr || '')}" style="min-width:185px;" />
-            <input id="slxSecRecPass" type="password" class="slx-input-field" placeholder="Your Recovery Passphrase (Factor #2)" style="min-width:175px;" />
-            <button type="button" class="slx-mini-btn sky" id="slxSecRunRecoveryBtn" ${state.busy ? 'disabled' : ''}>
-              🧬 Biometric Oracle + Passphrase Recover
-            </button>
-          </div>
-        </div>
-      </div>
     `;
   }
 
@@ -1042,7 +805,7 @@ export function createIdentitySecurityTabController({
 
         state.inboundSas4Digits = sas;
         state.inboundAwaitingApproval = true;
-        setStatus(`🔑 Verify code ${sas} on your existing device and confirm FaceID / TouchID there…`);
+        setStatus(`🔑 Verify code ${sas} on your existing device and confirm 2-Key Option A there…`);
         requestRender();
 
         stopPairingPoller();
@@ -1161,7 +924,7 @@ export function createIdentitySecurityTabController({
             [idRec.identityAddr],
             `enrollFirstPasskeyWithMaster("${effLbl}")`
           );
-        } else if (state.masterInfo?.configured) {
+        } else {
           setStatus('⏳ Confirm Option A 2-Key quorum (Passkey + Master Key or 2nd Passkey)…');
           requestRender();
           const [chainInfo, pkNonceHex] = await Promise.all([
@@ -1202,47 +965,6 @@ export function createIdentitySecurityTabController({
             ),
             [idRec.identityAddr],
             `addPasskeyDual("${effLbl}", ${modeLabel})`
-          );
-        } else {
-          setStatus('⏳ Confirm with an existing active Passkey to authorize the new slot…');
-          requestRender();
-          const [chainInfo, pkNonceHex] = await Promise.all([
-            slxResolveSubnetChainInfo(rpcUrl),
-            slxNodeRpc(rpcUrl, 'eth_call', [
-              { to: idRec.identityAddr, data: IdentityPasskeyAbi.passkeyNonce() },
-              'latest',
-            ]),
-          ]);
-          const pkNonce = decodeUintWord(pkNonceHex);
-          const chal32 = computePasskeyAddChallenge32({
-            chainUuid: chainInfo.chainUuid,
-            identityAddr: idRec.identityAddr,
-            passkeyNonce: pkNonce,
-            newPasskeyDesc: desc,
-            newDelegateAddr: ZERO_ADDR,
-            sealedE2eeBytes: new Uint8Array(0),
-          });
-          const assertion = await signBrowserPasskeyAssertion({
-            challenge32Bytes: chal32,
-            requestPrf: false,
-          });
-          await sendSignedChecked(
-            rpcUrl,
-            nonceQueue,
-            wallet,
-            wallet.keypair.privateKey,
-            idRec.identityAddr,
-            IdentityPasskeyAbi.addPasskeyWithAssertion(
-              PASSKEY_AUTO_SLOT,
-              desc,
-              ZERO_ADDR,
-              new Uint8Array(0),
-              assertion.authData,
-              assertion.clientDataJson,
-              assertion.sig64
-            ),
-            [idRec.identityAddr],
-            `addPasskeyWithAssertion("${effLbl}")`
           );
         }
         setStatus(`✓ Enrolled Passkey "${effLbl}" (${reg.detected.syncBadge})!`);
@@ -1331,7 +1053,7 @@ export function createIdentitySecurityTabController({
       if (!idRec?.identityAddr || !ann || state.busy) return;
       state.busy = true;
       setStatus(
-        `⏳ Re-encrypting E2EE master key via ML-KEM-1024 & requesting FaceID / TouchID confirmation…`
+        `⏳ Re-encrypting E2EE master key via ML-KEM-1024 & requesting 2-Key Option A confirmation…`
       );
       requestRender();
       try {
@@ -1350,72 +1072,38 @@ export function createIdentitySecurityTabController({
           idRec.identityAddr
         );
         const pkNonce = decodeUintWord(pkNonceHex);
-        if (state.masterInfo?.configured) {
-          const chal32 = computePasskeyAddDualChallenge32({
-            chainUuid: chainInfo.chainUuid,
-            identityAddr: idRec.identityAddr,
-            passkeyNonce: pkNonce,
-            newPasskeyDesc: ann.passkeyDescBytes,
-            newDelegateAddr: ZERO_ADDR,
-            sealedE2eeBytes: sealed1660,
-          });
-          const { assertion1, secondFactorBytes, modeLabel } = await collectDualAuthFactors(
-            idRec.identityAddr,
-            chal32
-          );
-          await sendSignedChecked(
-            rpcUrl,
-            nonceQueue,
-            wallet,
-            wallet.keypair.privateKey,
-            idRec.identityAddr,
-            IdentityPasskeyAbi.addPasskeyDual(
-              PASSKEY_AUTO_SLOT,
-              ann.passkeyDescBytes,
-              ZERO_ADDR,
-              sealed1660,
-              assertion1.authData,
-              assertion1.clientDataJson,
-              assertion1.sig64,
-              secondFactorBytes
-            ),
-            [idRec.identityAddr],
-            `addPasskeyDual("${ann.parsedDesc.label}", ${modeLabel})`,
-            7_500_000n
-          );
-        } else {
-          const chal32 = computePasskeyAddChallenge32({
-            chainUuid: chainInfo.chainUuid,
-            identityAddr: idRec.identityAddr,
-            passkeyNonce: pkNonce,
-            newPasskeyDesc: ann.passkeyDescBytes,
-            newDelegateAddr: ZERO_ADDR,
-            sealedE2eeBytes: sealed1660,
-          });
-          const assertion = await signBrowserPasskeyAssertion({
-            challenge32Bytes: chal32,
-            requestPrf: false,
-          });
-          await sendSignedChecked(
-            rpcUrl,
-            nonceQueue,
-            wallet,
-            wallet.keypair.privateKey,
-            idRec.identityAddr,
-            IdentityPasskeyAbi.addPasskeyWithAssertion(
-              PASSKEY_AUTO_SLOT,
-              ann.passkeyDescBytes,
-              ZERO_ADDR,
-              sealed1660,
-              assertion.authData,
-              assertion.clientDataJson,
-              assertion.sig64
-            ),
-            [idRec.identityAddr],
-            `addPasskeyWithAssertion("${ann.parsedDesc.label}")`,
-            7_500_000n
-          );
-        }
+        const chal32 = computePasskeyAddDualChallenge32({
+          chainUuid: chainInfo.chainUuid,
+          identityAddr: idRec.identityAddr,
+          passkeyNonce: pkNonce,
+          newPasskeyDesc: ann.passkeyDescBytes,
+          newDelegateAddr: ZERO_ADDR,
+          sealedE2eeBytes: sealed1660,
+        });
+        const { assertion1, secondFactorBytes, modeLabel } = await collectDualAuthFactors(
+          idRec.identityAddr,
+          chal32
+        );
+        await sendSignedChecked(
+          rpcUrl,
+          nonceQueue,
+          wallet,
+          wallet.keypair.privateKey,
+          idRec.identityAddr,
+          IdentityPasskeyAbi.addPasskeyDual(
+            PASSKEY_AUTO_SLOT,
+            ann.passkeyDescBytes,
+            ZERO_ADDR,
+            sealed1660,
+            assertion1.authData,
+            assertion1.clientDataJson,
+            assertion1.sig64,
+            secondFactorBytes
+          ),
+          [idRec.identityAddr],
+          `addPasskeyDual("${ann.parsedDesc.label}", ${modeLabel})`,
+          7_500_000n
+        );
         state.outboundPairingInvite = null;
         state.detectedNewDeviceAnnounce = null;
         setStatus(`🎉 Approved "${ann.parsedDesc.label}" & sealed 1,660B ML-KEM-1024 E2EE key handoff!`);
@@ -1535,7 +1223,7 @@ export function createIdentitySecurityTabController({
         const idRec = wallet.getIdentityRecord?.();
         if (!idRec?.identityAddr || state.busy) return;
         state.busy = true;
-        setStatus(`⏳ Scan a surviving Passkey to revoke Passkey Slot #${targetSlotIdx}…`);
+        setStatus(`⏳ Confirm Option A 2-Key quorum to revoke Passkey Slot #${targetSlotIdx}…`);
         requestRender();
         try {
           const rpcUrl = getRpcUrl();
@@ -1547,70 +1235,37 @@ export function createIdentitySecurityTabController({
             ]),
           ]);
           const pkNonce = decodeUintWord(pkNonceHex);
-          if (state.masterInfo?.configured) {
-            const chal32 = computePasskeyRemoveDualChallenge32({
-              chainUuid: chainInfo.chainUuid,
-              identityAddr: idRec.identityAddr,
-              passkeyNonce: pkNonce,
+          const chal32 = computePasskeyRemoveDualChallenge32({
+            chainUuid: chainInfo.chainUuid,
+            identityAddr: idRec.identityAddr,
+            passkeyNonce: pkNonce,
+            targetSlotIdx,
+          });
+          const { assertion1, secondFactorBytes, modeLabel } = await collectDualAuthFactors(
+            idRec.identityAddr,
+            chal32
+          );
+          await sendSignedChecked(
+            rpcUrl,
+            nonceQueue,
+            wallet,
+            wallet.keypair.privateKey,
+            idRec.identityAddr,
+            IdentityPasskeyAbi.removePasskeyDual(
+              PASSKEY_AUTO_SLOT,
               targetSlotIdx,
-            });
-            const { assertion1, secondFactorBytes, modeLabel } = await collectDualAuthFactors(
-              idRec.identityAddr,
-              chal32
-            );
-            await sendSignedChecked(
-              rpcUrl,
-              nonceQueue,
-              wallet,
-              wallet.keypair.privateKey,
-              idRec.identityAddr,
-              IdentityPasskeyAbi.removePasskeyDual(
-                PASSKEY_AUTO_SLOT,
-                targetSlotIdx,
-                ZERO_ADDR,
-                new Uint8Array(0),
-                '0x' + '00'.repeat(32),
-                new Uint8Array(0),
-                assertion1.authData,
-                assertion1.clientDataJson,
-                assertion1.sig64,
-                secondFactorBytes
-              ),
-              [idRec.identityAddr],
-              `removePasskeyDual(#${targetSlotIdx}, ${modeLabel})`
-            );
-          } else {
-            const chal32 = computePasskeyRemoveChallenge32({
-              chainUuid: chainInfo.chainUuid,
-              identityAddr: idRec.identityAddr,
-              passkeyNonce: pkNonce,
-              targetSlotIdx,
-            });
-            const assertion = await signBrowserPasskeyAssertion({
-              challenge32Bytes: chal32,
-              requestPrf: false,
-            });
-            await sendSignedChecked(
-              rpcUrl,
-              nonceQueue,
-              wallet,
-              wallet.keypair.privateKey,
-              idRec.identityAddr,
-              IdentityPasskeyAbi.removePasskeyWithAssertion(
-                PASSKEY_AUTO_SLOT,
-                targetSlotIdx,
-                ZERO_ADDR,
-                new Uint8Array(0),
-                '0x' + '00'.repeat(32),
-                new Uint8Array(0),
-                assertion.authData,
-                assertion.clientDataJson,
-                assertion.sig64
-              ),
-              [idRec.identityAddr],
-              `removePasskeyWithAssertion(#${targetSlotIdx})`
-            );
-          }
+              ZERO_ADDR,
+              new Uint8Array(0),
+              '0x' + '00'.repeat(32),
+              new Uint8Array(0),
+              assertion1.authData,
+              assertion1.clientDataJson,
+              assertion1.sig64,
+              secondFactorBytes
+            ),
+            [idRec.identityAddr],
+            `removePasskeyDual(#${targetSlotIdx}, ${modeLabel})`
+          );
           setStatus(`✓ Revoked Passkey Slot #${targetSlotIdx}!`);
           await refresh();
         } catch (err) {
@@ -1625,71 +1280,6 @@ export function createIdentitySecurityTabController({
     // ========================================================================
     // Identity v8 Option A Master Key & 3-Oracle Video-Selfie Event Handlers
     // ========================================================================
-
-    modalRoot.querySelector('#slxMkInitBtn')?.addEventListener('click', async () => {
-      const idRec = wallet.getIdentityRecord?.();
-      if (!idRec?.identityAddr || state.busy) return;
-      state.busy = true;
-      setStatus('⏳ Generating Master Key & sealing 60B E2EE backup (scan Passkey to confirm)…');
-      requestRender();
-      try {
-        const rpcUrl = getRpcUrl();
-        const [myKeys, chainInfo, pkNonceHex] = await Promise.all([
-          resolveIdentityEncryptionKeys(rpcUrl, wallet.keypair.privateKey, idRec.identityAddr),
-          slxResolveSubnetChainInfo(rpcUrl),
-          slxNodeRpc(rpcUrl, 'eth_call', [
-            { to: idRec.identityAddr, data: IdentityPasskeyAbi.passkeyNonce() },
-            'latest',
-          ]),
-        ]);
-        const masterPriv = generatePrivateKeyHex();
-        const masterKp = deriveKeypairInfo(masterPriv);
-        const masterWrapped60 = await wrapE2eeMasterSeedWithMasterKey(
-          myKeys.masterSeedBytes32,
-          masterPriv,
-          idRec.identityAddr
-        );
-        const pkNonce = decodeUintWord(pkNonceHex);
-        const chal32 = computeSetInitialMasterChallenge32({
-          chainUuid: chainInfo.chainUuid,
-          identityAddr: idRec.identityAddr,
-          passkeyNonce: pkNonce,
-          masterAddr: masterKp.address,
-          masterWrapped60,
-        });
-        const assertion = await signBrowserPasskeyAssertion({
-          challenge32Bytes: chal32,
-          requestPrf: false,
-        });
-        await sendSignedChecked(
-          rpcUrl,
-          nonceQueue,
-          wallet,
-          wallet.keypair.privateKey,
-          idRec.identityAddr,
-          IdentityPasskeyAbi.setInitialMasterKey(
-            masterKp.address,
-            masterWrapped60,
-            PASSKEY_AUTO_SLOT,
-            assertion.authData,
-            assertion.clientDataJson,
-            assertion.sig64
-          ),
-          [idRec.identityAddr],
-          'setInitialMasterKey'
-        );
-        saveLocalMasterRecoveryKey(idRec.identityAddr, masterPriv);
-        setStatus(
-          `✓ Activated Option A 2-Key Custody (${shortHex(masterKp.address)}) — download your Recovery Kit or enroll Video Selfie!`
-        );
-        await refresh();
-      } catch (err) {
-        setStatus(`⚠ ${err?.message || err}`);
-      } finally {
-        state.busy = false;
-        requestRender();
-      }
-    });
 
     modalRoot.querySelector('#slxMkDownloadKitBtn')?.addEventListener('click', () => {
       const idRec = wallet.getIdentityRecord?.();
@@ -1979,441 +1569,6 @@ export function createIdentitySecurityTabController({
         }
         state.recoverTargetAddr = effAddr;
         await executeMasterEmergencyReplacement(effAddr, parsed.masterPrivateKey);
-      } catch (err) {
-        setStatus(`⚠ ${err?.message || err}`);
-      } finally {
-        state.busy = false;
-        requestRender();
-      }
-    });
-
-    modalRoot.querySelector('#slxSecBindIdBtn')?.addEventListener('click', async () => {
-      const inp = modalRoot.querySelector('#slxSecBindIdInput');
-      const addr = String(inp?.value || '').trim();
-      if (!addr || state.busy) return;
-      state.busy = true;
-      setStatus(`⏳ Verifying multi-device ownership on ${shortHex(addr)}…`);
-      requestRender();
-      try {
-        const rec = await wallet.bindExistingMultiDeviceIdentity(addr, { rpcUrl: getRpcUrl() });
-        setStatus(`✓ Linked Multi-Device Identity "${rec.nickname}" (${shortHex(rec.identityAddr)})!`);
-        if (onWalletSwitch) await onWalletSwitch(wallet.keypair);
-        await refresh();
-      } catch (err) {
-        setStatus(`⚠ ${err?.message || err}`);
-      } finally {
-        state.busy = false;
-        requestRender();
-      }
-    });
-
-    modalRoot.querySelector('#slxSecGenPairBtn')?.addEventListener('click', async () => {
-      const idRec = wallet.getIdentityRecord?.();
-      if (!idRec?.identityAddr || state.busy) return;
-      const lbl = String(modalRoot.querySelector('#slxSecNewDevLabel')?.value || 'Secondary Device').trim();
-      state.busy = true;
-      setStatus(`⏳ Wrapping Identity encryption seed via ECIES & authorizing "${lbl}" on-chain…`);
-      requestRender();
-      try {
-        const rpcUrl = getRpcUrl();
-        const myKeys = await resolveIdentityEncryptionKeys(rpcUrl, wallet.keypair.privateKey, idRec.identityAddr);
-
-        const freshPriv = generatePrivateKeyHex();
-        const freshKp = deriveKeypairInfo(freshPriv);
-        const freshPub64 = hexToBytes(freshKp.uncompressedPubKey).slice(1, 65);
-
-        // Identity v6 HNDL defense: never broadcast ECIES-wrapped master seeds on-chain (`new Uint8Array(0)`);
-        // include `masterSeedHex` exclusively inside the out-of-band paired `.json` bundle!
-        await sendSignedChecked(
-          rpcUrl,
-          nonceQueue,
-          wallet,
-          wallet.keypair.privateKey,
-          idRec.identityAddr,
-          IdentityV4RecoveryAbi.addOwnerDevice(freshKp.address, freshPub64, lbl, new Uint8Array(0)),
-          [idRec.identityAddr],
-          `addOwnerDevice("${lbl}")`
-        );
-
-        state.lastPairedDeviceJson = {
-          protocol: 'SuperLexicon-HFS-Wallet-v2',
-          address: freshKp.address,
-          compressedPublicKey: freshKp.compressedPubKey,
-          privateKey: freshKp.privateKey,
-          masterSeedHex: myKeys.masterSeedHex,
-          identity: idRec,
-          deviceLabel: lbl,
-          exportedAt: new Date().toISOString(),
-        };
-        setStatus(`✓ Paired "${lbl}" (${shortHex(freshKp.address)}) — download the out-of-band paired .json bundle!`);
-        await refresh();
-      } catch (err) {
-        setStatus(`⚠ ${err?.message || err}`);
-      } finally {
-        state.busy = false;
-        requestRender();
-      }
-    });
-
-    modalRoot.querySelector('#slxSecDownloadPairedBtn')?.addEventListener('click', () => {
-      if (!state.lastPairedDeviceJson) return;
-      const blob = new Blob([JSON.stringify(state.lastPairedDeviceJson, null, 2)], { type: 'application/json' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `superlexicon-paired-device-${truncAddr4(state.lastPairedDeviceJson.address)}.json`;
-      a.click();
-      URL.revokeObjectURL(a.href);
-    });
-
-    modalRoot.querySelector('#slxSecSwitchPairedBtn')?.addEventListener('click', async () => {
-      if (!state.lastPairedDeviceJson) return;
-      if (state.lastPairedDeviceJson.identity?.identityAddr && state.lastPairedDeviceJson.masterSeedHex) {
-        saveLocalPairedMasterSeed(
-          state.lastPairedDeviceJson.identity.identityAddr,
-          state.lastPairedDeviceJson.masterSeedHex
-        );
-      }
-      const switched = wallet.importPrivateKey(JSON.stringify(state.lastPairedDeviceJson));
-      setStatus(`✓ Switched active browser keypair to paired device ${shortHex(switched.address)}!`);
-      if (onWalletSwitch) await onWalletSwitch(switched);
-      await refresh();
-    });
-
-    modalRoot.querySelectorAll('[data-sec-revoke]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const targetEoa = btn.getAttribute('data-sec-revoke');
-        const idRec = wallet.getIdentityRecord?.();
-        if (!targetEoa || !idRec?.identityAddr || state.busy) return;
-        state.busy = true;
-        setStatus(`⏳ Revoking device ${shortHex(targetEoa)} from Identity HFS…`);
-        requestRender();
-        try {
-          await sendSignedChecked(
-            getRpcUrl(),
-            nonceQueue,
-            wallet,
-            wallet.keypair.privateKey,
-            idRec.identityAddr,
-            IdentityV4RecoveryAbi.removeOwnerDevice(targetEoa),
-            [idRec.identityAddr],
-            'removeOwnerDevice'
-          );
-          setStatus(`✓ Revoked device ${shortHex(targetEoa)}!`);
-          await refresh();
-        } catch (err) {
-          setStatus(`⚠ ${err?.message || err}`);
-        } finally {
-          state.busy = false;
-          requestRender();
-        }
-      });
-    });
-
-    modalRoot.querySelector('#slxSecSetupShamirBtn')?.addEventListener('click', async () => {
-      const idRec = wallet.getIdentityRecord?.();
-      const pass = String(modalRoot.querySelector('#slxSecSetupPass')?.value || '').trim();
-      const timelock = Math.max(0, Number(modalRoot.querySelector('#slxSecTimelockInput')?.value || 2));
-      if (!idRec?.identityAddr || state.busy) return;
-      if (pass.length < 6) {
-        setStatus('⚠ Enter a Recovery Passphrase of at least 6 characters.');
-        requestRender();
-        return;
-      }
-      state.busy = true;
-      setStatus('⏳ Computing 2-of-3 Pedersen-VSS commitments & allocating N-capped Biometric Oracle slot…');
-      requestRender();
-      try {
-        const rpcUrl = getRpcUrl();
-        const myKeys = await resolveIdentityEncryptionKeys(rpcUrl, wallet.keypair.privateKey, idRec.identityAddr);
-        const vss = splitSecretPedersenVss(myKeys.masterSeedBytes32, 2, 3);
-
-        const extraTargets = [idRec.identityAddr];
-        let share0Spec;
-        if (state.oracleMeta?.identityAddr) {
-          const previewHex = await slxNodeRpc(rpcUrl, 'eth_call', [
-            {
-              to: state.oracleMeta.identityAddr,
-              data: IdentityV4RecoveryAbi.previewAvailableGuardianSlot(idRec.identityAddr),
-            },
-            'latest',
-          ]);
-          const slotDesc = decodeGuardianSlotDescriptorHex(previewHex);
-          if (!slotDesc) throw new Error('All Biometric Oracle GuardianKeychain slots are full');
-          const env0 = wrapSecretForRecipientSecp(
-            vss.shares[0].plainShare128,
-            slotDesc.secpPub64Bytes,
-            GUARDIAN_SHARE_WRAP_TAG
-          );
-          share0Spec = {
-            shareKind: SHARE_KIND_GUARDIAN_SLOT,
-            guardianIdentity: state.oracleMeta.identityAddr,
-            slotId: slotDesc.slotId,
-            operatorEoa: slotDesc.operatorEoa,
-            recipientSecpPub64: slotDesc.secpPub64Bytes,
-            label: `Biometric Oracle Slot #${slotDesc.slotId}`,
-            encryptedEnvelope: env0,
-          };
-          extraTargets.push(state.oracleMeta.identityAddr);
-        } else {
-          const backupKp = deriveKeypairInfo(generatePrivateKeyHex());
-          const backupPub64 = hexToBytes(backupKp.uncompressedPubKey).slice(1, 65);
-          share0Spec = {
-            shareKind: SHARE_KIND_DIRECT_EOA,
-            guardianIdentity: ZERO_ADDR,
-            slotId: 0,
-            operatorEoa: backupKp.address,
-            recipientSecpPub64: backupPub64,
-            label: 'Hardware Guardian #1',
-            encryptedEnvelope: wrapSecretForRecipientSecp(vss.shares[0].plainShare128, backupPub64, GUARDIAN_SHARE_WRAP_TAG),
-          };
-        }
-
-        const friendKp = deriveKeypairInfo(generatePrivateKeyHex());
-        const friendPub64 = hexToBytes(friendKp.uncompressedPubKey).slice(1, 65);
-        const env1 = wrapSecretForRecipientSecp(
-          vss.shares[1].plainShare128,
-          friendPub64,
-          GUARDIAN_SHARE_WRAP_TAG
-        );
-        state.lastColdGuardianBackupJson = {
-          protocol: 'SuperLexicon-Cold-Guardian-Share1-v1',
-          wardIdentity: idRec.identityAddr,
-          shareIdx: 1,
-          guardianAddress: friendKp.address,
-          guardianPrivateKey: friendKp.privateKey,
-          exportedAt: new Date().toISOString(),
-        };
-        const env2 = await encryptShareWithPassphrase(vss.shares[2].plainShare128, pass, idRec.identityAddr);
-
-        const sharesPacked = packConfiguredShamirShares([
-          share0Spec,
-          {
-            shareKind: SHARE_KIND_DIRECT_EOA,
-            guardianIdentity: ZERO_ADDR,
-            slotId: 0,
-            operatorEoa: friendKp.address,
-            recipientSecpPub64: friendPub64,
-            label: 'Cold Backup Guardian',
-            encryptedEnvelope: env1,
-          },
-          {
-            shareKind: SHARE_KIND_SELF_PASSPHRASE,
-            guardianIdentity: ZERO_ADDR,
-            slotId: 0,
-            operatorEoa: ZERO_ADDR,
-            recipientSecpPub64: new Uint8Array(64),
-            label: 'Self Passphrase (AES-256-GCM)',
-            encryptedEnvelope: env2,
-          },
-        ]);
-
-        await sendSignedChecked(
-          rpcUrl,
-          nonceQueue,
-          wallet,
-          wallet.keypair.privateKey,
-          idRec.identityAddr,
-          IdentityV4RecoveryAbi.configureShamirRecovery(2, timelock, vss.vssCommitsPacked, sharesPacked),
-          extraTargets,
-          'configureShamirRecovery(2-of-3)',
-          7_500_000n
-        );
-        setStatus(`✓ 2-of-3 Pedersen-VSS Shamir Recovery active — download Cold Guardian Key (#1) for offline backup!`);
-        await refresh();
-      } catch (err) {
-        setStatus(`⚠ ${err?.message || err}`);
-      } finally {
-        state.busy = false;
-        requestRender();
-      }
-    });
-
-    modalRoot.querySelector('#slxSecDownloadColdGuardBtn')?.addEventListener('click', () => {
-      if (!state.lastColdGuardianBackupJson) return;
-      const blob = new Blob([JSON.stringify(state.lastColdGuardianBackupJson, null, 2)], {
-        type: 'application/json',
-      });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `superlexicon-cold-guardian-share1-${truncAddr4(state.lastColdGuardianBackupJson.wardIdentity)}.json`;
-      a.click();
-      URL.revokeObjectURL(a.href);
-    });
-
-    modalRoot.querySelector('#slxSecVetoBtn')?.addEventListener('click', async () => {
-      const idRec = wallet.getIdentityRecord?.();
-      if (!idRec?.identityAddr || state.busy) return;
-      state.busy = true;
-      setStatus('⏳ Broadcasting owner cancelRecovery() veto…');
-      requestRender();
-      try {
-        await sendSignedChecked(
-          getRpcUrl(),
-          nonceQueue,
-          wallet,
-          wallet.keypair.privateKey,
-          idRec.identityAddr,
-          IdentityV4RecoveryAbi.cancelRecovery(),
-          [idRec.identityAddr],
-          'cancelRecovery'
-        );
-        setStatus('🛑 Unauthorized recovery session cancelled on-chain!');
-        await refresh();
-      } catch (err) {
-        setStatus(`⚠ ${err?.message || err}`);
-      } finally {
-        state.busy = false;
-        requestRender();
-      }
-    });
-
-    modalRoot.querySelector('#slxSecRunRecoveryBtn')?.addEventListener('click', async () => {
-      const wardAddr = String(modalRoot.querySelector('#slxSecRecIdAddr')?.value || '').trim().toLowerCase();
-      const pass = String(modalRoot.querySelector('#slxSecRecPass')?.value || '').trim();
-      if (!/^0x[0-9a-f]{40}$/.test(wardAddr) || !pass || state.busy) {
-        setStatus('⚠ Enter both the Ward Identity HFS address (0x…) and your Recovery Passphrase.');
-        requestRender();
-        return;
-      }
-      state.recoverTargetAddr = wardAddr;
-      state.busy = true;
-      requestRender();
-      try {
-        const rpcUrl = getRpcUrl();
-        // If current keypair is ALREADY an active owner of `wardAddr`, auto-generate a fresh replacement device keypair!
-        const devHexPre = await slxNodeRpc(rpcUrl, 'eth_call', [
-          { to: wardAddr, data: IdentityV4RecoveryAbi.getOwnerDevices() },
-          'latest',
-        ]);
-        const curDevs = decodeOwnerDevicesHex(devHexPre);
-        if (curDevs.some((d) => d.status === DEV_STATUS_ACTIVE && d.eoa === wallet.keypair.address.toLowerCase())) {
-          setStatus('⏳ Generating fresh Replacement Device keypair to demonstrate full lost-device recovery…');
-          requestRender();
-          wallet.generateNewKeypair();
-        }
-
-        const newDevPriv = wallet.keypair.privateKey;
-        const sessKeys = deriveRecoverySessionKeypair(newDevPriv, wardAddr);
-
-        setStatus(`⏳ [1/4] Initiating $0-gas recovery session onto fresh device ${shortHex(sessKeys.eoa)}…`);
-        requestRender();
-        await sendSignedChecked(
-          rpcUrl,
-          nonceQueue,
-          wallet,
-          newDevPriv,
-          wardAddr,
-          IdentityV4RecoveryAbi.initiateRecovery(
-            sessKeys.eoa,
-            sessKeys.secpPub64Bytes,
-            sessKeys.edPub32Hex,
-            'Recovered Browser Device'
-          ),
-          [wardAddr],
-          'initiateRecovery'
-        );
-
-        const stHex1 = await slxNodeRpc(rpcUrl, 'eth_call', [
-          { to: wardAddr, data: IdentityV4RecoveryAbi.getRecoveryState() },
-          'latest',
-        ]);
-        const rs1 = decodeRecoveryStateHex(stHex1);
-        const sessId = rs1.session?.sessionId;
-        if (!sessId) throw new Error('Recovery session failed to initialize');
-
-        // Factor 1: Stateless Biometric `[SIM-BOT]` Oracle reads share from `wardAddr` HFS & submits blinded proof
-        setStatus(`⏳ [2/4] Stateless Biometric Oracle verifying selfie+OTP & submitting 416B blinded share…`);
-        requestRender();
-        const oracleShare = rs1.shares.find((s) => s.shareKind === SHARE_KIND_GUARDIAN_SLOT);
-        const slotKeyObj = state.oracleMeta?.slots?.find(
-          (sl) => sl.operatorEoa?.toLowerCase() === oracleShare?.operatorEoa?.toLowerCase()
-        );
-        if (!oracleShare || !slotKeyObj?.privateKey) {
-          throw new Error('Biometric Oracle SIM-BOT slot key not available in manifest for demo');
-        }
-        const oracleSub = await buildStatelessOracleRecoverySubmission(rpcUrl, slotKeyObj.privateKey, wardAddr);
-        await sendSignedChecked(
-          rpcUrl,
-          nonceQueue,
-          null,
-          slotKeyObj.privateKey,
-          wardAddr,
-          oracleSub.calldataHex,
-          [wardAddr],
-          `oracleSubmitRecoveryShare(#${oracleSub.shareIdx})`
-        );
-
-        // Factor 2: Decrypt Passphrase Share locally & submit 416B blinded proof
-        setStatus(`⏳ [3/4] Decrypting Passphrase share locally & submitting 2nd 416B Pedersen-VSS proof…`);
-        requestRender();
-        const passShare = rs1.shares.find((s) => s.shareKind === SHARE_KIND_SELF_PASSPHRASE);
-        if (!passShare) throw new Error('No Self-Passphrase share configured on this Identity');
-        const plainPassShare128 = await decryptShareWithPassphrase(passShare.envelopeBytes, pass, wardAddr);
-        const passProof = proveBlindedRecoveryShare({
-          identityAddr: wardAddr,
-          sessionId: sessId,
-          shareIdx: passShare.shareIdx,
-          newOwnerEoa: sessKeys.eoa,
-          newDeviceEdPub32: sessKeys.edPub32Bytes,
-          p0Bytes: passShare.p0Bytes,
-          p1Bytes: passShare.p1Bytes,
-          plainShare128: plainPassShare128,
-        });
-        await sendSignedChecked(
-          rpcUrl,
-          nonceQueue,
-          wallet,
-          newDevPriv,
-          wardAddr,
-          IdentityV4RecoveryAbi.submitRecoveryShare(sessId, passShare.shareIdx, passProof.proofBytes),
-          [wardAddr],
-          `submitRecoveryShare(#${passShare.shareIdx})`
-        );
-
-        // Read blinded shares back, unblind & Lagrange-interpolate 256-bit `masterSeedBytes32` in local RAM!
-        const stHex2 = await slxNodeRpc(rpcUrl, 'eth_call', [
-          { to: wardAddr, data: IdentityV4RecoveryAbi.getRecoveryState() },
-          'latest',
-        ]);
-        const rs2 = decodeRecoveryStateHex(stHex2);
-        const { masterSeedBytes32 } = unblindAndRecoverMasterSeed({
-          identityAddr: wardAddr,
-          sessionId: sessId,
-          newDeviceEdSecretScalar: sessKeys.edSecretScalar,
-          newDeviceEdPub32: sessKeys.edPub32Bytes,
-          threshold: rs2.threshold,
-          submittedShares: rs2.shares,
-        });
-
-        // Wait for timelock blocks if needed
-        const unlockBlk = rs2.session?.unlockBlock || 0;
-        for (let waitIter = 0; waitIter < 20; waitIter++) {
-          const bHex = await slxNodeRpc(rpcUrl, 'eth_blockNumber', []);
-          const curB = Number(BigInt(bHex || '0x0'));
-          if (curB >= unlockBlk) break;
-          setStatus(`⏳ [4/4] Seed reconstructed in RAM! Waiting for security timelock Blk #${curB} → #${unlockBlk}…`);
-          requestRender();
-          await new Promise((r) => setTimeout(r, 1200));
-        }
-
-        const wrappedForReplacement = wrapMasterSeedForDevice(masterSeedBytes32, sessKeys.secpPub64Bytes);
-        await sendSignedChecked(
-          rpcUrl,
-          nonceQueue,
-          wallet,
-          newDevPriv,
-          wardAddr,
-          IdentityV4RecoveryAbi.finalizeRecovery(sessId, true, wrappedForReplacement),
-          [wardAddr],
-          'finalizeRecovery'
-        );
-
-        const bound = await wallet.bindExistingMultiDeviceIdentity(wardAddr, { rpcUrl });
-        setStatus(
-          `🎉 Recovered "${bound.nickname}" (${shortHex(wardAddr)}) onto ${shortHex(sessKeys.eoa)} with zero key leakage!`
-        );
-        if (onWalletSwitch) await onWalletSwitch(wallet.keypair);
-        await refresh();
       } catch (err) {
         setStatus(`⚠ ${err?.message || err}`);
       } finally {

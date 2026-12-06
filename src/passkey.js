@@ -768,32 +768,6 @@ export function computePasskeyExecChallenge32({
   );
 }
 
-export function computePasskeyAddChallenge32({
-  chainUuid,
-  identityAddr,
-  passkeyNonce,
-  newPasskeyDesc,
-  newDelegateAddr = ZERO_ADDR,
-  sealedE2eeBytes = new Uint8Array(0),
-}) {
-  const cid16 = chainUuid instanceof Uint8Array && chainUuid.length === 16 ? chainUuid : parseChainUuid(chainUuid);
-  const id20 = hexToBytes(identityAddr).slice(-20);
-  const del20 = hexToBytes(newDelegateAddr || ZERO_ADDR).slice(-20);
-  const descBytes = newPasskeyDesc instanceof Uint8Array ? newPasskeyDesc : hexToBytes(newPasskeyDesc);
-  const sealBytes = sealedE2eeBytes instanceof Uint8Array ? sealedE2eeBytes : hexToBytes(sealedE2eeBytes);
-  return sha256Bytes(
-    concatBytes(
-      utf8ToBytes('SLX_PASSKEY_ADD_1'),
-      cid16,
-      id20,
-      u64BEBytes(BigInt(passkeyNonce)),
-      keccak256Bytes(descBytes),
-      del20,
-      keccak256Bytes(sealBytes)
-    )
-  );
-}
-
 export function computePasskeySealChallenge32({
   chainUuid,
   identityAddr,
@@ -831,38 +805,6 @@ export function computePasskeyLoginChallenge32({
       del20,
       new Uint8Array([allowed ? 1 : 0]),
       u64BEBytes(BigInt(expiryBlock))
-    )
-  );
-}
-
-export function computePasskeyRemoveChallenge32({
-  chainUuid,
-  identityAddr,
-  passkeyNonce,
-  targetSlotIdx,
-  revokeDelegateAddr = ZERO_ADDR,
-  newSecp64Bytes = new Uint8Array(0),
-  newEd32Hex = ZERO_BYTES32,
-  rewrappedSlotsPacked = new Uint8Array(0),
-}) {
-  const cid16 = chainUuid instanceof Uint8Array && chainUuid.length === 16 ? chainUuid : parseChainUuid(chainUuid);
-  const id20 = hexToBytes(identityAddr).slice(-20);
-  const rev20 = hexToBytes(revokeDelegateAddr || ZERO_ADDR).slice(-20);
-  const secp = newSecp64Bytes instanceof Uint8Array ? newSecp64Bytes : hexToBytes(newSecp64Bytes);
-  const ed32 = hexToBytes(newEd32Hex || ZERO_BYTES32).slice(0, 32);
-  const wrap =
-    rewrappedSlotsPacked instanceof Uint8Array ? rewrappedSlotsPacked : hexToBytes(rewrappedSlotsPacked);
-  return sha256Bytes(
-    concatBytes(
-      utf8ToBytes('SLX_PASSKEY_REMOVE_1'),
-      cid16,
-      id20,
-      u64BEBytes(BigInt(passkeyNonce)),
-      u64BEBytes(BigInt(targetSlotIdx)),
-      rev20,
-      keccak256Bytes(secp),
-      ed32,
-      keccak256Bytes(wrap)
     )
   );
 }
@@ -1184,58 +1126,10 @@ export function decodePasskeyPairingAnnouncedLog(log) {
 }
 
 export const IdentityPasskeyAbi = {
-  initializeWithPasskey(
-    sessionDelegate,
-    handle,
-    nickname,
-    secpPub64Bytes,
-    edPub32Hex,
-    fullName,
-    billingAddr,
-    shippingAddr,
-    passkeyDescBytes
-  ) {
-    return encodeAbi(
-      'initializeWithPasskey(address,string,string,bytes,bytes32,string,string,string,bytes)',
-      [
-        ['address', sessionDelegate || ZERO_ADDR],
-        ['string', handle],
-        ['string', nickname],
-        ['bytes', secpPub64Bytes],
-        ['bytes32', edPub32Hex],
-        ['string', fullName || ''],
-        ['string', billingAddr || ''],
-        ['string', shippingAddr || ''],
-        ['bytes', passkeyDescBytes],
-      ]
-    );
-  },
-  enrollFirstPasskey(passkeyDescBytes) {
-    return encodeAbi('enrollFirstPasskey(bytes)', [['bytes', passkeyDescBytes]]);
-  },
   announcePasskeyPairing(passkeyDescBytes, ek1600Bytes) {
     return encodeAbi('announcePasskeyPairing(bytes,bytes)', [
       ['bytes', passkeyDescBytes],
       ['bytes', ek1600Bytes],
-    ]);
-  },
-  addPasskeyWithAssertion(
-    authSlotIdx,
-    newPasskeyDescBytes,
-    newDelegateAddr,
-    sealedE2eeBytes,
-    authData,
-    clientDataJson,
-    sig64
-  ) {
-    return encodeAbi('addPasskeyWithAssertion(uint64,bytes,address,bytes,bytes,bytes,bytes)', [
-      ['uint64', authSlotIdx],
-      ['bytes', newPasskeyDescBytes],
-      ['address', newDelegateAddr || ZERO_ADDR],
-      ['bytes', sealedE2eeBytes || new Uint8Array(0)],
-      ['bytes', authData],
-      ['bytes', clientDataJson],
-      ['bytes', sig64],
     ]);
   },
   sealPasskeyPrfBackup(slotIdx, prfWrapped60, authData, clientDataJson, sig64) {
@@ -1263,32 +1157,6 @@ export const IdentityPasskeyAbi = {
         ['address', sessionDelegateAddr],
         ['bool', Boolean(allowed)],
         ['uint64', expiryBlock],
-        ['bytes', authData],
-        ['bytes', clientDataJson],
-        ['bytes', sig64],
-      ]
-    );
-  },
-  removePasskeyWithAssertion(
-    authSlotIdx,
-    targetSlotIdx,
-    revokeDelegateAddr,
-    newSecp64,
-    newEd32Hex,
-    rewrappedSlotsPacked,
-    authData,
-    clientDataJson,
-    sig64
-  ) {
-    return encodeAbi(
-      'removePasskeyWithAssertion(uint64,uint64,address,bytes,bytes32,bytes,bytes,bytes,bytes)',
-      [
-        ['uint64', authSlotIdx],
-        ['uint64', targetSlotIdx],
-        ['address', revokeDelegateAddr || ZERO_ADDR],
-        ['bytes', newSecp64 || new Uint8Array(0)],
-        ['bytes32', newEd32Hex || ZERO_BYTES32],
-        ['bytes', rewrappedSlotsPacked || new Uint8Array(0)],
         ['bytes', authData],
         ['bytes', clientDataJson],
         ['bytes', sig64],
@@ -1366,16 +1234,6 @@ export const IdentityPasskeyAbi = {
       ['bytes', passkeyDescBytes],
       ['address', masterAddr],
       ['bytes', masterWrapped60 || new Uint8Array(0)],
-    ]);
-  },
-  setInitialMasterKey(masterAddr, masterWrapped60, authSlotIdx, authData, clientDataJson, sig64) {
-    return encodeAbi('setInitialMasterKey(address,bytes,uint64,bytes,bytes,bytes)', [
-      ['address', masterAddr],
-      ['bytes', masterWrapped60 || new Uint8Array(0)],
-      ['uint64', authSlotIdx],
-      ['bytes', authData],
-      ['bytes', clientDataJson],
-      ['bytes', sig64],
     ]);
   },
   addPasskeyDual(
@@ -1645,31 +1503,6 @@ export async function unwrapE2eeMasterSeedWithMasterKey(
   } catch {
     return null;
   }
-}
-
-export function computeSetInitialMasterChallenge32({
-  chainUuid,
-  identityAddr,
-  passkeyNonce,
-  masterAddr,
-  masterWrapped60 = new Uint8Array(0),
-}) {
-  const cid16 =
-    chainUuid instanceof Uint8Array && chainUuid.length === 16 ? chainUuid : parseChainUuid(chainUuid);
-  const id20 = hexToBytes(identityAddr).slice(-20);
-  const m20 = hexToBytes(masterAddr).slice(-20);
-  const wrapBytes =
-    masterWrapped60 instanceof Uint8Array ? masterWrapped60 : hexToBytes(masterWrapped60);
-  return sha256Bytes(
-    concatBytes(
-      utf8ToBytes('SLX_PASSKEY_INIT_MK1'),
-      cid16,
-      id20,
-      u64BEBytes(BigInt(passkeyNonce)),
-      m20,
-      keccak256Bytes(wrapBytes)
-    )
-  );
 }
 
 export function computePasskeyAddDualChallenge32({

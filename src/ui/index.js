@@ -993,13 +993,13 @@ export function mountSlxWalletHeader({
 
         <div class="slx-modal-tabs">
           <button type="button" class="slx-tab-btn ${activeTab === 'wallet' ? 'active' : ''}" data-slx-tab="wallet">
-            🪪 Identity &amp; Keypair
+            🪪 Identity &amp; Profile
           </button>
           <button type="button" class="slx-tab-btn ${activeTab === 'holdings' ? 'active' : ''}" data-slx-tab="holdings">
             💼 Holdings &amp; Contracts${activeHoldingsCount > 0 ? ` (${activeHoldingsCount})` : ''}
           </button>
           <button type="button" class="slx-tab-btn ${activeTab === 'security' ? 'active' : ''}" data-slx-tab="security">
-            📱 Devices &amp; Shamir Recovery
+            🔐 Passkeys &amp; Recovery
           </button>
           <button type="button" class="slx-tab-btn ${activeTab === 'whitelist' ? 'active' : ''}" data-slx-tab="whitelist">
             🛡️ HFS Whitelist &amp; Spam${wlSpam.length ? ` (${wlSpam.length}⚠️)` : wlValid.length ? ` (${wlValid.length})` : ''}
@@ -1087,43 +1087,33 @@ export function mountSlxWalletHeader({
 
             <div class="slx-panel-box">
               <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
-                <strong style="color:#6ee7b7;font-size:0.82rem;">Active Connected <code>secp256k1</code> Keypair (${kp.source === 'imported' ? 'Imported Key' : 'Generated Key'})</strong>
+                <div>
+                  <strong style="color:#6ee7b7;font-size:0.82rem;">🔐 Hardware Passkey Custody &amp; Browser <code>SessionDelegate</code></strong>
+                  <div style="font-size:0.69rem;color:#94a3b8;margin-top:2px;">
+                    Root custody lives in your Hardware Passkeys + Option A Master Key (never stored as a hot browser wallet). This browser signs zero-gas transactions via its disposable <code>SessionDelegate</code> key.
+                  </div>
+                </div>
                 <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
-                  <button type="button" class="slx-mini-btn emerald" id="slxBtnGenNew">⚡ Generate New Keypair</button>
-                  <button type="button" class="slx-mini-btn sky" id="slxBtnExportJson">⬇ Download .json Keyfile</button>
+                  <button type="button" class="slx-mini-btn emerald" data-slx-tab="security">🔐 Manage Passkeys &amp; Video Selfie</button>
+                  <button type="button" class="slx-mini-btn" id="slxBtnGenNew" title="Sign out of this browser by rotating its disposable SessionDelegate">🔄 Sign Out / Reset Session</button>
                 </div>
               </div>
 
               <div class="slx-kv-row">
-                <span class="slx-kv-label">Account EOA Address (Truncated Tag: <code>${truncAddr4(kp.address)}</code>)</span>
+                <span class="slx-kv-label">Active Browser <code>SessionDelegate</code> EOA (<code>${truncAddr4(kp.address)}</code>)</span>
                 <div class="slx-kv-val">
-                  <span style="color:#6ee7b7;font-weight:700;">${kp.address}</span>
+                  <span style="color:#7dd3fc;font-weight:700;">${kp.address}</span>
                   <button type="button" class="slx-mini-btn" data-copy="${kp.address}">Copy</button>
                 </div>
               </div>
 
-              <div class="slx-kv-row">
-                <span class="slx-kv-label">Private Key (32-Byte Hex — Signs EIP-155 RLP Transactions Locally)</span>
-                <div class="slx-kv-val">
-                  <span style="color:${privRevealed ? '#fcd34d' : '#64748b'};">${privRevealed ? kp.privateKey : '0x••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••'}</span>
-                  <div style="display:flex;gap:0.35rem;">
-                    <button type="button" class="slx-mini-btn" id="slxBtnTogglePriv">${privRevealed ? '🙈 Hide' : '👁 Reveal'}</button>
-                    <button type="button" class="slx-mini-btn" data-copy="${kp.privateKey}">Copy</button>
-                  </div>
+              <details style="margin-top:0.2rem;padding-top:0.35rem;border-top:1px solid rgba(71,85,105,0.3);">
+                <summary style="cursor:pointer;font-size:0.68rem;color:#64748b;user-select:none;">🔧 Headless / Developer Session Key Override (Non-HTTPS LAN Testing)</summary>
+                <div style="display:flex;gap:0.45rem;flex-wrap:wrap;margin-top:0.42rem;">
+                  <input id="slxImportPrivInput" type="password" class="slx-input-field" placeholder="Paste 0x… headless bot or session key" />
+                  <button type="button" class="slx-mini-btn" id="slxBtnImportKey">Load Session Key</button>
                 </div>
-              </div>
-            </div>
-
-            <div class="slx-panel-box">
-              <strong style="color:#7dd3fc;font-size:0.82rem;">📥 Connect / Import Existing Keypair</strong>
-              <div style="display:flex;gap:0.45rem;flex-wrap:wrap;margin-top:0.2rem;">
-                <input id="slxImportPrivInput" type="password" class="slx-input-field" placeholder="Paste 0x... 32-byte private key or JSON" />
-                <button type="button" class="slx-mini-btn emerald" id="slxBtnImportKey">Connect Keypair</button>
-                <label class="slx-mini-btn" style="cursor:pointer;">
-                  📂 Load .json
-                  <input id="slxImportFileInput" type="file" accept=".json,application/json" style="display:none;" />
-                </label>
-              </div>
+              </details>
             </div>
           `
               : activeTab === 'whitelist'
@@ -1348,10 +1338,6 @@ export function mountSlxWalletHeader({
         }
       });
     });
-    modal.querySelector('#slxBtnTogglePriv')?.addEventListener('click', () => {
-      privRevealed = !privRevealed;
-      renderModal();
-    });
     modal.querySelector('#slxEditSameAsBillChk')?.addEventListener('change', (ev) => {
       const chk = ev.currentTarget;
       const billInp = modal.querySelector('#slxEditBillingInput');
@@ -1403,31 +1389,8 @@ export function mountSlxWalletHeader({
     });
     modal.querySelector('#slxBtnGenNew')?.addEventListener('click', async () => {
       const next = wallet.generateNewKeypair();
-      privRevealed = false;
       modal.classList.remove('is-open');
       if (onWalletSwitch) await onWalletSwitch(next);
-    });
-    modal.querySelector('#slxBtnExportJson')?.addEventListener('click', () => {
-      const payload = JSON.stringify(
-        {
-          protocol: 'SuperLexicon-HFS-Wallet-v1',
-          address: kp.address,
-          compressedPublicKey: kp.compressedPubKey,
-          privateKey: kp.privateKey,
-          identity: wallet.getIdentityRecord(),
-          exportedAt: new Date().toISOString(),
-        },
-        null,
-        2
-      );
-      const blob = new Blob([payload], { type: 'application/json' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `superlexicon-keypair-${truncAddr4(kp.address)}.json`;
-      a.click();
-      URL.revokeObjectURL(a.href);
-      statusBanner = `Downloaded keyfile for ${kp.address}`;
-      renderModal();
     });
     modal.querySelector('#slxBtnImportKey')?.addEventListener('click', async () => {
       const inp = modal.querySelector('#slxImportPrivInput');
@@ -1435,37 +1398,13 @@ export function mountSlxWalletHeader({
         const imported = wallet.importPrivateKey(inp?.value || '');
         const verified = await wallet.resolveVerifiedIdentity?.(cachedRpc, { force: true }).catch(() => null);
         statusBanner = verified
-          ? `Connected imported keypair ${shortHex(imported.address)} (Identity HFS ${shortHex(verified.identityAddr)} verified on-chain)`
-          : `Connected imported keypair ${shortHex(imported.address)} — no Identity HFS deployed on this chain yet`;
+          ? `Loaded session key ${shortHex(imported.address)} (Identity HFS ${shortHex(verified.identityAddr)} verified on-chain)`
+          : `Loaded session key ${shortHex(imported.address)} — no Identity HFS deployed on this chain yet`;
         if (onWalletSwitch) await onWalletSwitch(imported);
         holdingsCtrl.refresh({ force: true });
         renderModal();
       } catch (err) {
         statusBanner = `⚠ ${err.message || 'Invalid private key'}`;
-        renderModal();
-      }
-    });
-    modal.querySelector('#slxImportFileInput')?.addEventListener('change', async (ev) => {
-      const file = ev.target.files?.[0];
-      if (!file) return;
-      try {
-        const txt = await file.text();
-        const parsedJson = txt.trim().startsWith('{') ? JSON.parse(txt) : null;
-        const imported = wallet.importPrivateKey(txt);
-        if (parsedJson?.identity?.identityAddr) {
-          wallet.saveIdentityRecord(parsedJson.identity, imported.address);
-        }
-        const verified = await wallet.resolveVerifiedIdentity?.(cachedRpc, { force: true }).catch(() => null);
-        statusBanner = verified
-          ? `Loaded keyfile ${shortHex(imported.address)} (Identity HFS ${shortHex(verified.identityAddr)} verified on-chain)`
-          : parsedJson?.identity?.identityAddr
-            ? `Loaded keyfile ${shortHex(imported.address)} — previous Identity HFS (${shortHex(parsedJson.identity.identityAddr)}) is not deployed on this chain`
-            : `Loaded keyfile: ${imported.address}`;
-        if (onWalletSwitch) await onWalletSwitch(imported);
-        holdingsCtrl.refresh({ force: true });
-        renderModal();
-      } catch (err) {
-        statusBanner = `⚠ ${err.message || 'Invalid keyfile JSON'}`;
         renderModal();
       }
     });

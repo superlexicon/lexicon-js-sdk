@@ -858,35 +858,16 @@ export function computeNoirIndictmentDelta0(
 export function proveNoirIndictmentBlind(params: Record<string, any>): Uint8Array;
 export function decodeNoirCaseState(rawHexOrBytes: string | Uint8Array): any;
 
-// Multi-Device Identity v4, N-Capped Keychain & Pedersen-VSS Shamir Recovery (`./recovery.js`)
-export const DEV_STATUS_ACTIVE: number;
-export const DEV_STATUS_REVOKED: number;
-export const SLOT_STATUS_ACTIVE: number;
-export const SLOT_STATUS_SEALED_FULL: number;
-export const SLOT_STATUS_RETIRED: number;
-export const SHARE_KIND_GUARDIAN_SLOT: number;
-export const SHARE_KIND_DIRECT_EOA: number;
-export const SHARE_KIND_SELF_PASSPHRASE: number;
-export const REC_STATUS_NONE: number;
-export const REC_STATUS_COLLECTING: number;
-export const REC_STATUS_TIMELOCKED: number;
-export const REC_STATUS_FINALIZED: number;
-export const REC_STATUS_CANCELLED: number;
-export const DEVICE_SEED_WRAP_TAG: string;
-export const GUARDIAN_SHARE_WRAP_TAG: string;
-
+// Identity E2EE Master Encryption Seed & Local Paired Seed Resolution (`./recovery.js`)
 export function deriveIdentityMasterSeedBytes32(
   creatorPrivateKeyHex: string,
   identityAddrHex: string
 ): Uint8Array;
-export function wrapMasterSeedForDevice(
-  masterSeedBytes32: string | Uint8Array,
-  deviceSecpPub64: string | Uint8Array
-): Uint8Array;
-export function unwrapMasterSeedWithDeviceKey(
-  wrappedSeedEnvelope: string | Uint8Array,
-  devicePrivateKeyHex: string
-): Uint8Array | null;
+export function saveLocalPairedMasterSeed(
+  identityAddrHex: string,
+  masterSeedHex: string | Uint8Array
+): void;
+export function loadLocalPairedMasterSeed(identityAddrHex: string): string | null;
 export function resolveIdentityEncryptionKeys(
   rpcUrl: string,
   devicePrivateKeyHex: string,
@@ -905,50 +886,6 @@ export function resolveIdentityEncryptionKeys(
   deviceSecpPub64Bytes: Uint8Array;
   unwrappedFromDeviceRing: boolean;
 }>;
-export function encryptShareWithPassphrase(
-  plainShare128: string | Uint8Array,
-  passphrase: string,
-  identityAddrHex: string
-): Promise<Uint8Array>;
-export function decryptShareWithPassphrase(
-  envelopeInput: string | Uint8Array,
-  passphrase: string,
-  identityAddrHex: string
-): Promise<Uint8Array>;
-export function splitSecretPedersenVss(
-  secretBytes32: string | Uint8Array,
-  threshold?: number,
-  shareCount?: number
-): {
-  threshold: number;
-  shareCount: number;
-  vssCommitsPacked: Uint8Array;
-  vssCommitsHex: string;
-  shares: any[];
-};
-export function packConfiguredShamirShares(shareSpecs: Record<string, any>[]): Uint8Array;
-export function proveBlindedRecoveryShare(params: Record<string, any>): {
-  proofBytes: Uint8Array;
-  proofHex: string;
-};
-export function unblindAndRecoverMasterSeed(params: Record<string, any>): {
-  masterSeedBytes32: Uint8Array;
-  masterSeedHex: string;
-};
-export function deriveRecoverySessionKeypair(
-  newDevicePrivateKeyHex: string,
-  identityAddrHex: string
-): Record<string, any>;
-export function buildStatelessOracleRecoverySubmission(
-  rpcUrl: string,
-  oracleSlotPrivateKeyHex: string,
-  wardIdentityAddr: string
-): Promise<Record<string, any>>;
-export const IdentityV4RecoveryAbi: Record<string, (...args: any[]) => string>;
-export function decodeOwnerDevicesHex(hex: string): any[];
-export function decodeGuardianSlotDescriptorHex(hex: string): Record<string, any> | null;
-export function decodeGuardianKeychainHex(hex: string): any[];
-export function decodeRecoveryStateHex(hex: string): Record<string, any>;
 
 // Sovereign ECIES + AES-256-GCM Multi-Topic Channels (`./ecies_messaging.js`)
 export const ECIES_CHANNEL_KEY_WRAP_TAG: string;

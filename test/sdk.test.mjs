@@ -77,15 +77,9 @@ import {
   randomEdScalar,
   buildConfidentialPayableBatchTx,
   deriveIdentityMasterSeedBytes32,
-  wrapMasterSeedForDevice,
-  unwrapMasterSeedWithDeviceKey,
-  encryptShareWithPassphrase,
-  decryptShareWithPassphrase,
-  splitSecretPedersenVss,
-  proveBlindedRecoveryShare,
-  unblindAndRecoverMasterSeed,
-  deriveRecoverySessionKeypair,
-  GUARDIAN_SHARE_WRAP_TAG,
+  saveLocalPairedMasterSeed,
+  loadLocalPairedMasterSeed,
+  resolveIdentityEncryptionKeys,
   computeCanonicalRosterHashes,
   generateChannelAesKey256,
   wrapChannelKeyForMembers,
@@ -645,100 +639,28 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
   assert.equal(decryptNoirWhisper(whisperPrf.slice(0, 64), s1.edSk), 6);
 }
 
-// 15. Multi-Device Seed Wrapping + 2-of-3 Lossless 256-Bit Pedersen-VSS Blinded Shamir Recovery
+// 15. Identity E2EE Master Seed Derivation & Local Paired Seed Resolution
 {
   const aliceId = '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
   const dev1Priv = generatePrivateKeyHex();
-  const dev2Kp = deriveKeypairInfo(generatePrivateKeyHex());
-  const dev2Pub64 = hexToBytes(dev2Kp.uncompressedPubKey).slice(1, 65);
-  const oracleSlotKp = deriveKeypairInfo(generatePrivateKeyHex());
-  const oracleSlotPub64 = hexToBytes(oracleSlotKp.uncompressedPubKey).slice(1, 65);
-
-  // Test full 256-bit secret with high bits >= 0xf8 (> ED25519_L!)
-  const full256Seed = hexToBytes('0xfefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeddccbbaa99887766554433221100ff');
-  const wrappedDev2 = wrapMasterSeedForDevice(full256Seed, dev2Pub64);
-  const unwrappedDev2 = unwrapMasterSeedWithDeviceKey(wrappedDev2, dev2Kp.privateKey);
-  assert.equal(bytesToHex(unwrappedDev2), bytesToHex(full256Seed));
+  const dev2Priv = generatePrivateKeyHex();
 
   const mSeed = deriveIdentityMasterSeedBytes32(dev1Priv, aliceId);
   assert.equal(mSeed.length, 32);
 
-  // Split 2-of-3: Share #0 = Oracle Slot ECIES, Share #1 = Friend, Share #2 = Passphrase AES-256-GCM
-  const vss = splitSecretPedersenVss(full256Seed, 2, 3);
-  assert.equal(vss.vssCommitsPacked.length, 128);
-  assert.equal(vss.shares.length, 3);
+  // Headless fallback before paired seed is sealed
+  const kHeadless = await resolveIdentityEncryptionKeys(null, dev1Priv, aliceId);
+  assert.equal(kHeadless.unwrappedFromDeviceRing, false);
 
-  const oracleEnv = wrapSecretForRecipientSecp(
-    vss.shares[0].plainShare128,
-    oracleSlotPub64,
-    GUARDIAN_SHARE_WRAP_TAG
-  );
-  const passEnv = await encryptShareWithPassphrase(
-    vss.shares[2].plainShare128,
-    'Sovereign-Horse-Battery-Staple-2026!',
-    aliceId
-  );
-  const passDecrypted = await decryptShareWithPassphrase(
-    passEnv,
-    'Sovereign-Horse-Battery-Staple-2026!',
-    aliceId
-  );
-  assert.equal(bytesToHex(passDecrypted), bytesToHex(vss.shares[2].plainShare128));
-  await assert.rejects(() =>
-    decryptShareWithPassphrase(passEnv, 'Wrong-Passphrase', aliceId)
-  );
-
-  // Replacement device initiates session #7 and unblinds shares #0 + #2 in local RAM!
-  const newDevPriv = generatePrivateKeyHex();
-  const newSessionKeys = deriveRecoverySessionKeypair(newDevPriv, aliceId);
-  const oracleSharePlain = unwrapSecretWithPrivKey(
-    oracleEnv,
-    oracleSlotKp.privateKey,
-    GUARDIAN_SHARE_WRAP_TAG
-  );
-  const p0 = proveBlindedRecoveryShare({
-    identityAddr: aliceId,
-    sessionId: 7,
-    shareIdx: 0,
-    newOwnerEoa: newSessionKeys.eoa,
-    newDeviceEdPub32: newSessionKeys.edPub32Bytes,
-    p0Bytes: vss.shares[0].p0Bytes,
-    p1Bytes: vss.shares[0].p1Bytes,
-    plainShare128: oracleSharePlain,
-  });
-  const p2 = proveBlindedRecoveryShare({
-    identityAddr: aliceId,
-    sessionId: 7,
-    shareIdx: 2,
-    newOwnerEoa: newSessionKeys.eoa,
-    newDeviceEdPub32: newSessionKeys.edPub32Bytes,
-    p0Bytes: vss.shares[2].p0Bytes,
-    p1Bytes: vss.shares[2].p1Bytes,
-    plainShare128: passDecrypted,
-  });
-  assert.equal(p0.proofBytes.length, 416);
-  assert.equal(p2.proofBytes.length, 416);
-
-  const toStored96 = (prf) => {
-    const out = new Uint8Array(96);
-    out.set(prf.slice(0, 32), 0); // R_i
-    out.set(prf.slice(64, 96), 32); // z_0
-    out.set(prf.slice(160, 192), 64); // z_1
-    return out;
-  };
-
-  const recovered = unblindAndRecoverMasterSeed({
-    identityAddr: aliceId,
-    sessionId: 7,
-    newDeviceEdSecretScalar: newSessionKeys.edSecretScalar,
-    newDeviceEdPub32: newSessionKeys.edPub32Bytes,
-    threshold: 2,
-    submittedShares: [
-      { shareIdx: 0, hasBlinded: true, blinded96Bytes: toStored96(p0.proofBytes) },
-      { shareIdx: 2, hasBlinded: true, blinded96Bytes: toStored96(p2.proofBytes) },
-    ],
-  });
-  assert.equal(bytesToHex(recovered.masterSeedBytes32), bytesToHex(full256Seed));
+  // Paired/recovered E2EE seed resolves identically across any SessionDelegate (`dev1Priv` vs `dev2Priv`)!
+  saveLocalPairedMasterSeed(aliceId, mSeed);
+  assert.equal(loadLocalPairedMasterSeed(aliceId), bytesToHex(mSeed, true));
+  const kDev1 = await resolveIdentityEncryptionKeys(null, dev1Priv, aliceId);
+  const kDev2 = await resolveIdentityEncryptionKeys(null, dev2Priv, aliceId);
+  assert.equal(kDev1.unwrappedFromDeviceRing, true);
+  assert.equal(kDev2.unwrappedFromDeviceRing, true);
+  assert.equal(kDev1.secpPub64Hex, kDev2.secpPub64Hex);
+  assert.equal(kDev1.edPub32Hex, kDev2.edPub32Hex);
 }
 
 // 16. ECIES Roster Deduplication + AES-256-GCM Topic Message AEAD & Key-Epoch Wrapping
@@ -2752,7 +2674,7 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
     packPasskeyInitDescriptor,
     unpackPasskeyInitDescriptor,
     computePasskeyExecChallenge32,
-    computePasskeyAddChallenge32,
+    computePasskeyAddDualChallenge32,
     computePasskeyLoginChallenge32,
     computeTreasuryUnlockChallenge32,
     computeTreasuryConfigChallenge32,
@@ -2927,7 +2849,7 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
     32
   );
   assert.equal(
-    computePasskeyAddChallenge32({
+    computePasskeyAddDualChallenge32({
       chainUuid: chainUuid16,
       identityAddr: aliceId,
       passkeyNonce: 3,
