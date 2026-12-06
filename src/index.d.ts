@@ -1080,3 +1080,111 @@ export class RideExchangeClient {
   ): Promise<{ txHash: string; receipt: any; identityAddr: string }>;
   triggerMatchBlock(wallet: SlxWalletManager): Promise<{ txHash: string; receipt: any }>;
 }
+
+// Post-Quantum E2EE Due Diligence Data Room HFS (diligence-vault)
+export const HFS_TYPE_DILIGENCE_VAULT: string;
+export const DILIGENCE_KEM_SECP_TAG: string;
+export const DILIGENCE_STATUS: Readonly<{
+  NONE: 0;
+  PENDING: 1;
+  GRANTED: 2;
+  REJECTED: 3;
+  REVOKED: 4;
+}>;
+export const DiligenceVaultAbi: Record<string, (...args: any[]) => string>;
+export function packInboxPublicKeys(opts: {
+  secpPub64Bytes: Uint8Array | string;
+  hybridKemEk1600?: Uint8Array | string | null;
+}): Uint8Array;
+export function unpackInboxPublicKeys(
+  packedInput: Uint8Array | string
+): { secpPub64Bytes: Uint8Array; hybridKemEk1600: Uint8Array | null } | null;
+export function sealDiligenceEnvelope(
+  plainBytes: Uint8Array | string,
+  recipientPubKeys: {
+    secpPub64Bytes?: Uint8Array | string | null;
+    hybridKemEk1600?: Uint8Array | string | null;
+  },
+  aadBytes: Uint8Array | string
+): Promise<Uint8Array>;
+export function openDiligenceEnvelope(
+  envelopeInput: Uint8Array | string,
+  identityKeys: Record<string, any>,
+  aadBytes: Uint8Array | string
+): Promise<Uint8Array | null>;
+export function deriveBootstrapCredentials(rawMasterCode: string): {
+  bootstrapPrivHex: string;
+  bootstrapVerifierAddr: string;
+  bootstrapAesKey32: Uint8Array;
+};
+export function encryptBootstrapMasterBundle(
+  rawMasterCode: string,
+  vaultAddr: string,
+  slidesCek32: Uint8Array,
+  inboxSeed32: Uint8Array
+): Promise<{ bootstrapVerifierAddr: string; bootstrapCiphertextBytes: Uint8Array }>;
+export function decryptBootstrapMasterBundle(
+  rawMasterCode: string,
+  vaultAddr: string,
+  bootCiphertextInput: Uint8Array | string
+): Promise<{ bootstrapPrivHex: string; slidesCek32: Uint8Array; inboxSeed32: Uint8Array }>;
+export function signBootstrapAdminClaim(
+  bootstrapPrivHex: string,
+  vaultAddr: string,
+  callerIdentityAddr: string,
+  newAdminSealBytes: Uint8Array
+): Uint8Array;
+export function decodeDiligenceVaultMetaHex(hex: string): Record<string, any> | null;
+export function decodeDiligenceRequestsSliceHex(hex: string): {
+  totalCount: number;
+  items: Array<Record<string, any>>;
+};
+export class DiligenceVaultClient {
+  vaultAddr: string;
+  hfsRegistryAddr: string;
+  readonly rpcUrl: string;
+  constructor(opts?: {
+    rpcUrlFn?: string | (() => string);
+    vaultAddr?: string;
+    hfsRegistryAddr?: string;
+  });
+  resolveAddress(): Promise<string>;
+  fetchIdentityOnChainPubKeys(
+    identityAddr: string
+  ): Promise<{ secpPub64Bytes: Uint8Array | null; hybridKemEk1600: Uint8Array | null }>;
+  executeViaIdentity(
+    wallet: SlxWalletManager,
+    innerCalldataHex: string,
+    fnLabel?: string
+  ): Promise<{ txHash: string; receipt: any; identityAddr: string }>;
+  inspectViewerAndAdminState(wallet?: SlxWalletManager | null): Promise<Record<string, any> | null>;
+  submitAccessRequest(
+    wallet: SlxWalletManager,
+    details?: { name?: string; firm?: string; email?: string; note?: string }
+  ): Promise<{ txHash: string; receipt: any; identityAddr: string }>;
+  claimBootstrapAdmin(
+    wallet: SlxWalletManager,
+    rawBootstrapCode: string
+  ): Promise<{ txHash: string; receipt: any; identityAddr: string }>;
+  fetchDecryptedRequests(
+    inboxKeys: Record<string, any> | null,
+    opts?: { offset?: number; limit?: number }
+  ): Promise<{ totalCount: number; requests: Array<Record<string, any>> }>;
+  grantViewerAccess(
+    wallet: SlxWalletManager,
+    opts: {
+      viewerIdentityAddr: string;
+      slidesCek32: Uint8Array;
+      expiresAtUnix?: number;
+      requesterSecpPub64Hex?: string;
+    }
+  ): Promise<{ txHash: string; receipt: any; identityAddr: string }>;
+  revokeViewerAccess(
+    wallet: SlxWalletManager,
+    viewerIdentityAddr: string
+  ): Promise<{ txHash: string; receipt: any; identityAddr: string }>;
+  rejectViewerRequest(
+    wallet: SlxWalletManager,
+    viewerIdentityAddr: string
+  ): Promise<{ txHash: string; receipt: any; identityAddr: string }>;
+}

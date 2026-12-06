@@ -38,3 +38,4 @@ export * from './lexi-world-cup.js';
 export * from './weather-insurance.js';
 export * from './super-oracle.js';
 export * from './domain-history.js';
+export * from './diligence-vault.js';

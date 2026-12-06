@@ -3286,5 +3286,75 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
   }
 }
 
-console.log('✅ @superlexicon/sdk unit test suite passed (33/33 test groups)!');
+// 34. DiligenceVault Post-Quantum ML-KEM-1024 / secp256k1 KEM-DEM Envelopes & Bootstrap Claim
+{
+  const {
+    generatePrivateKeyHex,
+    bytesToHex,
+    utf8ToBytes,
+    bytesToUtf8,
+    randomBytes,
+    deriveIdentityEncryptionKeys,
+    packInboxPublicKeys,
+    unpackInboxPublicKeys,
+    sealDiligenceEnvelope,
+    openDiligenceEnvelope,
+    buildViewerGrantAad,
+    encryptBootstrapMasterBundle,
+    decryptBootstrapMasterBundle,
+    signBootstrapAdminClaim,
+    recoverSecp256k1Eoa,
+    keccak256Bytes,
+    concatBytes,
+    hexToBytes,
+  } = await import('../src/index.js');
+
+  const vaultAddr = '0x7777777777777777777777777777777777777777';
+  const viewerAddr = '0x8888888888888888888888888888888888888888';
+  const viewerKeys = deriveIdentityEncryptionKeys(generatePrivateKeyHex(), viewerAddr);
+  const slidesCek32 = randomBytes(32);
+  const inboxSeed32 = randomBytes(32);
+
+  // 1. Post-quantum ML-KEM-1024 + X25519 envelope roundtrip + AAD tamper rejection
+  const packedInbox = packInboxPublicKeys(viewerKeys);
+  const unpackedInbox = unpackInboxPublicKeys(packedInbox);
+  assert.equal(unpackedInbox.hybridKemEk1600.length, 1600);
+  const grantAad = buildViewerGrantAad(vaultAddr, viewerAddr, 1, 1_900_000_000);
+  const pqEnv = await sealDiligenceEnvelope(slidesCek32, unpackedInbox, grantAad);
+  assert.equal(pqEnv[0], 2); // ENVELOPE_MODE_HYBRID_PQ
+  const pqOpened = await openDiligenceEnvelope(pqEnv, viewerKeys, grantAad);
+  assert.equal(bytesToHex(pqOpened, true), bytesToHex(slidesCek32, true));
+  // Wrong AAD (e.g. different Identity trying to transplant ciphertext) MUST fail!
+  const wrongAad = buildViewerGrantAad(vaultAddr, '0x9999999999999999999999999999999999999999', 1, 1_900_000_000);
+  assert.equal(await openDiligenceEnvelope(pqEnv, viewerKeys, wrongAad), null);
+
+  // 2. Classical secp256k1 ECDH fallback envelope roundtrip
+  const secpEnv = await sealDiligenceEnvelope(
+    utf8ToBytes('{"name":"Jane","firm":"Sequoia"}'),
+    { secpPub64Bytes: viewerKeys.secpPub64Bytes, hybridKemEk1600: null },
+    grantAad
+  );
+  assert.equal(secpEnv[0], 1); // ENVELOPE_MODE_SECP
+  const secpOpened = await openDiligenceEnvelope(secpEnv, viewerKeys, grantAad);
+  assert.equal(bytesToUtf8(secpOpened), '{"name":"Jane","firm":"Sequoia"}');
+
+  // 3. One-time bootstrap encryption + secp256k1 claim signature verification
+  const testCode = 'TEST-BOOT-CODE-1234';
+  const boot = await encryptBootstrapMasterBundle(testCode, vaultAddr, slidesCek32, inboxSeed32);
+  const decBoot = await decryptBootstrapMasterBundle(testCode, vaultAddr, boot.bootstrapCiphertextBytes);
+  assert.equal(bytesToHex(decBoot.slidesCek32, true), bytesToHex(slidesCek32, true));
+  assert.equal(bytesToHex(decBoot.inboxSeed32, true), bytesToHex(inboxSeed32, true));
+  const sig65 = signBootstrapAdminClaim(decBoot.bootstrapPrivHex, vaultAddr, viewerAddr, pqEnv);
+  const claimDig = keccak256Bytes(
+    concatBytes(
+      utf8ToBytes('SLX_DILIGENCE_CLAIM_V1:'),
+      hexToBytes(vaultAddr),
+      hexToBytes(viewerAddr),
+      keccak256Bytes(pqEnv)
+    )
+  );
+  assert.equal(recoverSecp256k1Eoa(claimDig, sig65).toLowerCase(), boot.bootstrapVerifierAddr);
+}
+
+console.log('✅ @superlexicon/sdk unit test suite passed (34/34 test groups)!');
 process.exit(0);

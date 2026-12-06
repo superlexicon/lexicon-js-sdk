@@ -49,6 +49,7 @@
     "./ifrs-valuation": "./src/ifrs-valuation.js",
     "./ifrs-human-gl": "./src/ifrs-human-gl.js",
     "./fleet-social": "./src/fleet-social.js",
+    "./diligence-vault": "./src/diligence-vault.js",
     "./ui": {
       "types": "./src/ui/index.d.ts",
       "default": "./src/ui/index.js"
