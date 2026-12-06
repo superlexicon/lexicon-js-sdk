@@ -336,22 +336,63 @@ export async function fetchBioOracleStatus(rpcUrl, identityAddr = '') {
 
 export async function requestBioGestureChallenge(
   rpcUrl,
-  { identityAddr = '', purpose = 'recover', ephemPkHex = '' } = {}
+  { identityAddr = '', purpose = 'recover', ephemPkHex = '', requestedBucket = null } = {}
 ) {
   const cleanQuery = String(identityAddr || '').trim();
+  const normPurpose = String(purpose || 'recover').trim().toLowerCase();
   const chainInfo = await slxResolveSubnetChainInfo(rpcUrl);
   const sessionKp = ephemPkHex ? null : generateBioSessionKeypair();
   const effEphemHex = ephemPkHex || sessionKp.ephemPkHex;
+  const effBucket =
+    requestedBucket !== null && requestedBucket !== undefined
+      ? Number(requestedBucket)
+      : Math.floor(Date.now() / 90_000);
+
   const resp = await slxNodeRpc(rpcUrl, 'slx_bioChallenge', [
     {
       identityAddr: cleanQuery,
-      purpose,
+      purpose: normPurpose,
       ephemPkHex: effEphemHex,
       chainUuid: chainInfo.chainUuid,
+      requestedBucket: effBucket,
     },
   ]);
+
+  const slots = Array.isArray(resp?.slots) ? resp.slots : [];
+  const byOtp = new Map();
+  for (const s of slots) {
+    if (!s?.ok || !s?.otp6 || s?.bucket === undefined || s?.bucket === null) continue;
+    const key = `${s.bucket}:${s.otp6}`;
+    if (!byOtp.has(key)) byOtp.set(key, []);
+    byOtp.get(key).push(s);
+  }
+
+  let bestGroup = [];
+  for (const grp of byOtp.values()) {
+    if (grp.length > bestGroup.length) bestGroup = grp;
+  }
+
+  const requiredSync = normPurpose === 'enroll' ? 3 : 2;
+  if (bestGroup.length < requiredSync) {
+    const slotDiag = slots
+      .map((s) => `Slot #${s?.slot ?? '?'}: ${s?.ok ? `OTP ${s.otp6} (b=${s.bucket})` : s?.error || 'offline'}`)
+      .join(' | ');
+    throw new Error(
+      normPurpose === 'enroll'
+        ? `Registration requires all 3/3 SuperOracles online with identical OTP (got ${bestGroup.length}/3 in sync — ${slotDiag})`
+        : `Recovery requires at least 2/3 SuperOracles in sync on OTP (got ${bestGroup.length}/3 — ${slotDiag})`
+    );
+  }
+
+  const canonical = bestGroup[0];
   return {
     ...resp,
+    bucket: canonical.bucket,
+    otp6: canonical.otp6,
+    gestures: canonical.gestures || resp.gestures,
+    extractSeconds: canonical.extractSeconds || resp.extractSeconds,
+    clipDurationSeconds: canonical.clipDurationSeconds || resp.clipDurationSeconds,
+    syncedOracleCount: bestGroup.length,
     chainUuid: chainInfo.chainUuid,
     ephemPkHex: effEphemHex,
     ...(sessionKp ? { ephemPrivHex: sessionKp.ephemPrivHex, ephemPub64Bytes: sessionKp.ephemPub64Bytes } : {}),
@@ -431,9 +472,9 @@ export async function enrollBioSelfieAcrossOracles({
       masterSig65Hex: bytesToHex(sig65, true),
     });
   }
-  if (slotEnvelopes.length < 2) {
+  if (slotEnvelopes.length < 3) {
     throw new Error(
-      `Need at least 2 online SuperOracle biometric nodes to enroll 2-of-3 shares (found ${slotEnvelopes.length}).`
+      `Video Selfie registration requires all 3/3 SuperOracle biometric nodes online with synchronized OTP (found ${slotEnvelopes.length}/3).`
     );
   }
 
@@ -454,12 +495,15 @@ export async function enrollBioSelfieAcrossOracles({
     },
   ]);
 
-  if (!submitResp?.ok || Number(submitResp.passedCount || 0) < 2) {
+  if (Number(submitResp?.passedCount || 0) < 3) {
     const errs = (submitResp?.slotResults || [])
       .filter((r) => !r?.ok && r?.error)
       .map((r) => `Slot #${r.slot ?? '?'}: ${r.error}`)
       .join(' | ');
-    throw new Error(errs || 'Video Selfie enrollment did not pass on at least 2 of 3 Oracles.');
+    throw new Error(
+      errs ||
+        `Video Selfie registration requires 3/3 Oracles to verify and store shares (passed ${submitResp?.passedCount || 0}/3) — retry so full 2-of-3 fault tolerance is guaranteed.`
+    );
   }
   onProgress?.({ phase: 'done', pct: 100 });
   return submitResp;

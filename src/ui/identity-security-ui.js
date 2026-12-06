@@ -682,7 +682,7 @@ export function createIdentitySecurityTabController({
           <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;padding:0.48rem 0.62rem;border-radius:0.48rem;background:#060d1b;border:1px solid rgba(56,189,248,0.35);">
             <div style="display:flex;flex-direction:column;gap:3px;">
               <div style="font-size:0.73rem;font-weight:700;color:#bae6fd;">
-                🧬 3-Node SuperOracle Video Selfie Vault (<code>redb + HNSW</code>): <strong style="color:${bioEnrolledCount >= 2 ? '#6ee7b7' : '#fde68a'};">${bioEnrolledCount}/3 Enrolled (2-of-3 Quorum)</strong>
+                🧬 3-Node SuperOracle Video Selfie Vault (<code>redb + HNSW</code>): <strong style="color:${bioEnrolledCount === 3 ? '#6ee7b7' : '#fde68a'};">${bioEnrolledCount === 3 ? '3/3 Enrolled (2-of-3 Recovery Ready)' : `${bioEnrolledCount}/3 Enrolled (3/3 Required to Register)`}</strong>
               </div>
               <div style="display:flex;gap:0.32rem;flex-wrap:wrap;font-family:monospace;font-size:0.63rem;">
                 ${[0, 1, 2]
@@ -698,7 +698,7 @@ export function createIdentitySecurityTabController({
               </div>
             </div>
             <button type="button" class="slx-mini-btn emerald" id="slxBioEnrollBtn" ${state.busy || !mInfo?.configured ? 'disabled' : ''}>
-              🎥 ${bioEnrolledCount >= 2 ? 'Re-Enroll Video Selfie' : 'Enroll Video Selfie (2-of-3)'}
+              🎥 ${bioEnrolledCount === 3 ? 'Re-Enroll Video Selfie (3/3)' : 'Enroll Video Selfie (3/3)'}
             </button>
           </div>
         `

@@ -3163,17 +3163,31 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
 
   const origFetch = globalThis.fetch;
   let mockSlotResults = [];
+  let mockChallengeSlots = [];
   globalThis.fetch = async (_url, init) => {
     const req = JSON.parse(init.body);
+    if (req.method === 'slx_chainInfo') {
+      return new Response(
+        JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { chainUuid: 'subnet-1', chainId: '0x539' } }),
+        { status: 200 }
+      );
+    }
+    if (req.method === 'slx_bioChallenge') {
+      return new Response(
+        JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { ok: true, slots: mockChallengeSlots } }),
+        { status: 200 }
+      );
+    }
     if (req.method === 'slx_bioUploadChunk') {
       return new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { ok: true } }), { status: 200 });
     }
     if (req.method === 'slx_bioSubmit') {
+      const passedCount = mockSlotResults.filter((r) => r?.ok).length;
       return new Response(
         JSON.stringify({
           jsonrpc: '2.0',
           id: req.id,
-          result: { ok: true, passedCount: mockSlotResults.length, slotResults: mockSlotResults },
+          result: { ok: passedCount >= 2, passedCount, slotResults: mockSlotResults },
         }),
         { status: 200 }
       );
@@ -3181,6 +3195,57 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
     throw new Error(`unexpected method: ${req.method}`);
   };
   try {
+    const { requestBioGestureChallenge, enrollBioSelfieAcrossOracles } = await import('../src/bio-selfie-recovery.js');
+
+    // Enroll challenge MUST reject if only 2/3 Oracles return the same OTP!
+    mockChallengeSlots = [
+      { ok: true, slot: 0, bucket: 777, otp6: '254268', gestures: [2, 5, 4], extractSeconds: [2, 6, 8], clipDurationSeconds: 9, oraclePubKey64Hex: oracleSigners[0].pub64Hex },
+      { ok: true, slot: 1, bucket: 777, otp6: '254268', gestures: [2, 5, 4], extractSeconds: [2, 6, 8], clipDurationSeconds: 9, oraclePubKey64Hex: oracleSigners[1].pub64Hex },
+      { ok: true, slot: 2, bucket: 778, otp6: '142359', gestures: [1, 4, 2], extractSeconds: [3, 5, 9], clipDurationSeconds: 10, oraclePubKey64Hex: oracleSigners[2].pub64Hex },
+    ];
+    await assert.rejects(
+      () => requestBioGestureChallenge('http://mock-bio-rpc.local', { identityAddr: idAddr, purpose: 'enroll' }),
+      /3\/3 SuperOracles/i
+    );
+    // Recover challenge succeeds on 2/3 majority OTP!
+    const majChal = await requestBioGestureChallenge('http://mock-bio-rpc.local', { identityAddr: '', purpose: 'recover' });
+    assert.equal(majChal.otp6, '254268');
+    assert.equal(majChal.syncedOracleCount, 2);
+
+    // Registration (enroll) MUST fail if only 2/3 Oracles pass verification, and succeed only on 3/3!
+    const fullChal = {
+      chainUuid: 'subnet-1',
+      ephemPkHex: bytesToHex(browserEphemPub64, true),
+      bucket: 777,
+      slots: [0, 1, 2].map((s) => ({ ok: true, slot: s, oraclePubKey64Hex: oracleSigners[s].pub64Hex })),
+    };
+    mockSlotResults = [
+      { ok: true, slot: 0 },
+      { ok: true, slot: 1 },
+      { ok: false, slot: 2, error: 'gesture mismatch on slot 2' },
+    ];
+    await assert.rejects(
+      () =>
+        enrollBioSelfieAcrossOracles({
+          rpcUrl: 'http://mock-bio-rpc.local',
+          identityAddr: idAddr,
+          masterPrivateKeyHex: masterPriv,
+          challengeResp: fullChal,
+          videoBytes: new Uint8Array(1024),
+        }),
+      /slot 2|3\/3/i
+    );
+
+    mockSlotResults = [{ ok: true, slot: 0 }, { ok: true, slot: 1 }, { ok: true, slot: 2 }];
+    const okEnroll = await enrollBioSelfieAcrossOracles({
+      rpcUrl: 'http://mock-bio-rpc.local',
+      identityAddr: idAddr,
+      masterPrivateKeyHex: masterPriv,
+      challengeResp: fullChal,
+      videoBytes: new Uint8Array(1024),
+    });
+    assert.equal(okEnroll.passedCount, 3);
+
     // 2-of-3 Oracles agree on `idAddr` during zero-input (`''`) 1:N HNSW search -> reconstructs Master Key!
     mockSlotResults = [
       await sealSlotResp(0, idAddr, split.shares[0].share65),
