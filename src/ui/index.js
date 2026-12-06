@@ -49,6 +49,7 @@ import {
   createIdentitySecurityTabController,
   renderEciesSubtabBarHtml,
 } from './identity-security-ui.js';
+import { openBioSelfieModal } from './bio-selfie-modal.js';
 import { createIdentityHoldingsTabController } from './identity-holdings-ui.js';
 import {
   MAP_BASE_W,
@@ -93,6 +94,7 @@ export {
   openSlxSubnetWorldMapModal,
   openSlxSubnetRegistryModal,
   mountSlxSubnetPhaseDiagram,
+  openBioSelfieModal,
 };
 
 function escapeHtmlText(s) {

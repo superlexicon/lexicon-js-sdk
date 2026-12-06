@@ -3018,5 +3018,182 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
   assert.equal(eclDec.deterministicAgingEcl, 12500);
 }
 
-console.log('✅ @superlexicon/sdk unit test suite passed (32/32 test groups)!');
+// 33. Identity v8 Option A Dual-Key Custody, 60B Master E2EE Wrap, 2-of-3 Oracle Shamir & >=1.65s Gesture Cue
+{
+  const {
+    MASTER_EMERG_STATUS,
+    IdentityPasskeyAbi,
+    wrapE2eeMasterSeedWithMasterKey,
+    unwrapE2eeMasterSeedWithMasterKey,
+    buildMasterRecoveryKitObject,
+    parseMasterRecoveryKitObject,
+    computePasskeyAddDualChallenge32,
+    packDualFactorMasterSig,
+    packDualFactorSecondPasskey,
+    decodeMasterRecoveryInfoHex,
+    splitMasterKey2of3,
+    reconstructMasterKeyFromShares,
+    encryptEnrollmentShareForOracle,
+    verifyAndDecryptRecoveredOracleShare,
+    computeBioRecoverResponseDigest,
+    buildBioRecoverShareAad,
+    renderHandGestureSvg,
+    computeGestureCueState,
+    ecdhSharedSecretBytes,
+    signSecp256k1,
+    randomBytes,
+  } = await import('../src/index.js');
+
+  const idAddr = '0x9999999999999999999999999999999999999999';
+  const masterPriv = generatePrivateKeyHex();
+  const masterKp = deriveKeypairInfo(masterPriv);
+  const e2eeSeed32 = randomBytes(32);
+
+  // 1. 60-byte AES-256-GCM(HKDF(M)) E2EE continuity wrap/unwrap
+  const wrapped60 = await wrapE2eeMasterSeedWithMasterKey(e2eeSeed32, masterPriv, idAddr);
+  assert.equal(wrapped60.length, 60);
+  const unwrapped = await unwrapE2eeMasterSeedWithMasterKey(wrapped60, masterPriv, idAddr);
+  assert.equal(bytesToHex(unwrapped, true), bytesToHex(e2eeSeed32, true));
+  assert.equal(
+    await unwrapE2eeMasterSeedWithMasterKey(wrapped60, generatePrivateKeyHex(), idAddr),
+    null
+  );
+
+  // 2. Recovery Kit JSON roundtrip & 126-byte getMasterRecoveryInfo wire decode
+  const kit = buildMasterRecoveryKitObject({
+    identityAddr: idAddr,
+    nickname: 'Alice',
+    handle: 'alice.9999',
+    masterPrivateKeyHex: masterPriv,
+  });
+  const parsedKit = parseMasterRecoveryKitObject(JSON.stringify(kit));
+  assert.equal(parsedKit.masterAddress, masterKp.address.toLowerCase());
+
+  const infoWire = new Uint8Array(126);
+  infoWire.set(hexToBytes(masterKp.address), 0);
+  infoWire[20] = 60;
+  infoWire.set(wrapped60, 21);
+  infoWire[81] = MASTER_EMERG_STATUS.TIMELOCKED;
+  infoWire.set(u64BEBytes(3), 82);
+  infoWire.set(u64BEBytes(100), 90);
+  infoWire.set(u64BEBytes(104), 98);
+  infoWire.set(hexToBytes('0x1234567890123456789012345678901234567890'), 106);
+  const mDec = decodeMasterRecoveryInfoHex(bytesToHex(infoWire, true));
+  assert.equal(mDec.configured, true);
+  assert.equal(mDec.masterAddress, masterKp.address.toLowerCase());
+  assert.equal(mDec.hasMasterWrappedE2ee, true);
+  assert.equal(mDec.emergStatus, MASTER_EMERG_STATUS.TIMELOCKED);
+  assert.equal(mDec.sessionId, 3);
+  assert.equal(mDec.unlockBlock, 104);
+
+  // 3. Dual-factor packers & v8 ABI builders
+  const chal = computePasskeyAddDualChallenge32({
+    chainUuid: '0410610c1441e87424a30d8f20',
+    identityAddr: idAddr,
+    passkeyNonce: 5,
+    newPasskeyDesc: new Uint8Array(110),
+  });
+  const mf = packDualFactorMasterSig(masterPriv, chal);
+  assert.equal(mf.length, 66);
+  assert.equal(mf[0], 1);
+  const pf = packDualFactorSecondPasskey({
+    slot2Idx: 1,
+    authData2: new Uint8Array(37),
+    clientDataJson2: utf8ToBytes('{"type":"webauthn.get"}'),
+    sig2_64: new Uint8Array(64),
+  });
+  assert.equal(pf[0], 2);
+  assert.ok(
+    IdentityPasskeyAbi.addPasskeyDual(
+      0xff,
+      new Uint8Array(110),
+      '0x0000000000000000000000000000000000000000',
+      new Uint8Array(0),
+      new Uint8Array(37),
+      utf8ToBytes('{}'),
+      new Uint8Array(64),
+      mf
+    ).startsWith('0x')
+  );
+
+  // 4. Lossless 2-of-3 Master Key Shamir split & Lagrange reconstruction across ALL 3 pairs!
+  const split = splitMasterKey2of3(masterPriv);
+  assert.equal(split.shares.length, 3);
+  for (const [i, j] of [
+    [0, 1],
+    [0, 2],
+    [1, 2],
+  ]) {
+    const rec = reconstructMasterKeyFromShares([split.shares[i].share65, split.shares[j].share65]);
+    assert.equal(rec.masterPrivateKey, masterKp.privateKey);
+    assert.equal(rec.masterAddress, masterKp.address.toLowerCase());
+  }
+
+  // 5. E2EE Oracle Enrollment & Recovery share envelope + signature verification
+  const oraclePriv = generatePrivateKeyHex();
+  const oracleKp = deriveKeypairInfo(oraclePriv);
+  const oraclePub64Hex = bytesToHex(hexToBytes(oracleKp.uncompressedPubKey).slice(1, 65), true);
+  const enrollEnv = await encryptEnrollmentShareForOracle({
+    share65Bytes: split.shares[1].share65,
+    oraclePub64Hex,
+    identityAddr: idAddr,
+    slotIdx: 1,
+  });
+  assert.ok(enrollEnv.envelopeBytes.length >= 64 + 12 + 16 + 65);
+
+  const browserEphemPriv = generatePrivateKeyHex();
+  const browserEphemKp = deriveKeypairInfo(browserEphemPriv);
+  const browserEphemPub64 = hexToBytes(browserEphemKp.uncompressedPubKey).slice(1, 65);
+  const sharedAes = ecdhSharedSecretBytes(oraclePriv, browserEphemPub64, 'SLX_BIO_ECDH_AES256_V1');
+  const ck = await globalThis.crypto.subtle.importKey(
+    'raw',
+    sharedAes,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt']
+  );
+  const iv12 = randomBytes(12);
+  const ctBuf = await globalThis.crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv: iv12, additionalData: buildBioRecoverShareAad(idAddr, 1) },
+    ck,
+    split.shares[1].share65
+  );
+  const ctBytes = new Uint8Array(ctBuf);
+  const respDigest = computeBioRecoverResponseDigest({
+    identityAddr: idAddr,
+    slotIdx: 1,
+    ephemPub64Bytes: browserEphemPub64,
+    iv12Bytes: iv12,
+    ciphertextAndTagBytes: ctBytes,
+  });
+  const { sig65: oracleSig65 } = signSecp256k1(oraclePriv, respDigest);
+  const decryptedShare = await verifyAndDecryptRecoveredOracleShare({
+    slotIdx: 1,
+    identityAddr: idAddr,
+    ephemPrivHex: browserEphemPriv,
+    oraclePub64Hex,
+    oracleAddress: oracleKp.address,
+    encryptedShareHex: bytesToHex(concatBytes(iv12, ctBytes), true),
+    oracleSig65Hex: bytesToHex(oracleSig65, true),
+  });
+  assert.equal(bytesToHex(decryptedShare, true), split.shares[1].shareHex);
+
+  // 6. SVG Hand-Gesture icons (1..5) & >= 1.65s lead-time cue scheduler invariant!
+  for (let g = 1; g <= 5; g++) {
+    const svg = renderHandGestureSvg(g);
+    assert.ok(svg.includes('<svg') && svg.includes(`>${g}</text>`));
+  }
+  const chalSpec = { gestures: [2, 5, 3], extractSeconds: [2, 5, 8], clipDurationSeconds: 9 };
+  const c0 = computeGestureCueState(0.1, chalSpec);
+  assert.equal(c0.fingerCount, 2);
+  assert.ok(c0.secondsUntilCapture >= 1.8); // > 1.0s before d1=2s!
+  const c1 = computeGestureCueState(2.35, chalSpec);
+  assert.equal(c1.fingerCount, 5);
+  assert.ok(c1.secondsUntilCapture >= 2.6); // > 1.0s before d2=5s!
+  const c2 = computeGestureCueState(5.35, chalSpec);
+  assert.equal(c2.fingerCount, 3);
+  assert.ok(c2.secondsUntilCapture >= 2.6); // > 1.0s before d3=8s!
+}
+
+console.log('✅ @superlexicon/sdk unit test suite passed (33/33 test groups)!');
 process.exit(0);

@@ -53,6 +53,11 @@ import {
   signBrowserPasskeyAssertion,
   wrapE2eeMasterSeedWithPrf,
   unwrapE2eeMasterSeedWithPrf,
+  wrapE2eeMasterSeedWithMasterKey,
+  unwrapE2eeMasterSeedWithMasterKey,
+  saveLocalMasterRecoveryKey,
+  loadLocalMasterRecoveryKey,
+  decodeMasterRecoveryInfoHex,
   computePasskeyLoginChallenge32,
   decodeIdentityPasskeysHex,
 } from './passkey.js';
@@ -1485,6 +1490,17 @@ export class SlxWalletManager {
     const e2eeMasterBytes32 = hexToBytes(e2eeMasterPrivHex).slice(0, 32);
     saveLocalPairedMasterSeed(newIdAddr, e2eeMasterPrivHex);
 
+    // Generate Identity v8 Option A Master Recovery Key `M` (cannot sign regular txs alone;
+    // pairs with 1 active Passkey for 0-timelock admin, or initiates timelocked recovery if all devices lost)
+    const masterRecoveryPrivHex = generatePrivateKeyHex();
+    const masterRecoveryKp = deriveKeypairInfo(masterRecoveryPrivHex);
+    saveLocalMasterRecoveryKey(newIdAddr, masterRecoveryPrivHex);
+    const masterWrapped60 = await wrapE2eeMasterSeedWithMasterKey(
+      e2eeMasterBytes32,
+      masterRecoveryPrivHex,
+      newIdAddr
+    );
+
     let prfWrapped60 = null;
     if (reg.prfOutput32) {
       prfWrapped60 = await wrapE2eeMasterSeedWithPrf(
@@ -1535,7 +1551,7 @@ export class SlxWalletManager {
       lowerBoundHashHex: ZERO_LB,
     });
 
-    const initCd = IdentityPasskeyAbi.initializeWithPasskey(
+    const initCd = IdentityPasskeyAbi.initializeWithPasskeyAndMaster(
       sessEoa,
       handle,
       nickname,
@@ -1544,7 +1560,9 @@ export class SlxWalletManager {
       sealedFullName,
       sealedBilling,
       sealedShipping,
-      passkeyDesc
+      passkeyDesc,
+      masterRecoveryKp.address,
+      masterWrapped60
     );
 
     const initSigned = signOrderedLexiconTx({
@@ -1694,6 +1712,7 @@ export class SlxWalletManager {
       (s) => s.status === PASSKEY_STATUS_ACTIVE && s.credIdHashHex === assertion.credIdHashHex
     );
 
+    let unwrappedE2ee = false;
     if (matchedSlot?.hasPrfBackup && matchedSlot.prfWrapped60 && assertion.prfOutput32) {
       const unwrapped32 = await unwrapE2eeMasterSeedWithPrf(
         matchedSlot.prfWrapped60,
@@ -1703,6 +1722,29 @@ export class SlxWalletManager {
       );
       if (unwrapped32) {
         saveLocalPairedMasterSeed(identityAddr, bytesToHex(unwrapped32, true));
+        unwrappedE2ee = true;
+      }
+    }
+    if (!unwrappedE2ee) {
+      const localMaster = loadLocalMasterRecoveryKey(identityAddr);
+      if (localMaster?.masterPrivateKey) {
+        try {
+          const mInfoHex = await slxNodeRpc(rpcUrl, 'eth_call', [
+            { to: identityAddr, data: IdentityPasskeyAbi.getMasterRecoveryInfo() },
+            'latest',
+          ]);
+          const mInfo = decodeMasterRecoveryInfoHex(mInfoHex);
+          if (mInfo.masterWrapped60) {
+            const unwrapped32 = await unwrapE2eeMasterSeedWithMasterKey(
+              mInfo.masterWrapped60,
+              localMaster.masterPrivateKey,
+              identityAddr
+            );
+            if (unwrapped32) {
+              saveLocalPairedMasterSeed(identityAddr, bytesToHex(unwrapped32, true));
+            }
+          }
+        } catch (_) {}
       }
     }
 

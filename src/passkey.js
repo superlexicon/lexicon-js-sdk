@@ -25,10 +25,12 @@ import {
   parseChainUuid,
   generatePrivateKeyHex,
   deriveKeypairInfo,
+  signSecp256k1,
 } from './crypto.js';
 import {
   ZERO_ADDR,
   ZERO_BYTES32,
+  u16BEBytes,
   u64BEBytes,
   readU16BE,
   readU32BE,
@@ -1328,7 +1330,545 @@ export const IdentityPasskeyAbi = {
   passkeyNonce() {
     return bytesToHex(selectorBytes('passkeyNonce()'), true);
   },
+  // Identity v8 Option A Dual-Key Custody + Timelocked Master Key Emergency Recovery
+  initializeWithPasskeyAndMaster(
+    sessionDelegate,
+    handle,
+    nickname,
+    secpPub64Bytes,
+    edPub32Hex,
+    fullName,
+    billingAddr,
+    shippingAddr,
+    passkeyDescBytes,
+    masterAddr,
+    masterWrapped60
+  ) {
+    return encodeAbi(
+      'initializeWithPasskeyAndMaster(address,string,string,bytes,bytes32,string,string,string,bytes,address,bytes)',
+      [
+        ['address', sessionDelegate || ZERO_ADDR],
+        ['string', handle],
+        ['string', nickname],
+        ['bytes', secpPub64Bytes],
+        ['bytes32', edPub32Hex],
+        ['string', fullName || ''],
+        ['string', billingAddr || ''],
+        ['string', shippingAddr || ''],
+        ['bytes', passkeyDescBytes],
+        ['address', masterAddr],
+        ['bytes', masterWrapped60 || new Uint8Array(0)],
+      ]
+    );
+  },
+  enrollFirstPasskeyWithMaster(passkeyDescBytes, masterAddr, masterWrapped60) {
+    return encodeAbi('enrollFirstPasskeyWithMaster(bytes,address,bytes)', [
+      ['bytes', passkeyDescBytes],
+      ['address', masterAddr],
+      ['bytes', masterWrapped60 || new Uint8Array(0)],
+    ]);
+  },
+  setInitialMasterKey(masterAddr, masterWrapped60, authSlotIdx, authData, clientDataJson, sig64) {
+    return encodeAbi('setInitialMasterKey(address,bytes,uint64,bytes,bytes,bytes)', [
+      ['address', masterAddr],
+      ['bytes', masterWrapped60 || new Uint8Array(0)],
+      ['uint64', authSlotIdx],
+      ['bytes', authData],
+      ['bytes', clientDataJson],
+      ['bytes', sig64],
+    ]);
+  },
+  addPasskeyDual(
+    slot1Idx,
+    newPasskeyDescBytes,
+    newDelegateAddr,
+    sealedE2eeBytes,
+    authData1,
+    clientDataJson1,
+    sig1_64,
+    secondFactorBytes
+  ) {
+    return encodeAbi('addPasskeyDual(uint64,bytes,address,bytes,bytes,bytes,bytes,bytes)', [
+      ['uint64', slot1Idx],
+      ['bytes', newPasskeyDescBytes],
+      ['address', newDelegateAddr || ZERO_ADDR],
+      ['bytes', sealedE2eeBytes || new Uint8Array(0)],
+      ['bytes', authData1],
+      ['bytes', clientDataJson1],
+      ['bytes', sig1_64],
+      ['bytes', secondFactorBytes],
+    ]);
+  },
+  removePasskeyDual(
+    slot1Idx,
+    targetSlotIdx,
+    revokeDelegateAddr,
+    newSecp64,
+    newEd32Hex,
+    rewrappedSlotsPacked,
+    authData1,
+    clientDataJson1,
+    sig1_64,
+    secondFactorBytes
+  ) {
+    return encodeAbi(
+      'removePasskeyDual(uint64,uint64,address,bytes,bytes32,bytes,bytes,bytes,bytes,bytes)',
+      [
+        ['uint64', slot1Idx],
+        ['uint64', targetSlotIdx],
+        ['address', revokeDelegateAddr || ZERO_ADDR],
+        ['bytes', newSecp64 || new Uint8Array(0)],
+        ['bytes32', newEd32Hex || ZERO_BYTES32],
+        ['bytes', rewrappedSlotsPacked || new Uint8Array(0)],
+        ['bytes', authData1],
+        ['bytes', clientDataJson1],
+        ['bytes', sig1_64],
+        ['bytes', secondFactorBytes],
+      ]
+    );
+  },
+  rotateMasterKeyDual(
+    slot1Idx,
+    newMasterAddr,
+    newMasterWrapped60,
+    authData1,
+    clientDataJson1,
+    sig1_64,
+    secondFactorBytes
+  ) {
+    return encodeAbi('rotateMasterKeyDual(uint64,address,bytes,bytes,bytes,bytes,bytes)', [
+      ['uint64', slot1Idx],
+      ['address', newMasterAddr],
+      ['bytes', newMasterWrapped60 || new Uint8Array(0)],
+      ['bytes', authData1],
+      ['bytes', clientDataJson1],
+      ['bytes', sig1_64],
+      ['bytes', secondFactorBytes],
+    ]);
+  },
+  initiateMasterEmergencyRecovery(
+    newPasskeyDescBytes,
+    newDelegateAddr,
+    timelockBlocks,
+    sig65Master
+  ) {
+    return encodeAbi('initiateMasterEmergencyRecovery(bytes,address,uint64,bytes)', [
+      ['bytes', newPasskeyDescBytes],
+      ['address', newDelegateAddr || ZERO_ADDR],
+      ['uint64', timelockBlocks],
+      ['bytes', sig65Master],
+    ]);
+  },
+  cancelMasterEmergencyRecovery(authSlotIdx, authData, clientDataJson, sig64) {
+    return encodeAbi('cancelMasterEmergencyRecovery(uint64,bytes,bytes,bytes)', [
+      ['uint64', authSlotIdx],
+      ['bytes', authData],
+      ['bytes', clientDataJson],
+      ['bytes', sig64],
+    ]);
+  },
+  finalizeMasterEmergencyRecovery() {
+    return bytesToHex(selectorBytes('finalizeMasterEmergencyRecovery()'), true);
+  },
+  getMasterRecoveryInfo() {
+    return bytesToHex(selectorBytes('getMasterRecoveryInfo()'), true);
+  },
 };
+
+export const SECOND_FACTOR_MASTER_KEY = 1;
+export const SECOND_FACTOR_PASSKEY = 2;
+export const MIN_MASTER_EMERG_TIMELOCK_BLOCKS = 4;
+export const MASTER_EMERG_STATUS = Object.freeze({
+  NONE: 0,
+  TIMELOCKED: 1,
+  FINALIZED: 2,
+  CANCELLED: 3,
+});
+
+const LOCAL_MASTER_RECOVERY_KEYS_STORAGE = 'slx_local_master_recovery_keys_v8';
+const _memMasterRecoveryKeys = new Map();
+
+export function saveLocalMasterRecoveryKey(identityAddrHex, masterPrivateKeyHex) {
+  const idLow = String(identityAddrHex || '').trim().toLowerCase();
+  if (!/^0x[0-9a-f]{40}$/.test(idLow)) return null;
+  const kp = deriveKeypairInfo(masterPrivateKeyHex);
+  const entry = {
+    identityAddr: idLow,
+    masterPrivateKey: kp.privateKey,
+    masterAddress: kp.address.toLowerCase(),
+    savedAt: new Date().toISOString(),
+  };
+  _memMasterRecoveryKeys.set(idLow, entry);
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const cur = JSON.parse(localStorage.getItem(LOCAL_MASTER_RECOVERY_KEYS_STORAGE) || '{}') || {};
+      cur[idLow] = entry;
+      localStorage.setItem(LOCAL_MASTER_RECOVERY_KEYS_STORAGE, JSON.stringify(cur));
+    } catch (_) {}
+  }
+  return entry;
+}
+
+export function loadLocalMasterRecoveryKey(identityAddrHex) {
+  const idLow = String(identityAddrHex || '').trim().toLowerCase();
+  if (_memMasterRecoveryKeys.has(idLow)) return _memMasterRecoveryKeys.get(idLow);
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const cur = JSON.parse(localStorage.getItem(LOCAL_MASTER_RECOVERY_KEYS_STORAGE) || '{}') || {};
+      if (cur[idLow]?.masterPrivateKey) {
+        _memMasterRecoveryKeys.set(idLow, cur[idLow]);
+        return cur[idLow];
+      }
+    } catch (_) {}
+  }
+  return null;
+}
+
+export function clearLocalMasterRecoveryKey(identityAddrHex) {
+  const idLow = String(identityAddrHex || '').trim().toLowerCase();
+  _memMasterRecoveryKeys.delete(idLow);
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const cur = JSON.parse(localStorage.getItem(LOCAL_MASTER_RECOVERY_KEYS_STORAGE) || '{}') || {};
+      delete cur[idLow];
+      localStorage.setItem(LOCAL_MASTER_RECOVERY_KEYS_STORAGE, JSON.stringify(cur));
+    } catch (_) {}
+  }
+}
+
+export function buildMasterRecoveryKitObject({
+  identityAddr,
+  nickname = '',
+  handle = '',
+  masterPrivateKeyHex,
+}) {
+  const kp = deriveKeypairInfo(masterPrivateKeyHex);
+  return {
+    protocol: 'SuperLexicon-IdentityV8-MasterRecoveryKit',
+    version: 8,
+    identityAddr: String(identityAddr || '').toLowerCase(),
+    nickname: String(nickname || ''),
+    handle: String(handle || ''),
+    masterAddress: kp.address.toLowerCase(),
+    masterPrivateKey: kp.privateKey,
+    custodyRule:
+      'Option A: Master Key cannot sign daily transactions alone; pairs with 1 active Passkey for instant admin, or initiates timelocked emergency Passkey replacement if all devices are lost.',
+    exportedAt: new Date().toISOString(),
+  };
+}
+
+export function parseMasterRecoveryKitObject(rawInput) {
+  const txt = typeof rawInput === 'string' ? rawInput.trim() : JSON.stringify(rawInput || {});
+  if (/^(0x)?[0-9a-fA-F]{64}$/.test(txt)) {
+    const kp = deriveKeypairInfo(txt.startsWith('0x') ? txt : `0x${txt}`);
+    return {
+      identityAddr: '',
+      masterPrivateKey: kp.privateKey,
+      masterAddress: kp.address.toLowerCase(),
+    };
+  }
+  const obj = JSON.parse(txt);
+  const sk = obj?.masterPrivateKey || obj?.privateKey;
+  if (!sk) throw new Error('Invalid Master Recovery Kit JSON (missing masterPrivateKey)');
+  const kp = deriveKeypairInfo(sk);
+  return {
+    identityAddr: String(obj.identityAddr || obj.identity?.identityAddr || '').toLowerCase(),
+    masterPrivateKey: kp.privateKey,
+    masterAddress: kp.address.toLowerCase(),
+    nickname: String(obj.nickname || ''),
+  };
+}
+
+async function deriveMasterE2eeWrapAesKey(masterPrivateKeyHex, identityAddrHex) {
+  const kp = deriveKeypairInfo(masterPrivateKeyHex);
+  const ikm = hexToBytes(kp.privateKey);
+  const id20 = hexToBytes(identityAddrHex).slice(-20);
+  const hkdfKey = await globalThis.crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveKey']);
+  return globalThis.crypto.subtle.deriveKey(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: sha256Bytes(utf8ToBytes('SLX-MASTER-KEY-E2EE-WRAP-SALT-V8')),
+      info: concatBytes(utf8ToBytes('SLX-MASTER-E2EE-INFO-V8:'), id20),
+    },
+    hkdfKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+}
+
+export async function wrapE2eeMasterSeedWithMasterKey(
+  e2eeSeedBytes32,
+  masterPrivateKeyHex,
+  identityAddrHex
+) {
+  const seed =
+    e2eeSeedBytes32 instanceof Uint8Array ? e2eeSeedBytes32 : hexToBytes(e2eeSeedBytes32);
+  if (seed.length !== 32) throw new Error('e2eeSeedBytes32 must be 32 bytes');
+  const id20 = hexToBytes(identityAddrHex).slice(-20);
+  const kp = deriveKeypairInfo(masterPrivateKeyHex);
+  const master20 = hexToBytes(kp.address).slice(-20);
+  const key = await deriveMasterE2eeWrapAesKey(kp.privateKey, identityAddrHex);
+  const iv12 = randomBytes(12);
+  const aad = concatBytes(utf8ToBytes('SLX-MASTER-AAD-V8:'), id20, master20);
+  const ctBuf = await globalThis.crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv: iv12, additionalData: aad },
+    key,
+    seed
+  );
+  const out = concatBytes(iv12, new Uint8Array(ctBuf));
+  if (out.length !== 60) throw new Error(`Unexpected masterWrapped60 length: ${out.length}`);
+  return out;
+}
+
+export async function unwrapE2eeMasterSeedWithMasterKey(
+  wrapped60Input,
+  masterPrivateKeyHex,
+  identityAddrHex
+) {
+  try {
+    const wrap = wrapped60Input instanceof Uint8Array ? wrapped60Input : hexToBytes(wrapped60Input);
+    if (wrap.length !== 60) return null;
+    const id20 = hexToBytes(identityAddrHex).slice(-20);
+    const kp = deriveKeypairInfo(masterPrivateKeyHex);
+    const master20 = hexToBytes(kp.address).slice(-20);
+    const key = await deriveMasterE2eeWrapAesKey(kp.privateKey, identityAddrHex);
+    const aad = concatBytes(utf8ToBytes('SLX-MASTER-AAD-V8:'), id20, master20);
+    const plain = await globalThis.crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: wrap.subarray(0, 12), additionalData: aad },
+      key,
+      wrap.subarray(12, 60)
+    );
+    const out = new Uint8Array(plain);
+    return out.length === 32 ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+export function computeSetInitialMasterChallenge32({
+  chainUuid,
+  identityAddr,
+  passkeyNonce,
+  masterAddr,
+  masterWrapped60 = new Uint8Array(0),
+}) {
+  const cid16 =
+    chainUuid instanceof Uint8Array && chainUuid.length === 16 ? chainUuid : parseChainUuid(chainUuid);
+  const id20 = hexToBytes(identityAddr).slice(-20);
+  const m20 = hexToBytes(masterAddr).slice(-20);
+  const wrapBytes =
+    masterWrapped60 instanceof Uint8Array ? masterWrapped60 : hexToBytes(masterWrapped60);
+  return sha256Bytes(
+    concatBytes(
+      utf8ToBytes('SLX_PASSKEY_INIT_MK1'),
+      cid16,
+      id20,
+      u64BEBytes(BigInt(passkeyNonce)),
+      m20,
+      keccak256Bytes(wrapBytes)
+    )
+  );
+}
+
+export function computePasskeyAddDualChallenge32({
+  chainUuid,
+  identityAddr,
+  passkeyNonce,
+  newPasskeyDesc,
+  newDelegateAddr = ZERO_ADDR,
+  sealedE2eeBytes = new Uint8Array(0),
+}) {
+  const cid16 =
+    chainUuid instanceof Uint8Array && chainUuid.length === 16 ? chainUuid : parseChainUuid(chainUuid);
+  const id20 = hexToBytes(identityAddr).slice(-20);
+  const del20 = hexToBytes(newDelegateAddr || ZERO_ADDR).slice(-20);
+  const descBytes = newPasskeyDesc instanceof Uint8Array ? newPasskeyDesc : hexToBytes(newPasskeyDesc);
+  const sealBytes =
+    sealedE2eeBytes instanceof Uint8Array ? sealedE2eeBytes : hexToBytes(sealedE2eeBytes);
+  return sha256Bytes(
+    concatBytes(
+      utf8ToBytes('SLX_PASSKEY_ADD_2'),
+      cid16,
+      id20,
+      u64BEBytes(BigInt(passkeyNonce)),
+      keccak256Bytes(descBytes),
+      del20,
+      keccak256Bytes(sealBytes)
+    )
+  );
+}
+
+export function computePasskeyRemoveDualChallenge32({
+  chainUuid,
+  identityAddr,
+  passkeyNonce,
+  targetSlotIdx,
+  revokeDelegateAddr = ZERO_ADDR,
+  newSecp64Bytes = new Uint8Array(0),
+  newEd32Hex = ZERO_BYTES32,
+  rewrappedSlotsPacked = new Uint8Array(0),
+}) {
+  const cid16 =
+    chainUuid instanceof Uint8Array && chainUuid.length === 16 ? chainUuid : parseChainUuid(chainUuid);
+  const id20 = hexToBytes(identityAddr).slice(-20);
+  const rev20 = hexToBytes(revokeDelegateAddr || ZERO_ADDR).slice(-20);
+  const secp = newSecp64Bytes instanceof Uint8Array ? newSecp64Bytes : hexToBytes(newSecp64Bytes);
+  const ed32 = hexToBytes(newEd32Hex || ZERO_BYTES32).slice(0, 32);
+  const wrap =
+    rewrappedSlotsPacked instanceof Uint8Array
+      ? rewrappedSlotsPacked
+      : hexToBytes(rewrappedSlotsPacked);
+  return sha256Bytes(
+    concatBytes(
+      utf8ToBytes('SLX_PASSKEY_REM_2'),
+      cid16,
+      id20,
+      u64BEBytes(BigInt(passkeyNonce)),
+      u64BEBytes(BigInt(targetSlotIdx)),
+      rev20,
+      keccak256Bytes(secp),
+      ed32,
+      keccak256Bytes(wrap)
+    )
+  );
+}
+
+export function computeMasterRotateDualChallenge32({
+  chainUuid,
+  identityAddr,
+  passkeyNonce,
+  newMasterAddr,
+  newMasterWrapped60 = new Uint8Array(0),
+}) {
+  const cid16 =
+    chainUuid instanceof Uint8Array && chainUuid.length === 16 ? chainUuid : parseChainUuid(chainUuid);
+  const id20 = hexToBytes(identityAddr).slice(-20);
+  const m20 = hexToBytes(newMasterAddr).slice(-20);
+  const wrap =
+    newMasterWrapped60 instanceof Uint8Array ? newMasterWrapped60 : hexToBytes(newMasterWrapped60);
+  return sha256Bytes(
+    concatBytes(
+      utf8ToBytes('SLX_MASTER_ROTATE_2'),
+      cid16,
+      id20,
+      u64BEBytes(BigInt(passkeyNonce)),
+      m20,
+      keccak256Bytes(wrap)
+    )
+  );
+}
+
+export function computeMasterEmergInitiateChallenge32({
+  chainUuid,
+  identityAddr,
+  passkeyNonce,
+  newPasskeyDesc,
+  newDelegateAddr = ZERO_ADDR,
+  timelockBlocks = MIN_MASTER_EMERG_TIMELOCK_BLOCKS,
+}) {
+  const cid16 =
+    chainUuid instanceof Uint8Array && chainUuid.length === 16 ? chainUuid : parseChainUuid(chainUuid);
+  const id20 = hexToBytes(identityAddr).slice(-20);
+  const del20 = hexToBytes(newDelegateAddr || ZERO_ADDR).slice(-20);
+  const desc = newPasskeyDesc instanceof Uint8Array ? newPasskeyDesc : hexToBytes(newPasskeyDesc);
+  return sha256Bytes(
+    concatBytes(
+      utf8ToBytes('SLX_MASTER_EMERG_1'),
+      cid16,
+      id20,
+      u64BEBytes(BigInt(passkeyNonce)),
+      keccak256Bytes(desc),
+      del20,
+      u64BEBytes(BigInt(timelockBlocks))
+    )
+  );
+}
+
+export function computeMasterEmergCancelChallenge32({
+  chainUuid,
+  identityAddr,
+  passkeyNonce,
+  sessionId,
+}) {
+  const cid16 =
+    chainUuid instanceof Uint8Array && chainUuid.length === 16 ? chainUuid : parseChainUuid(chainUuid);
+  const id20 = hexToBytes(identityAddr).slice(-20);
+  return sha256Bytes(
+    concatBytes(
+      utf8ToBytes('SLX_MASTER_CANCEL_1'),
+      cid16,
+      id20,
+      u64BEBytes(BigInt(passkeyNonce)),
+      u64BEBytes(BigInt(sessionId))
+    )
+  );
+}
+
+export function packDualFactorMasterSig(masterPrivateKeyHex, challenge32Bytes) {
+  const chal =
+    challenge32Bytes instanceof Uint8Array ? challenge32Bytes : hexToBytes(challenge32Bytes);
+  const { sig65 } = signSecp256k1(masterPrivateKeyHex, chal);
+  return concatBytes(new Uint8Array([SECOND_FACTOR_MASTER_KEY]), sig65);
+}
+
+export function packDualFactorSecondPasskey({
+  slot2Idx = 0xff,
+  authData2,
+  clientDataJson2,
+  sig2_64,
+}) {
+  const slotByte = slot2Idx >= 0 && slot2Idx < 4 ? slot2Idx & 0xff : 0xff;
+  const ad2 = authData2 instanceof Uint8Array ? authData2 : hexToBytes(authData2);
+  const cd2 = clientDataJson2 instanceof Uint8Array ? clientDataJson2 : hexToBytes(clientDataJson2);
+  const s2 = sig2_64 instanceof Uint8Array ? sig2_64 : hexToBytes(sig2_64);
+  if (s2.length !== 64) throw new Error('Second Passkey signature must be 64 bytes');
+  return concatBytes(
+    new Uint8Array([SECOND_FACTOR_PASSKEY, slotByte]),
+    u16BEBytes(ad2.length),
+    ad2,
+    u16BEBytes(cd2.length),
+    cd2,
+    s2
+  );
+}
+
+export function decodeMasterRecoveryInfoHex(rawHex) {
+  const b = hexToBytes(rawHex || '0x');
+  if (b.length < 126) {
+    return {
+      configured: false,
+      masterAddress: ZERO_ADDR,
+      hasMasterWrappedE2ee: false,
+      masterWrapped60: null,
+      emergStatus: MASTER_EMERG_STATUS.NONE,
+      sessionId: 0,
+      initiatedBlock: 0,
+      unlockBlock: 0,
+      newDelegate: ZERO_ADDR,
+    };
+  }
+  const masterAddress = bytesToHex(b.slice(0, 20), true).toLowerCase();
+  const wrapLen = b[20];
+  const masterWrapped60 = wrapLen === 60 ? b.slice(21, 81) : null;
+  const emergStatus = b[81];
+  const sessionId = Number(readU64BE(b, 82));
+  const initiatedBlock = Number(readU64BE(b, 90));
+  const unlockBlock = Number(readU64BE(b, 98));
+  const newDelegate = bytesToHex(b.slice(106, 126), true).toLowerCase();
+  return {
+    configured: masterAddress !== ZERO_ADDR,
+    masterAddress,
+    hasMasterWrappedE2ee: Boolean(masterWrapped60),
+    masterWrapped60,
+    emergStatus,
+    sessionId,
+    initiatedBlock,
+    unlockBlock,
+    newDelegate,
+  };
+}
 
 export function decodeIdentityPasskeysHex(rawHex) {
   const b = hexToBytes(rawHex);
