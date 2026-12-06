@@ -41,9 +41,26 @@ import {
 } from './abi.js';
 import { deriveIdentityEncryptionKeys } from './confidential.js';
 import {
+  loadLocalPairedMasterSeed,
+  saveLocalPairedMasterSeed,
+} from './recovery.js';
+import {
+  PASSKEY_AUTO_SLOT,
+  PASSKEY_STATUS_ACTIVE,
+  IdentityPasskeyAbi,
+  packPasskeyInitDescriptor,
+  registerBrowserPasskey,
+  signBrowserPasskeyAssertion,
+  wrapE2eeMasterSeedWithPrf,
+  unwrapE2eeMasterSeedWithPrf,
+  computePasskeyLoginChallenge32,
+  decodeIdentityPasskeysHex,
+} from './passkey.js';
+import {
   getDefaultNodeWsUrl,
   SlxHfsCache,
   slxNodeRpc,
+  slxResolveSubnetChainInfo,
 } from './rpc.js';
 import { slxWaitForReceipt } from './events.js';
 
@@ -79,6 +96,8 @@ const PROFILE_VAULT_HFS_SENTINEL = '0x0000000000000000000000000000000050524f46';
 const BYTECODE_STORE_SYS_ADDR = '0x0000000000000000000000000000000000000100';
 export const IDENTITY_V5_CODE_HASH =
   '0xcc46a2588c305b47ce5407b744b2c730479459d60fbe3aae1d001a6d740f19cb';
+export const IDENTITY_V7_CODE_HASH =
+  '0x4c9e0d8f580d68e685f9e8f8c8909d189029df803da3801dc62a407b26beb35c';
 
 let _uiIdentityPromptHandler = null;
 
@@ -115,8 +134,10 @@ function _keccakCtrXor(key32, nonce16, inputBytes) {
 export function sealIdentityProfileField(plainText, privateKeyHex, identityAddrHex, fieldTag = 'f') {
   const clean = String(plainText || '').trim();
   if (!clean) return '';
-  if (!privateKeyHex || !identityAddrHex) return clean;
-  const key32 = _deriveProfileSymmetricKey(privateKeyHex, identityAddrHex);
+  const pairedMaster = identityAddrHex ? loadLocalPairedMasterSeed(identityAddrHex) : null;
+  const effSecretHex = pairedMaster || privateKeyHex;
+  if (!effSecretHex || !identityAddrHex) return clean;
+  const key32 = _deriveProfileSymmetricKey(effSecretHex, identityAddrHex);
   const ptBytes = utf8ToBytes(clean);
   const nonceFull = keccak256Bytes(concatBytes(key32, utf8ToBytes(fieldTag), ptBytes));
   const nonce16 = nonceFull.subarray(0, 16);
@@ -130,25 +151,31 @@ export function openIdentityProfileField(storedStr, privateKeyHex, identityAddrH
   const raw = String(storedStr || '').trim();
   if (!raw) return '';
   if (!raw.startsWith('enc1:')) return raw;
-  if (!privateKeyHex || !identityAddrHex) return '';
+  const pairedMaster = identityAddrHex ? loadLocalPairedMasterSeed(identityAddrHex) : null;
+  if ((!pairedMaster && !privateKeyHex) || !identityAddrHex) return '';
   const parts = raw.split(':');
   if (parts.length !== 4) return '';
-  try {
-    const key32 = _deriveProfileSymmetricKey(privateKeyHex, identityAddrHex);
-    const nonce16 = hexToBytes('0x' + parts[1]);
-    const ct = hexToBytes('0x' + parts[2]);
-    const mac16 = hexToBytes('0x' + parts[3]);
-    const expectedMac = keccak256Bytes(
-      concatBytes(utf8ToBytes('SLX_ID_PROFILE_MAC_V1'), key32, nonce16, ct)
-    ).subarray(0, 16);
-    if (expectedMac.length !== mac16.length) return '';
-    let diff = 0;
-    for (let i = 0; i < 16; i++) diff |= expectedMac[i] ^ mac16[i];
-    if (diff !== 0) return '';
-    return bytesToUtf8(_keccakCtrXor(key32, nonce16, ct));
-  } catch (_) {
-    return '';
+  const candidates = [];
+  if (pairedMaster) candidates.push(pairedMaster);
+  if (privateKeyHex && privateKeyHex !== pairedMaster) candidates.push(privateKeyHex);
+  for (const candHex of candidates) {
+    try {
+      const key32 = _deriveProfileSymmetricKey(candHex, identityAddrHex);
+      const nonce16 = hexToBytes('0x' + parts[1]);
+      const ct = hexToBytes('0x' + parts[2]);
+      const mac16 = hexToBytes('0x' + parts[3]);
+      const expectedMac = keccak256Bytes(
+        concatBytes(utf8ToBytes('SLX_ID_PROFILE_MAC_V1'), key32, nonce16, ct)
+      ).subarray(0, 16);
+      if (expectedMac.length !== mac16.length) continue;
+      let diff = 0;
+      for (let i = 0; i < 16; i++) diff |= expectedMac[i] ^ mac16[i];
+      if (diff === 0) {
+        return bytesToUtf8(_keccakCtrXor(key32, nonce16, ct));
+      }
+    } catch (_) {}
   }
+  return '';
 }
 
 export function computeIdentityProfileCommitment({ fullName = '', billingAddress = '', shippingAddress = '' } = {}) {
@@ -911,7 +938,7 @@ export class SlxWalletManager {
     if (!idCodeHash) {
       throw new Error('Missing identity.wasm codeHash in subnet1-deployments.json');
     }
-    const isV5CodeHash = String(idCodeHash).toLowerCase() === IDENTITY_V5_CODE_HASH;
+    const isV5CodeHash = Boolean(idCodeHash);
 
     const myEoa = this.keypair.address;
     const myPriv = this.keypair.privateKey;
@@ -1372,6 +1399,357 @@ export class SlxWalletManager {
       },
       myEoa
     );
+  }
+
+  /**
+   * 1-Block Seedless WebAuthn Passkey Onboarding (`Identity` v7):
+   *  1. Generates a fresh `nonce = 0` `SessionDelegate` EOA + independent `32B` `e2eeMasterKey` in RAM.
+   *  2. Pre-computes deterministic `newIdAddr = CREATE(sessionEoa, 0)` BEFORE prompting WebAuthn so
+   *     `user.id` (`userHandle`) embeds `newIdAddr` in a single FaceID / TouchID / Fingerprint scan.
+   *  3. Seals `60B` `AES-256-GCM(PRF, e2eeMasterKey)` immediately if `create()` returned `PRF`.
+   *  4. Broadcasts `[instantiate Identity, initializeWithPasskey, instantiate Auth]` in 1 block at `$0.00` gas!
+   */
+  async deploySeedlessPasskeyIdentity(
+    rawNickname,
+    {
+      rpcUrl = getDefaultNodeWsUrl(),
+      manifest = null,
+      onStatus = null,
+      waitForRegistrySeal = false,
+      fullName = '',
+      billingAddress = '',
+      shippingAddress = '',
+      attachmentMode = 'platform',
+      modalityTagOverride = null,
+      deviceLabelOverride = '',
+    } = {}
+  ) {
+    const nickname = String(rawNickname || '').trim().slice(0, 24);
+    if (!nickname) throw new Error('Please enter a nickname (1–24 characters).');
+    const cleanFullName = String(fullName || '').trim().slice(0, 160);
+    const cleanBilling = String(billingAddress || '').trim().slice(0, 480);
+    const cleanShipping = String(shippingAddress || '').trim().slice(0, 480);
+
+    const emitStatus = (msg, meta = {}) => {
+      if (typeof onStatus === 'function') {
+        try {
+          onStatus(msg, meta);
+        } catch (_) {}
+      }
+    };
+
+    const resolvedManifest = manifest || (await SlxHfsCache.hydrateWithManifest()).manifest;
+    const idCodeHash = resolvedManifest?.codeHashes?.identity;
+    const authCodeHash = resolvedManifest?.codeHashes?.authorization;
+    const inst = resolvedManifest?.institutional;
+    if (!idCodeHash) {
+      throw new Error('Missing identity.wasm codeHash in subnet1-deployments.json');
+    }
+
+    // Fresh uncontended `nonce = 0` SessionDelegate EOA
+    const sessPriv = generatePrivateKeyHex();
+    const sessKp = deriveKeypairInfo(sessPriv);
+    const sessEoa = sessKp.address;
+    const newIdAddr = computeCreateAddress(sessEoa, 0n).toLowerCase();
+    const canRegisterInst = Boolean(
+      inst?.registry && inst?.keeperPriv && inst?.keeperIdentity && authCodeHash
+    );
+    const regAuthAddr = canRegisterInst ? computeCreateAddress(sessEoa, 2n) : '';
+
+    const slug =
+      nickname
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '.')
+        .replace(/^\.+|\.+$/g, '')
+        .slice(0, 20) || 'user';
+    const handle = `${slug}.${truncAddr4(newIdAddr)}`;
+
+    emitStatus(`Scan FaceID / Fingerprint to bind Passkey to ${shortHex(newIdAddr)}…`, {
+      pct: 26,
+      identityAddr: newIdAddr,
+      sub:
+        attachmentMode === 'cross-platform'
+          ? 'Touch your external Hardware Security Key'
+          : 'Waiting for native device biometric verification',
+    });
+
+    const reg = await registerBrowserPasskey({
+      identityAddrHex: newIdAddr,
+      handle,
+      nickname,
+      attachmentMode,
+    });
+
+    // Generate independent 32-byte E2EE Master Key (zero custody power; shared across paired devices)
+    const e2eeMasterPrivHex = generatePrivateKeyHex();
+    const e2eeMasterBytes32 = hexToBytes(e2eeMasterPrivHex).slice(0, 32);
+    saveLocalPairedMasterSeed(newIdAddr, e2eeMasterPrivHex);
+
+    let prfWrapped60 = null;
+    if (reg.prfOutput32) {
+      prfWrapped60 = await wrapE2eeMasterSeedWithPrf(
+        e2eeMasterBytes32,
+        reg.prfOutput32,
+        newIdAddr,
+        reg.credIdHash
+      );
+    }
+
+    const effModality =
+      modalityTagOverride !== null && modalityTagOverride !== undefined
+        ? Number(modalityTagOverride)
+        : reg.detected.modalityTag;
+    const effLabel = String(deviceLabelOverride || reg.detected.label || 'Primary Passkey')
+      .trim()
+      .slice(0, 32);
+
+    const passkeyDesc = packPasskeyInitDescriptor({
+      pk64Bytes: reg.pk64,
+      credIdHash32: reg.credIdHash,
+      rpIdHash32: reg.rpIdHash,
+      authFlags: reg.authFlags,
+      modalityTag: effModality,
+      label: effLabel,
+      prfWrapped60,
+    });
+
+    const derivedKeys = deriveIdentityEncryptionKeys(e2eeMasterPrivHex, newIdAddr);
+    const sealedFullName = cleanFullName
+      ? sealIdentityProfileField(cleanFullName, e2eeMasterPrivHex, newIdAddr, 'name')
+      : '';
+    const sealedBilling = cleanBilling
+      ? sealIdentityProfileField(cleanBilling, e2eeMasterPrivHex, newIdAddr, 'bill')
+      : '';
+    const sealedShipping = cleanShipping
+      ? sealIdentityProfileField(cleanShipping, e2eeMasterPrivHex, newIdAddr, 'ship')
+      : '';
+
+    const ZERO_LB = '0x' + '00'.repeat(32);
+    const idInstSigned = signOrderedLexiconTx({
+      privateKey: sessPriv,
+      nonce: 0n,
+      to: null,
+      data: idCodeHash,
+      gasLimit: 4_500_000n,
+      extraTargets: [newIdAddr],
+      lowerBoundHashHex: ZERO_LB,
+    });
+
+    const initCd = IdentityPasskeyAbi.initializeWithPasskey(
+      sessEoa,
+      handle,
+      nickname,
+      derivedKeys.secpPub64Bytes,
+      derivedKeys.edPub32Hex,
+      sealedFullName,
+      sealedBilling,
+      sealedShipping,
+      passkeyDesc
+    );
+
+    const initSigned = signOrderedLexiconTx({
+      privateKey: sessPriv,
+      nonce: 1n,
+      to: newIdAddr,
+      data: initCd,
+      gasLimit: 5_800_000n,
+      extraTargets: [newIdAddr],
+      lowerBoundHashHex: idInstSigned.txHash,
+    });
+
+    const rawTxs = [idInstSigned.raw, initSigned.raw];
+    if (canRegisterInst) {
+      const authInstSigned = signOrderedLexiconTx({
+        privateKey: sessPriv,
+        nonce: 2n,
+        to: null,
+        data: authCodeHash,
+        gasLimit: 4_000_000n,
+        extraTargets: [regAuthAddr],
+        lowerBoundHashHex: initSigned.txHash,
+      });
+      rawTxs.push(authInstSigned.raw);
+    }
+
+    emitStatus(`Broadcasting Passkey Identity "${nickname}" (${shortHex(newIdAddr)})…`, {
+      pct: 64,
+      identityAddr: newIdAddr,
+      sub: `${effLabel} • ${reg.detected.syncBadge} • Zero-seed hardware custody`,
+    });
+
+    const txHashes = [];
+    for (const raw of rawTxs) {
+      txHashes.push(await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [raw]));
+    }
+
+    emitStatus(`Confirming "${nickname}" (${shortHex(newIdAddr)}) in next block…`, {
+      pct: 82,
+      awaitingBlock: true,
+      identityAddr: newIdAddr,
+    });
+
+    const rcpts = await waitReceiptsChecked(rpcUrl, txHashes);
+    const confirmedAddr = (rcpts[0]?.contractAddress || newIdAddr).toLowerCase();
+    const confirmedRegAuth = canRegisterInst
+      ? (rcpts[2]?.contractAddress || regAuthAddr).toLowerCase()
+      : '';
+
+    // Activate local SessionDelegate in wallet manager
+    this.importPrivateKey(sessPriv);
+
+    if (canRegisterInst && confirmedRegAuth) {
+      const sealPromise = this._sealIdentityInRegistryOnChain(confirmedAddr, {
+        rpcUrl,
+        manifest: resolvedManifest,
+        existingAuthAddr: confirmedRegAuth,
+      });
+      sealPromise.catch(() => false);
+      if (waitForRegistrySeal) {
+        await sealPromise;
+      }
+    }
+
+    emitStatus(`✓ Passkey Identity "${nickname}" (${shortHex(confirmedAddr)}) Live!`, {
+      pct: 100,
+      done: true,
+      identityAddr: confirmedAddr,
+      sub: `Secured by ${effLabel} (${reg.detected.syncBadge})`,
+    });
+
+    return this.saveIdentityRecord(
+      {
+        identityAddr: confirmedAddr,
+        nickname,
+        handle,
+        registryAddr: inst?.registry || '',
+        fullName: cleanFullName,
+        billingAddress: cleanBilling,
+        shippingAddress: cleanShipping,
+        passkeyCustody: true,
+        passkeyLabel: effLabel,
+      },
+      sessEoa
+    );
+  }
+
+  /**
+   * 1-Scan Discoverable Passkey Sign-In on any wiped or fresh browser:
+   *  1. Generates a fresh `SessionDelegate` EOA and queries `(chainUuid, headBlock)`.
+   *  2. Prompts `navigator.credentials.get()` with `PRF_GLOBAL_EVAL_SALT32` (zero username needed!).
+   *  3. Discovers `identityAddr` from `userHandle`, unwraps `60B` `AES-256-GCM(PRF)` E2EE backup if present,
+   *     and authorizes the fresh `SessionDelegate` on-chain at `$0.00` gas!
+   */
+  async signInWithPasskey({ rpcUrl = getDefaultNodeWsUrl(), onStatus = null } = {}) {
+    const emitStatus = (msg, meta = {}) => {
+      if (typeof onStatus === 'function') {
+        try {
+          onStatus(msg, meta);
+        } catch (_) {}
+      }
+    };
+
+    emitStatus('Fetching active subnet head & preparing Passkey sign-in…', { pct: 18 });
+    const [chainInfo, blkHex] = await Promise.all([
+      slxResolveSubnetChainInfo(rpcUrl),
+      slxNodeRpc(rpcUrl, 'eth_blockNumber', []),
+    ]);
+    const headBlock = Number(BigInt(blkHex || '0x0'));
+    const expiryBlock = headBlock + 90;
+
+    const newSessPriv = generatePrivateKeyHex();
+    const newSessKp = deriveKeypairInfo(newSessPriv);
+    const newSessEoa = newSessKp.address;
+
+    const chal32 = computePasskeyLoginChallenge32({
+      chainUuid: chainInfo.chainUuid,
+      sessionDelegateAddr: newSessEoa,
+      allowed: true,
+      expiryBlock,
+    });
+
+    emitStatus('Scan FaceID / Fingerprint to sign in with your Passkey…', { pct: 42 });
+    const assertion = await signBrowserPasskeyAssertion({
+      challenge32Bytes: chal32,
+      allowCredentialIds: [],
+      requestPrf: true,
+    });
+
+    const identityAddr = assertion.discoveredIdentityAddr;
+    if (!identityAddr) {
+      throw new Error(
+        'Selected Passkey did not return a 20-byte SuperLexicon Identity address in userHandle.'
+      );
+    }
+
+    emitStatus(`Verifying ${shortHex(identityAddr)} Passkey slots & authorizing session…`, {
+      pct: 68,
+      identityAddr,
+    });
+    const pkRawHex = await slxNodeRpc(rpcUrl, 'eth_call', [
+      { to: identityAddr, data: IdentityPasskeyAbi.getPasskeys() },
+      'latest',
+    ]);
+    const slots = decodeIdentityPasskeysHex(pkRawHex);
+    const matchedSlot = slots.find(
+      (s) => s.status === PASSKEY_STATUS_ACTIVE && s.credIdHashHex === assertion.credIdHashHex
+    );
+
+    if (matchedSlot?.hasPrfBackup && matchedSlot.prfWrapped60 && assertion.prfOutput32) {
+      const unwrapped32 = await unwrapE2eeMasterSeedWithPrf(
+        matchedSlot.prfWrapped60,
+        assertion.prfOutput32,
+        identityAddr,
+        matchedSlot.credIdHash
+      );
+      if (unwrapped32) {
+        saveLocalPairedMasterSeed(identityAddr, bytesToHex(unwrapped32, true));
+      }
+    }
+
+    const authCd = IdentityPasskeyAbi.authorizeSessionWithPasskey(
+      matchedSlot ? matchedSlot.slotIdx : PASSKEY_AUTO_SLOT,
+      newSessEoa,
+      true,
+      expiryBlock,
+      assertion.authData,
+      assertion.clientDataJson,
+      assertion.sig64
+    );
+    const signedTx = signOrderedLexiconTx({
+      privateKey: newSessPriv,
+      nonce: 0n,
+      to: identityAddr,
+      data: authCd,
+      gasLimit: 4_800_000n,
+      extraTargets: [identityAddr],
+      lowerBoundHashHex: '0x' + '00'.repeat(32),
+    });
+    const txHash = await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [signedTx.raw]);
+    await waitReceiptsChecked(rpcUrl, [txHash]);
+
+    this.importPrivateKey(newSessPriv);
+    const prof = await readOnChainIdentityProfile(rpcUrl, identityAddr, newSessPriv);
+    const nickname = prof.nickname || `Capt_${truncAddr4(identityAddr)}`;
+    this._verifiedCache.clear();
+    const rec = this.saveIdentityRecord(
+      {
+        identityAddr,
+        nickname,
+        handle: nickname,
+        fullName: prof.fullName || '',
+        billingAddress: prof.billingAddress || '',
+        shippingAddress: prof.shippingAddress || '',
+        passkeyCustody: true,
+        passkeyLabel: matchedSlot?.label || 'Passkey',
+      },
+      newSessEoa
+    );
+    emitStatus(`✓ Signed in as "${nickname}" (${shortHex(identityAddr)}) via Passkey!`, {
+      pct: 100,
+      done: true,
+      identityAddr,
+    });
+    return rec;
   }
 
   async ensureIdentityWithPrompt({

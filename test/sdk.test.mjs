@@ -2719,5 +2719,304 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
   );
 }
 
-console.log('✅ @superlexicon/sdk unit test suite passed (31/31 test groups)!');
+// 32. Seedless WebAuthn Passkeys (v7), PRF 60B Backup, ML-KEM-1024 Pairing & Treasury Guard / IFRS 9 Markov Codecs
+{
+  const {
+    randomBytes,
+    bytesToHex,
+    concatBytes,
+    u16BEBytes,
+    u64BEBytes,
+    utf8ToBytes,
+  } = await import('../src/index.js');
+  const {
+    sha256Bytes,
+    base64UrlEncode,
+    base64UrlDecode,
+    P256_ORDER_N,
+    P256_HALF_N,
+    PASSKEY_STATUS_ACTIVE,
+    PASSKEY_MODALITY,
+    WEBAUTHN_FLAG_UP,
+    WEBAUTHN_FLAG_UV,
+    WEBAUTHN_FLAG_BE,
+    WEBAUTHN_FLAG_BS,
+    PRF_WRAPPED_E2EE_LEN,
+    PASSKEY_AUTO_SLOT,
+    PASSKEY_EVENT_TOPICS,
+    normalizeP256SignatureLowS64,
+    extractP256PubKey64FromSpki,
+    detectPasskeyDeviceMetadata,
+    wrapE2eeMasterSeedWithPrf,
+    unwrapE2eeMasterSeedWithPrf,
+    packPasskeyInitDescriptor,
+    unpackPasskeyInitDescriptor,
+    computePasskeyExecChallenge32,
+    computePasskeyAddChallenge32,
+    computePasskeyLoginChallenge32,
+    computeTreasuryUnlockChallenge32,
+    computeTreasuryConfigChallenge32,
+    createPasskeyPairingInvite,
+    parsePasskeyPairingInviteFromUrl,
+    computePairingSas4Digits,
+    generateEphemeralHybridKemKeypair,
+    sealMasterSeedForNewDeviceKem,
+    openMasterSeedFromDeviceKem,
+    decodePasskeyPairingAnnouncedLog,
+    IdentityPasskeyAbi,
+    decodeIdentityPasskeysHex,
+    AccountingTreasuryGuardAbi,
+    decodeTreasuryGuardStateHex,
+    decodeIfrs9MarkovEclHex,
+  } = await import('../src/passkey.js');
+
+  // 32a. FIPS 180-4 SHA-256 & unpadded Base64URL
+  assert.equal(
+    bytesToHex(sha256Bytes('abc'), true),
+    '0xba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+  );
+  const chalRand = randomBytes(32);
+  const b64u = base64UrlEncode(chalRand);
+  assert.equal(b64u.length, 43);
+  assert.ok(!b64u.includes('='));
+  assert.deepEqual(base64UrlDecode(b64u), chalRand);
+
+  // 32b. High-S ASN.1 DER -> canonical 64B low-S NIST P-256 signature normalization
+  const rVal = 0x11223344556677889900aabbccddeeff11223344556677889900aabbccddeeffn;
+  const lowS = 0x0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20n;
+  const highS = P256_ORDER_N - lowS;
+  assert.ok(highS > P256_HALF_N);
+  const toBe32 = (bn) => {
+    const out = new Uint8Array(32);
+    let x = bn;
+    for (let i = 31; i >= 0; i--) {
+      out[i] = Number(x & 0xffn);
+      x >>= 8n;
+    }
+    return out;
+  };
+  const rBe = toBe32(rVal);
+  const highSBe = toBe32(highS); // top bit set (0xff...), so DER prefixes 0x00!
+  const derHighS = concatBytes(
+    new Uint8Array([0x30, 2 + rBe.length + 2 + 1 + highSBe.length, 0x02, rBe.length]),
+    rBe,
+    new Uint8Array([0x02, highSBe.length + 1, 0x00]),
+    highSBe
+  );
+  const norm64 = normalizeP256SignatureLowS64(derHighS);
+  assert.equal(norm64.length, 64);
+  assert.deepEqual(norm64.slice(0, 32), rBe);
+  assert.deepEqual(norm64.slice(32, 64), toBe32(lowS));
+
+  // SPKI 91-byte SubjectPublicKeyInfo extraction
+  const fakePk64 = new Uint8Array(64).map((_, i) => (i + 1) & 0xff);
+  const spki91 = concatBytes(
+    new Uint8Array(25).fill(0x30),
+    new Uint8Array([0x00, 0x04]),
+    fakePk64
+  );
+  assert.deepEqual(extractP256PubKey64FromSpki(spki91), fakePk64);
+
+  // 32c. Biometric / Device Auto-Detector (including iPadOS `Macintosh` UA + `maxTouchPoints > 1`)
+  const detIphone = detectPasskeyDeviceMetadata({
+    aaguidHex: 'fbfc3007-154e-4ecc-8c0b-6e020557d7bd',
+    authFlags: WEBAUTHN_FLAG_UP | WEBAUTHN_FLAG_UV | WEBAUTHN_FLAG_BE | WEBAUTHN_FLAG_BS,
+    authenticatorAttachment: 'platform',
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X)',
+    maxTouchPoints: 5,
+  });
+  assert.equal(detIphone.modalityTag, PASSKEY_MODALITY.FACE_ID);
+  assert.equal(detIphone.isSynced, true);
+  assert.match(detIphone.label, /iPhone - FaceID/);
+
+  const detIpadDesktopUa = detectPasskeyDeviceMetadata({
+    aaguidHex: 'fbfc3007154e4ecc8c0b6e020557d7bd',
+    authFlags: WEBAUTHN_FLAG_UP | WEBAUTHN_FLAG_UV | WEBAUTHN_FLAG_BE,
+    authenticatorAttachment: 'platform',
+    userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15',
+    maxTouchPoints: 5, // iPadOS desktop-class Safari!
+  });
+  assert.equal(detIpadDesktopUa.modalityTag, PASSKEY_MODALITY.AUTO_BIOMETRIC);
+  assert.match(detIpadDesktopUa.label, /iPad/);
+
+  const detMac = detectPasskeyDeviceMetadata({
+    aaguidHex: 'fbfc3007154e4ecc8c0b6e020557d7bd',
+    authFlags: WEBAUTHN_FLAG_UP | WEBAUTHN_FLAG_UV | WEBAUTHN_FLAG_BE,
+    authenticatorAttachment: 'platform',
+    userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+    maxTouchPoints: 0,
+  });
+  assert.equal(detMac.modalityTag, PASSKEY_MODALITY.FINGERPRINT);
+  assert.match(detMac.label, /Mac - TouchID/);
+
+  const detYubiBio = detectPasskeyDeviceMetadata({
+    aaguidHex: 'd8522d9f-575b-4866-88a9-ba99fa02f35b',
+    authFlags: WEBAUTHN_FLAG_UP | WEBAUTHN_FLAG_UV,
+    authenticatorAttachment: 'cross-platform',
+  });
+  assert.equal(detYubiBio.modalityTag, PASSKEY_MODALITY.FINGERPRINT);
+  assert.equal(detYubiBio.isSynced, false);
+  assert.match(detYubiBio.label, /YubiKey Bio/);
+
+  // 32d. Constant-salt PRF -> 60-byte AES-256-GCM E2EE backup round-trip & cross-Identity AAD defense
+  const aliceId = '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const bobId = '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const masterSeed32 = randomBytes(32);
+  const prfOut32 = randomBytes(32);
+  const credHash32 = sha256Bytes('cred-slot-0');
+  const wrapped60 = await wrapE2eeMasterSeedWithPrf(masterSeed32, prfOut32, aliceId, credHash32);
+  assert.equal(wrapped60.length, PRF_WRAPPED_E2EE_LEN);
+  const unwrappedSeed = await unwrapE2eeMasterSeedWithPrf(wrapped60, prfOut32, aliceId, credHash32);
+  assert.deepEqual(unwrappedSeed, masterSeed32);
+  assert.equal(await unwrapE2eeMasterSeedWithPrf(wrapped60, prfOut32, bobId, credHash32), null);
+
+  // 32e. PasskeyInitDescriptor + Stateless QR `pairPriv` + Post-Quantum ML-KEM-1024 (1,660B) Pairing + 4-digit SAS
+  const rpHash32 = sha256Bytes('superlexicon.com');
+  const descBytes = packPasskeyInitDescriptor({
+    pk64Bytes: fakePk64,
+    credIdHash32: credHash32,
+    rpIdHash32: rpHash32,
+    authFlags: 0x1d,
+    modalityTag: PASSKEY_MODALITY.FACE_ID,
+    label: 'iPhone - FaceID',
+    prfWrapped60: wrapped60,
+  });
+  const unpackedDesc = unpackPasskeyInitDescriptor(descBytes);
+  assert.equal(unpackedDesc.label, 'iPhone - FaceID');
+  assert.equal(unpackedDesc.isSynced, true);
+  assert.deepEqual(unpackedDesc.prfWrapped60, wrapped60);
+
+  const invite = createPasskeyPairingInvite(aliceId, 'https://superlexicon.com/app');
+  const parsedInvite = parsePasskeyPairingInviteFromUrl(invite.pairingUrl);
+  assert.equal(parsedInvite.identityAddr, aliceId);
+  assert.equal(parsedInvite.pairEoa, invite.pairEoa);
+
+  const kem2 = generateEphemeralHybridKemKeypair();
+  assert.equal(kem2.ek1600.length, 1600);
+  const sas1 = computePairingSas4Digits(credHash32, kem2.ek1600);
+  assert.match(sas1, /^\d{4}$/);
+
+  const annPayload = concatBytes(u16BEBytes(descBytes.length), descBytes, kem2.ek1600);
+  const annDecoded = decodePasskeyPairingAnnouncedLog({
+    topics: [
+      PASSKEY_EVENT_TOPICS.PasskeyPairingAnnounced,
+      '0x' + '00'.repeat(12) + invite.pairEoa.slice(2),
+      bytesToHex(credHash32, true),
+    ],
+    data: bytesToHex(annPayload, true),
+  });
+  assert.ok(annDecoded);
+  assert.equal(annDecoded.sas4Digits, sas1);
+  assert.equal(annDecoded.parsedDesc.label, 'iPhone - FaceID');
+
+  const sealed1660 = sealMasterSeedForNewDeviceKem(masterSeed32, kem2.ek1600, aliceId);
+  assert.equal(sealed1660.length, 1660);
+  assert.deepEqual(openMasterSeedFromDeviceKem(sealed1660, kem2.dk3200, aliceId), masterSeed32);
+  assert.equal(openMasterSeedFromDeviceKem(sealed1660, kem2.dk3200, bobId), null);
+
+  // 32f. Domain-separated challenges, IdentityPasskeyAbi & AccountingTreasuryGuardAbi binary decoders
+  const chainUuid16 = new Uint8Array(16).fill(0x51);
+  assert.equal(
+    computePasskeyExecChallenge32({
+      chainUuid: chainUuid16,
+      identityAddr: aliceId,
+      passkeyNonce: 3,
+      targetAddr: bobId,
+      subCalldata: '0x12345678',
+    }).length,
+    32
+  );
+  assert.equal(
+    computePasskeyAddChallenge32({
+      chainUuid: chainUuid16,
+      identityAddr: aliceId,
+      passkeyNonce: 3,
+      newPasskeyDesc: descBytes,
+      sealedE2eeBytes: sealed1660,
+    }).length,
+    32
+  );
+  assert.equal(
+    computePasskeyLoginChallenge32({
+      chainUuid: chainUuid16,
+      sessionDelegateAddr: bobId,
+      allowed: true,
+      expiryBlock: 999,
+    }).length,
+    32
+  );
+  assert.equal(
+    computeTreasuryUnlockChallenge32({
+      chainUuid: chainUuid16,
+      accountingLedgerAddr: bobId,
+      unlockNonce: 1,
+      officerIdentityAddr: aliceId,
+    }).length,
+    32
+  );
+  assert.equal(
+    computeTreasuryConfigChallenge32({
+      chainUuid: chainUuid16,
+      accountingLedgerAddr: bobId,
+      unlockNonce: 1,
+      officerIdentityAddr: aliceId,
+      burstBudget: 10000,
+      dailyCap: 30000,
+    }).length,
+    32
+  );
+
+  // Verify `decodeIdentityPasskeysHex` wire format (`[count:2][208B fixed + lbl]`)
+  const lblBytes = utf8ToBytes('Mac - TouchID');
+  const slotWire = new Uint8Array(2 + 208 + lblBytes.length);
+  slotWire[0] = 0;
+  slotWire[1] = 1; // count = 1
+  slotWire[2] = 0; // slotIdx = 0
+  slotWire[3] = PASSKEY_STATUS_ACTIVE;
+  slotWire[4] = 64; // pkLen
+  slotWire.set(fakePk64, 5);
+  slotWire.set(credHash32, 70);
+  slotWire.set(rpHash32, 102);
+  slotWire.set([0, 0, 0, 7], 134); // signCount = 7
+  slotWire[138] = 0x1d; // BE | BS | UV | UP
+  slotWire[139] = PASSKEY_MODALITY.FINGERPRINT;
+  slotWire.set(u64BEBytes(512), 140); // addedBlock = 512
+  slotWire[148] = PRF_WRAPPED_E2EE_LEN;
+  slotWire.set(wrapped60, 149);
+  slotWire[209] = lblBytes.length;
+  slotWire.set(lblBytes, 210);
+  const decodedSlots = decodeIdentityPasskeysHex(bytesToHex(slotWire, true));
+  assert.equal(decodedSlots.length, 1);
+  assert.equal(decodedSlots[0].signCount, 7);
+  assert.equal(decodedSlots[0].isSynced, true);
+  assert.equal(decodedSlots[0].hasPrfBackup, true);
+  assert.equal(decodedSlots[0].label, 'Mac - TouchID');
+
+  // Verify ABI selectors & decoders for TreasuryGuard + IFRS 9 Markov ECL
+  assert.ok(IdentityPasskeyAbi.authorizeSessionWithPasskey(PASSKEY_AUTO_SLOT, bobId, true, 600, new Uint8Array(37), utf8ToBytes('{}'), norm64).startsWith('0x'));
+  assert.ok(AccountingTreasuryGuardAbi.unlockTreasuryWithPasskey(aliceId, PASSKEY_AUTO_SLOT, new Uint8Array(37), utf8ToBytes('{}'), norm64).startsWith('0x'));
+
+  const word32 = (n) => concatBytes(new Uint8Array(24), u64BEBytes(n));
+  const tgWords = concatBytes(
+    word32(1), word32(1), word32(2), word32(10000), word32(30000),
+    word32(14000), word32(14000), word32(3), word32(3), word32(7850)
+  );
+  const tgDec = decodeTreasuryGuardStateHex(bytesToHex(tgWords, true));
+  assert.equal(tgDec.enabled, true);
+  assert.equal(tgDec.locked, true);
+  assert.equal(tgDec.unlockNonce, 2);
+  assert.equal(tgDec.lastRiskBps, 7850);
+
+  const eclWords = concatBytes(
+    word32(100000), word32(25000), word32(10000), word32(5000),
+    word32(18420), word32(23900), word32(12500)
+  );
+  const eclDec = decodeIfrs9MarkovEclHex(bytesToHex(eclWords, true));
+  assert.equal(eclDec.stage1Performing, 100000);
+  assert.equal(eclDec.migratedStage3AtHorizon, 18420);
+  assert.equal(eclDec.markovEclTotal, 23900);
+  assert.equal(eclDec.deterministicAgingEcl, 12500);
+}
+
+console.log('✅ @superlexicon/sdk unit test suite passed (32/32 test groups)!');
 process.exit(0);

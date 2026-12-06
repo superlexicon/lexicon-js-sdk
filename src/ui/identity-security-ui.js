@@ -14,10 +14,34 @@ import {
   generatePrivateKeyHex,
   deriveKeypairInfo,
 } from '../crypto.js';
-import { shortHex, truncAddr4, ZERO_ADDR } from '../abi.js';
-import { SlxNonceQueue, SlxHfsCache, slxNodeRpc } from '../rpc.js';
+import { shortHex, truncAddr4, ZERO_ADDR, decodeUintWord } from '../abi.js';
+import { SlxNonceQueue, SlxHfsCache, slxNodeRpc, slxResolveSubnetChainInfo } from '../rpc.js';
 import { slxWaitForReceipt } from '../events.js';
 import { wrapSecretForRecipientSecp } from '../confidential.js';
+import { readOnChainIdentityProfile } from '../identity.js';
+import {
+  PASSKEY_STATUS_ACTIVE,
+  PASSKEY_MODALITY,
+  PASSKEY_AUTO_SLOT,
+  PASSKEY_EVENT_TOPICS,
+  IdentityPasskeyAbi,
+  getWebAuthnEnvironmentSupport,
+  packPasskeyInitDescriptor,
+  wrapE2eeMasterSeedWithPrf,
+  computePasskeyAddChallenge32,
+  computePasskeySealChallenge32,
+  computePasskeyRemoveChallenge32,
+  createPasskeyPairingInvite,
+  parsePasskeyPairingInviteFromUrl,
+  computePairingSas4Digits,
+  generateEphemeralHybridKemKeypair,
+  sealMasterSeedForNewDeviceKem,
+  openMasterSeedFromDeviceKem,
+  registerBrowserPasskey,
+  signBrowserPasskeyAssertion,
+  decodeIdentityPasskeysHex,
+  decodePasskeyPairingAnnouncedLog,
+} from '../passkey.js';
 import {
   DEV_STATUS_ACTIVE,
   SLOT_STATUS_ACTIVE,
@@ -31,6 +55,7 @@ import {
   IdentityV4RecoveryAbi,
   resolveIdentityEncryptionKeys,
   saveLocalPairedMasterSeed,
+  wrapMasterSeedForDevice,
   encryptShareWithPassphrase,
   decryptShareWithPassphrase,
   splitSecretPedersenVss,
@@ -92,10 +117,22 @@ export function createIdentitySecurityTabController({
   onWalletSwitch,
 }) {
   const nonceQueue = new SlxNonceQueue({ rpcUrlFn: getRpcUrl });
+  const initialInvite = parsePasskeyPairingInviteFromUrl();
+  if (initialInvite && typeof window !== 'undefined' && window.history?.replaceState) {
+    try {
+      const cleanUrl = new URL(window.location.href);
+      cleanUrl.searchParams.delete('slxPairId');
+      cleanUrl.searchParams.delete('slxPairKey');
+      window.history.replaceState({}, '', cleanUrl.toString());
+    } catch (_) {}
+  }
+
   const state = {
     loading: false,
     busy: false,
     devices: [],
+    passkeys: [],
+    passkeyNonce: 0,
     recState: null,
     myKeychain: [],
     oracleMeta: null,
@@ -103,7 +140,27 @@ export function createIdentitySecurityTabController({
     lastPairedDeviceJson: null,
     recoverTargetAddr: '',
     currentBlock: 0,
+    // Device 1 outbound pairing invite & detected Device 2 announcement
+    outboundPairingInvite: null,
+    outboundPairingFromBlock: 0,
+    detectedNewDeviceAnnounce: null,
+    pairingPollTimer: null,
+    // Device 2 inbound pairing invite (`?slxPairId=...&slxPairKey=...`)
+    inboundPairingInvite: initialInvite,
+    inboundSas4Digits: '',
+    inboundAwaitingApproval: false,
   };
+
+  function stopPairingPoller() {
+    if (state.pairingPollTimer) {
+      clearInterval(state.pairingPollTimer);
+      state.pairingPollTimer = null;
+    }
+  }
+
+  function padAddrTopic32(addrHex) {
+    return '0x' + '00'.repeat(12) + String(addrHex || '').replace(/^0x/i, '').toLowerCase().slice(-40);
+  }
 
   async function refresh() {
     state.loading = true;
@@ -128,7 +185,7 @@ export function createIdentitySecurityTabController({
 
       const idRec = wallet.getIdentityRecord?.();
       if (idRec?.identityAddr) {
-        const [devHex, recHex, gkHex] = await Promise.all([
+        const [devHex, recHex, gkHex, pkHex, pkNonceHex] = await Promise.all([
           slxNodeRpc(rpcUrl, 'eth_call', [
             { to: idRec.identityAddr, data: IdentityV4RecoveryAbi.getOwnerDevices() },
             'latest',
@@ -141,12 +198,24 @@ export function createIdentitySecurityTabController({
             { to: idRec.identityAddr, data: IdentityV4RecoveryAbi.getGuardianKeychain() },
             'latest',
           ]).catch(() => '0x'),
+          slxNodeRpc(rpcUrl, 'eth_call', [
+            { to: idRec.identityAddr, data: IdentityPasskeyAbi.getPasskeys() },
+            'latest',
+          ]).catch(() => '0x'),
+          slxNodeRpc(rpcUrl, 'eth_call', [
+            { to: idRec.identityAddr, data: IdentityPasskeyAbi.passkeyNonce() },
+            'latest',
+          ]).catch(() => '0x0'),
         ]);
         state.devices = decodeOwnerDevicesHex(devHex);
         state.recState = decodeRecoveryStateHex(recHex);
         state.myKeychain = decodeGuardianKeychainHex(gkHex);
+        state.passkeys = decodeIdentityPasskeysHex(pkHex);
+        state.passkeyNonce = Number(decodeUintWord(pkNonceHex));
       } else {
         state.devices = [];
+        state.passkeys = [];
+        state.passkeyNonce = 0;
         state.recState = null;
         state.myKeychain = [];
       }
@@ -159,6 +228,8 @@ export function createIdentitySecurityTabController({
     const idRec = wallet.getIdentityRecord?.();
     const myEoa = wallet.keypair.address.toLowerCase();
     const activeDevices = state.devices.filter((d) => d.status === DEV_STATUS_ACTIVE);
+    const activePasskeys = state.passkeys.filter((p) => p.status === PASSKEY_STATUS_ACTIVE);
+    const webauthnEnv = getWebAuthnEnvironmentSupport();
     const rs = state.recState;
     const activeSess =
       rs?.session && (rs.session.status === REC_STATUS_COLLECTING || rs.session.status === REC_STATUS_TIMELOCKED)
@@ -184,7 +255,192 @@ export function createIdentitySecurityTabController({
           .join('')
       : `<div style="font-size:0.71rem;color:#94a3b8;">No Stateless Biometric Oracle slots detected in manifest yet.</div>`;
 
+    const inboundInviteHtml = state.inboundPairingInvite
+      ? `
+        <div class="slx-panel-box" style="border-color:rgba(52,211,153,0.75);background:linear-gradient(135deg,rgba(6,78,59,0.38) 0%,rgba(15,23,42,0.92) 100%);">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+            <div>
+              <strong style="color:#6ee7b7;font-size:0.83rem;">📲 Pair This Device to Identity <code>${shortHex(state.inboundPairingInvite.identityAddr)}</code></strong>
+              <div style="font-size:0.7rem;color:#cbd5e1;margin-top:2px;">
+                Register FaceID / TouchID on this device and generate an ephemeral <code>ML-KEM-1024</code> keypair so your existing device re-encrypts your E2EE key directly to this device.
+              </div>
+            </div>
+            <button type="button" class="slx-mini-btn" id="slxPkDismissInboundBtn" ${state.busy ? 'disabled' : ''}>✕ Dismiss</button>
+          </div>
+          ${
+            state.inboundSas4Digits
+              ? `
+              <div style="padding:0.5rem 0.65rem;border-radius:0.48rem;background:#040b16;border:1px solid rgba(56,189,248,0.5);font-family:monospace;font-size:0.74rem;color:#e2e8f0;">
+                🔑 Match 4-Digit SAS Code on Existing Device: <strong style="color:#fde68a;font-size:0.95rem;letter-spacing:0.12em;">${esc(state.inboundSas4Digits)}</strong>
+                <div style="font-size:0.67rem;color:#94a3b8;margin-top:3px;">
+                  ${state.inboundAwaitingApproval ? '⏳ Waiting for FaceID / TouchID confirmation on your existing device…' : '✓ Pairing announcement broadcast.'}
+                </div>
+              </div>
+            `
+              : `
+              <div style="display:flex;gap:0.4rem;flex-wrap:wrap;align-items:center;">
+                <select id="slxPkInboundModality" class="slx-input-field" style="max-width:220px;font-size:0.71rem;">
+                  <option value="auto">Auto-Detect (FaceID / TouchID)</option>
+                  <option value="${PASSKEY_MODALITY.FACE_ID}">FaceID (Facial Biometric)</option>
+                  <option value="${PASSKEY_MODALITY.FINGERPRINT}">Fingerprint / TouchID</option>
+                  <option value="${PASSKEY_MODALITY.HARDWARE_KEY}">Hardware Security Key</option>
+                </select>
+                <button type="button" class="slx-mini-btn emerald" id="slxPkAcceptInboundBtn" ${state.busy || !webauthnEnv.supported ? 'disabled' : ''}>
+                  🔐 Register Passkey on This Device &amp; Pair
+                </button>
+              </div>
+            `
+          }
+        </div>
+      `
+      : '';
+
+    const passkeyCardHtml = `
+      <div class="slx-panel-box" style="border-color:rgba(56,189,248,0.45);">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+          <div>
+            <strong style="color:#6ee7b7;font-size:0.84rem;">🔐 Seedless Hardware WebAuthn Passkeys (<code>Identity</code> v7 • <code>NIST P-256</code>)</strong>
+            <div style="font-size:0.7rem;color:#94a3b8;margin-top:2px;">
+              Up to 4 hardware Passkey slots (FaceID, TouchID, Android Biometric, YubiKey Bio). Hot browser session keys cannot alter Passkeys or recovery; wiped browsers self-heal via <code>60B AES-256-GCM(PRF)</code>.
+            </div>
+          </div>
+          <button type="button" class="slx-mini-btn" id="slxSecRefreshBtn">${state.loading ? '⏳ Syncing…' : '↻ Sync'}</button>
+        </div>
+
+        ${
+          !idRec
+            ? `
+          <div style="display:flex;gap:0.45rem;flex-wrap:wrap;align-items:center;">
+            <button type="button" class="slx-mini-btn emerald" id="slxPkSignInBtn" ${state.busy || !webauthnEnv.supported ? 'disabled' : ''}>
+              🔐 Sign in with Existing Passkey (1-Scan FaceID / Fingerprint)
+            </button>
+            ${
+              !webauthnEnv.supported
+                ? `<span style="font-size:0.68rem;color:#fbbf24;">Requires HTTPS or <code>http://localhost</code></span>`
+                : `<span style="font-size:0.68rem;color:#94a3b8;">Discovers your 20-byte Identity address &amp; unwraps E2EE keys automatically.</span>`
+            }
+          </div>
+        `
+            : `
+          <div style="display:flex;flex-direction:column;gap:0.38rem;">
+            ${
+              activePasskeys.length === 0
+                ? `<div style="padding:0.45rem 0.6rem;border-radius:0.45rem;background:rgba(245,158,11,0.12);border:1px solid rgba(251,191,36,0.4);font-size:0.71rem;color:#fde68a;">
+                     No Hardware Passkey enrolled yet — add This Device or a Hardware Security Key below to upgrade this Identity to seedless hardware custody.
+                   </div>`
+                : activePasskeys
+                    .map(
+                      (pk) => `
+                  <div class="slx-hfs-row valid" style="align-items:flex-start;gap:0.5rem;">
+                    <div style="display:flex;flex-direction:column;gap:3px;flex:1;min-width:0;">
+                      <div style="display:flex;align-items:center;gap:0.38rem;flex-wrap:wrap;">
+                        <strong style="color:#f8fafc;">#${pk.slotIdx} ${esc(pk.label || 'Passkey')}</strong>
+                        <span style="padding:0.08rem 0.42rem;border-radius:999px;background:rgba(16,185,129,0.2);border:1px solid rgba(52,211,153,0.45);color:#6ee7b7;font-family:monospace;font-size:0.62rem;">
+                          ${esc(pk.modalityLabel)}
+                        </span>
+                        <span style="padding:0.08rem 0.42rem;border-radius:999px;background:${pk.isSynced ? 'rgba(56,189,248,0.18)' : 'rgba(168,85,247,0.2)'};color:${pk.isSynced ? '#7dd3fc' : '#d8b4fe'};font-family:monospace;font-size:0.62rem;">
+                          ${esc(pk.syncBadge)}
+                        </span>
+                        <span style="font-family:monospace;font-size:0.62rem;color:${pk.hasPrfBackup ? '#6ee7b7' : '#fbbf24'};">
+                          ${pk.hasPrfBackup ? '🔒 60B PRF E2EE Sealed' : '⚠ No PRF Backup'}
+                        </span>
+                      </div>
+                      <div style="font-family:monospace;font-size:0.66rem;color:#94a3b8;">
+                        CredHash <code>${shortHex(pk.credIdHashHex)}</code> • SignCnt <strong>${pk.signCount}</strong> • Blk #${pk.addedBlock}
+                      </div>
+                    </div>
+                    <div style="display:flex;gap:0.3rem;flex-wrap:wrap;align-items:center;">
+                      ${
+                        !pk.hasPrfBackup
+                          ? `<button type="button" class="slx-mini-btn sky" data-pk-seal-prf="${pk.slotIdx}" ${state.busy || !webauthnEnv.supported ? 'disabled' : ''} title="Seal 60-byte AES-256-GCM(PRF) E2EE backup on this slot">🔒 Seal PRF</button>`
+                          : ''
+                      }
+                      <select data-pk-mod-sel="${pk.slotIdx}" data-pk-cur-lbl="${esc(pk.label || 'Passkey')}" class="slx-input-field" style="padding:0.18rem 0.36rem;font-size:0.65rem;max-width:132px;" title="Update biometric display badge">
+                        <option value="0" ${pk.modalityTag === 0 ? 'selected' : ''}>Biometric</option>
+                        <option value="1" ${pk.modalityTag === 1 ? 'selected' : ''}>FaceID</option>
+                        <option value="2" ${pk.modalityTag === 2 ? 'selected' : ''}>Fingerprint</option>
+                        <option value="3" ${pk.modalityTag === 3 ? 'selected' : ''}>Hardware Key</option>
+                      </select>
+                      ${
+                        activePasskeys.length > 1
+                          ? `<button type="button" class="slx-mini-btn rose" data-pk-remove="${pk.slotIdx}" ${state.busy || !webauthnEnv.supported ? 'disabled' : ''}>✕ Remove</button>`
+                          : ''
+                      }
+                    </div>
+                  </div>
+                `
+                    )
+                    .join('')
+            }
+          </div>
+
+          ${
+            activePasskeys.length < 4
+              ? `
+            <div style="display:flex;gap:0.38rem;flex-wrap:wrap;align-items:center;padding-top:0.35rem;border-top:1px solid rgba(71,85,105,0.35);">
+              <input id="slxPkNewLabel" type="text" maxlength="28" class="slx-input-field" placeholder="Optional label (auto-detects iPhone/Mac/iPad/YubiKey)" style="max-width:215px;font-size:0.71rem;" />
+              <select id="slxPkNewModality" class="slx-input-field" style="max-width:155px;font-size:0.7rem;">
+                <option value="auto">Auto-Detect Modality</option>
+                <option value="${PASSKEY_MODALITY.FACE_ID}">FaceID</option>
+                <option value="${PASSKEY_MODALITY.FINGERPRINT}">Fingerprint / TouchID</option>
+                <option value="${PASSKEY_MODALITY.HARDWARE_KEY}">Hardware Key</option>
+              </select>
+              <button type="button" class="slx-mini-btn emerald" id="slxPkAddPlatformBtn" ${state.busy || !webauthnEnv.supported ? 'disabled' : ''}>
+                ➕ Add This Device
+              </button>
+              <button type="button" class="slx-mini-btn sky" id="slxPkAddCrossBtn" ${state.busy || !webauthnEnv.supported ? 'disabled' : ''}>
+                🔑 Add Hardware Key
+              </button>
+              ${
+                activePasskeys.length > 0
+                  ? `<button type="button" class="slx-mini-btn amber" id="slxPkStartQrPairBtn" ${state.busy || !webauthnEnv.supported ? 'disabled' : ''}>
+                       📲 Add Another Device (Pairing Link)
+                     </button>`
+                  : ''
+              }
+            </div>
+          `
+              : `<div style="font-size:0.69rem;color:#94a3b8;">Maximum 4 Passkey slots active — remove a slot before adding another.</div>`
+          }
+
+          ${
+            state.outboundPairingInvite
+              ? `
+            <div style="margin-top:0.35rem;padding:0.55rem 0.68rem;border-radius:0.5rem;background:#050c19;border:1px solid rgba(251,191,36,0.5);display:flex;flex-direction:column;gap:0.42rem;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;flex-wrap:wrap;">
+                <strong style="font-size:0.74rem;color:#fde68a;">📲 Open This One-Time Pairing Link on Your New Phone / Laptop</strong>
+                <div style="display:flex;gap:0.3rem;">
+                  <button type="button" class="slx-mini-btn sky" id="slxPkCopyInviteBtn">📋 Copy Pairing Link</button>
+                  <button type="button" class="slx-mini-btn" id="slxPkCancelInviteBtn">✕ Close</button>
+                </div>
+              </div>
+              <input type="text" readonly class="slx-input-field" value="${esc(state.outboundPairingInvite.pairingUrl)}" style="font-family:monospace;font-size:0.66rem;color:#bae6fd;" onclick="this.select()" />
+              ${
+                state.detectedNewDeviceAnnounce
+                  ? `
+                  <div style="padding:0.45rem 0.6rem;border-radius:0.45rem;background:rgba(16,185,129,0.14);border:1px solid rgba(52,211,153,0.55);display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+                    <div style="font-size:0.71rem;color:#e2e8f0;">
+                      <div>New Device Ready: <strong>${esc(state.detectedNewDeviceAnnounce.parsedDesc.label)}</strong></div>
+                      <div style="font-family:monospace;margin-top:2px;">Verify 4-Digit SAS Code Matches: <strong style="color:#fde68a;font-size:0.92rem;letter-spacing:0.1em;">${esc(state.detectedNewDeviceAnnounce.sas4Digits)}</strong></div>
+                    </div>
+                    <button type="button" class="slx-mini-btn emerald" id="slxPkApproveNewDevBtn" ${state.busy ? 'disabled' : ''}>
+                      ✅ Confirm ${esc(state.detectedNewDeviceAnnounce.sas4Digits)} &amp; Re-Encrypt E2EE Key
+                    </button>
+                  </div>
+                `
+                  : `<div style="font-family:monospace;font-size:0.67rem;color:#94a3b8;">⏳ Listening on Subnet 1 for New Device Passkey + <code>ML-KEM-1024</code> public key announcement…</div>`
+              }
+            </div>
+          `
+              : ''
+          }
+        `
+        }
+      </div>
+    `;
+
     return `
+      ${inboundInviteHtml}
       ${
         activeSess && idRec
           ? `
@@ -206,15 +462,16 @@ export function createIdentitySecurityTabController({
           : ''
       }
 
+      ${passkeyCardHtml}
+
       <div class="slx-panel-box">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
           <div>
-            <strong style="color:#7dd3fc;font-size:0.83rem;">📱 Multi-Device Owner Key Ring (<code>Identity</code> v4)</strong>
+            <strong style="color:#7dd3fc;font-size:0.83rem;">📱 Session &amp; Multi-Device Key Ring (<code>Identity</code> v4/v7)</strong>
             <div style="font-size:0.7rem;color:#94a3b8;margin-top:2px;">
-              Authorize multiple self-managed device keypairs (laptop, phone, radio slate) with per-device ECIES-wrapped encryption seeds so every device decrypts your channels &amp; payslips without sharing EOA signing keys.
+              Authorize hot session delegates or secondary device keypairs (laptop, phone, radio slate) for zero-prompt gameplay and high-frequency messaging.
             </div>
           </div>
-          <button type="button" class="slx-mini-btn" id="slxSecRefreshBtn">${state.loading ? '⏳ Syncing…' : '↻ Sync'}</button>
         </div>
 
         ${
@@ -328,6 +585,533 @@ export function createIdentitySecurityTabController({
 
   function wireEvents(modalRoot) {
     modalRoot.querySelector('#slxSecRefreshBtn')?.addEventListener('click', () => refresh());
+
+    modalRoot.querySelector('#slxPkSignInBtn')?.addEventListener('click', async () => {
+      if (state.busy) return;
+      state.busy = true;
+      setStatus('⏳ Scan FaceID / Fingerprint to sign in with your Passkey…');
+      requestRender();
+      try {
+        const rec = await wallet.signInWithPasskey({
+          rpcUrl: getRpcUrl(),
+          onStatus: (msg) => setStatus(`⏳ ${msg}`),
+        });
+        setStatus(`✓ Signed in as "${rec.nickname}" (${shortHex(rec.identityAddr)}) via Hardware Passkey!`);
+        if (onWalletSwitch) await onWalletSwitch(wallet.keypair);
+        await refresh();
+      } catch (err) {
+        setStatus(`⚠ ${err?.message || err}`);
+      } finally {
+        state.busy = false;
+        requestRender();
+      }
+    });
+
+    modalRoot.querySelector('#slxPkDismissInboundBtn')?.addEventListener('click', () => {
+      stopPairingPoller();
+      state.inboundPairingInvite = null;
+      state.inboundSas4Digits = '';
+      state.inboundAwaitingApproval = false;
+      requestRender();
+    });
+
+    modalRoot.querySelector('#slxPkAcceptInboundBtn')?.addEventListener('click', async () => {
+      const inv = state.inboundPairingInvite;
+      if (!inv || state.busy) return;
+      const modVal = modalRoot.querySelector('#slxPkInboundModality')?.value ?? 'auto';
+      state.busy = true;
+      setStatus(`⏳ [Device 2] Registering local Passkey & ML-KEM-1024 keypair for ${shortHex(inv.identityAddr)}…`);
+      requestRender();
+      try {
+        const rpcUrl = getRpcUrl();
+        const prof = await readOnChainIdentityProfile(rpcUrl, inv.identityAddr).catch(() => ({}));
+        const nick = prof?.nickname || `Capt_${truncAddr4(inv.identityAddr)}`;
+        const reg = await registerBrowserPasskey({
+          identityAddrHex: inv.identityAddr,
+          handle: nick,
+          nickname: nick,
+          attachmentMode: 'platform',
+        });
+        const effMod = modVal === 'auto' ? reg.detected.modalityTag : Number(modVal);
+        const passkeyDesc = packPasskeyInitDescriptor({
+          pk64Bytes: reg.pk64,
+          credIdHash32: reg.credIdHash,
+          rpIdHash32: reg.rpIdHash,
+          authFlags: reg.authFlags,
+          modalityTag: effMod,
+          label: reg.detected.label,
+          prfWrapped60: null,
+        });
+        const kem = generateEphemeralHybridKemKeypair();
+        const sas = computePairingSas4Digits(reg.credIdHash, kem.ek1600);
+        const blkHex = await slxNodeRpc(rpcUrl, 'eth_blockNumber', []).catch(() => '0x0');
+        const fromBlockHex = `0x${Math.max(0, Number(BigInt(blkHex || '0x0'))).toString(16)}`;
+
+        await sendSignedChecked(
+          rpcUrl,
+          nonceQueue,
+          null,
+          inv.pairPrivateKey,
+          inv.identityAddr,
+          IdentityPasskeyAbi.announcePasskeyPairing(passkeyDesc, kem.ek1600),
+          [inv.identityAddr],
+          'announcePasskeyPairing'
+        );
+
+        state.inboundSas4Digits = sas;
+        state.inboundAwaitingApproval = true;
+        setStatus(`🔑 Verify code ${sas} on your existing device and confirm FaceID / TouchID there…`);
+        requestRender();
+
+        stopPairingPoller();
+        state.pairingPollTimer = setInterval(async () => {
+          try {
+            const logs = await slxNodeRpc(rpcUrl, 'eth_getLogs', [
+              {
+                address: inv.identityAddr,
+                fromBlock: fromBlockHex,
+                toBlock: 'latest',
+                topics: [PASSKEY_EVENT_TOPICS.PasskeyAdded, null, reg.credIdHashHex],
+              },
+            ]);
+            if (!Array.isArray(logs) || logs.length === 0) return;
+            stopPairingPoller();
+            const addedLog = logs[logs.length - 1];
+            const sealedBytes = hexToBytes(addedLog.data || '0x');
+            if (sealedBytes.length > 0) {
+              const opened32 = openMasterSeedFromDeviceKem(sealedBytes, kem.dk3200, inv.identityAddr);
+              if (opened32) {
+                saveLocalPairedMasterSeed(inv.identityAddr, bytesToHex(opened32, true));
+              }
+            }
+            state.inboundAwaitingApproval = false;
+            state.inboundPairingInvite = null;
+            state.inboundSas4Digits = '';
+            setStatus('⏳ Passkey added & E2EE key decrypted! Scan once more to authorize this browser session…');
+            requestRender();
+            const signedIn = await wallet.signInWithPasskey({ rpcUrl });
+            setStatus(`🎉 Device paired & signed in as "${signedIn.nickname}" (${shortHex(signedIn.identityAddr)})!`);
+            if (onWalletSwitch) await onWalletSwitch(wallet.keypair);
+            await refresh();
+          } catch (_) {}
+        }, 1600);
+      } catch (err) {
+        setStatus(`⚠ ${err?.message || err}`);
+      } finally {
+        state.busy = false;
+        requestRender();
+      }
+    });
+
+    const handleAddLocalOrHardwarePasskey = async (attachmentMode) => {
+      const idRec = wallet.getIdentityRecord?.();
+      if (!idRec?.identityAddr || state.busy) return;
+      const customLbl = String(modalRoot.querySelector('#slxPkNewLabel')?.value || '').trim();
+      const modVal = modalRoot.querySelector('#slxPkNewModality')?.value ?? 'auto';
+      const activePasskeys = state.passkeys.filter((p) => p.status === PASSKEY_STATUS_ACTIVE);
+      state.busy = true;
+      setStatus(
+        attachmentMode === 'cross-platform'
+          ? '⏳ Touch your Hardware Security Key to register its NIST P-256 Passkey…'
+          : '⏳ Scan FaceID / TouchID on this device to register its Passkey…'
+      );
+      requestRender();
+      try {
+        const rpcUrl = getRpcUrl();
+        const reg = await registerBrowserPasskey({
+          identityAddrHex: idRec.identityAddr,
+          handle: idRec.handle || idRec.nickname,
+          nickname: idRec.nickname,
+          attachmentMode,
+        });
+        let prfWrapped60 = null;
+        if (reg.prfOutput32) {
+          const myKeys = await resolveIdentityEncryptionKeys(
+            rpcUrl,
+            wallet.keypair.privateKey,
+            idRec.identityAddr
+          ).catch(() => null);
+          if (myKeys?.masterSeedBytes32) {
+            prfWrapped60 = await wrapE2eeMasterSeedWithPrf(
+              myKeys.masterSeedBytes32,
+              reg.prfOutput32,
+              idRec.identityAddr,
+              reg.credIdHash
+            );
+          }
+        }
+        const effMod = modVal === 'auto' ? reg.detected.modalityTag : Number(modVal);
+        const effLbl = (customLbl || reg.detected.label || 'Passkey').slice(0, 32);
+        const desc = packPasskeyInitDescriptor({
+          pk64Bytes: reg.pk64,
+          credIdHash32: reg.credIdHash,
+          rpIdHash32: reg.rpIdHash,
+          authFlags: reg.authFlags,
+          modalityTag: effMod,
+          label: effLbl,
+          prfWrapped60,
+        });
+
+        if (activePasskeys.length === 0) {
+          await sendSignedChecked(
+            rpcUrl,
+            nonceQueue,
+            wallet,
+            wallet.keypair.privateKey,
+            idRec.identityAddr,
+            IdentityPasskeyAbi.enrollFirstPasskey(desc),
+            [idRec.identityAddr],
+            `enrollFirstPasskey("${effLbl}")`
+          );
+        } else {
+          setStatus('⏳ Confirm with an existing active Passkey to authorize the new slot…');
+          requestRender();
+          const [chainInfo, pkNonceHex] = await Promise.all([
+            slxResolveSubnetChainInfo(rpcUrl),
+            slxNodeRpc(rpcUrl, 'eth_call', [
+              { to: idRec.identityAddr, data: IdentityPasskeyAbi.passkeyNonce() },
+              'latest',
+            ]),
+          ]);
+          const pkNonce = decodeUintWord(pkNonceHex);
+          const chal32 = computePasskeyAddChallenge32({
+            chainUuid: chainInfo.chainUuid,
+            identityAddr: idRec.identityAddr,
+            passkeyNonce: pkNonce,
+            newPasskeyDesc: desc,
+            newDelegateAddr: ZERO_ADDR,
+            sealedE2eeBytes: new Uint8Array(0),
+          });
+          const assertion = await signBrowserPasskeyAssertion({
+            challenge32Bytes: chal32,
+            requestPrf: false,
+          });
+          await sendSignedChecked(
+            rpcUrl,
+            nonceQueue,
+            wallet,
+            wallet.keypair.privateKey,
+            idRec.identityAddr,
+            IdentityPasskeyAbi.addPasskeyWithAssertion(
+              PASSKEY_AUTO_SLOT,
+              desc,
+              ZERO_ADDR,
+              new Uint8Array(0),
+              assertion.authData,
+              assertion.clientDataJson,
+              assertion.sig64
+            ),
+            [idRec.identityAddr],
+            `addPasskeyWithAssertion("${effLbl}")`
+          );
+        }
+        setStatus(`✓ Enrolled Passkey "${effLbl}" (${reg.detected.syncBadge})!`);
+        await refresh();
+      } catch (err) {
+        setStatus(`⚠ ${err?.message || err}`);
+      } finally {
+        state.busy = false;
+        requestRender();
+      }
+    };
+
+    modalRoot.querySelector('#slxPkAddPlatformBtn')?.addEventListener('click', () =>
+      handleAddLocalOrHardwarePasskey('platform')
+    );
+    modalRoot.querySelector('#slxPkAddCrossBtn')?.addEventListener('click', () =>
+      handleAddLocalOrHardwarePasskey('cross-platform')
+    );
+
+    modalRoot.querySelector('#slxPkStartQrPairBtn')?.addEventListener('click', async () => {
+      const idRec = wallet.getIdentityRecord?.();
+      if (!idRec?.identityAddr || state.busy) return;
+      stopPairingPoller();
+      const rpcUrl = getRpcUrl();
+      const blkHex = await slxNodeRpc(rpcUrl, 'eth_blockNumber', []).catch(() => '0x0');
+      const fromBlk = Math.max(0, Number(BigInt(blkHex || '0x0')));
+      const invite = createPasskeyPairingInvite(idRec.identityAddr);
+      state.outboundPairingInvite = invite;
+      state.outboundPairingFromBlock = fromBlk;
+      state.detectedNewDeviceAnnounce = null;
+      setStatus('📲 Open the Pairing Link on your new device to announce its Passkey & ML-KEM-1024 key…');
+      requestRender();
+
+      state.pairingPollTimer = setInterval(async () => {
+        if (!state.outboundPairingInvite) {
+          stopPairingPoller();
+          return;
+        }
+        try {
+          const logs = await slxNodeRpc(rpcUrl, 'eth_getLogs', [
+            {
+              address: idRec.identityAddr,
+              fromBlock: `0x${state.outboundPairingFromBlock.toString(16)}`,
+              toBlock: 'latest',
+              topics: [
+                PASSKEY_EVENT_TOPICS.PasskeyPairingAnnounced,
+                padAddrTopic32(state.outboundPairingInvite.pairEoa),
+              ],
+            },
+          ]);
+          if (!Array.isArray(logs) || logs.length === 0) return;
+          const decoded = decodePasskeyPairingAnnouncedLog(logs[logs.length - 1]);
+          if (decoded) {
+            stopPairingPoller();
+            state.detectedNewDeviceAnnounce = decoded;
+            setStatus(
+              `🔑 New device "${decoded.parsedDesc.label}" detected — verify 4-digit SAS code ${decoded.sas4Digits}!`
+            );
+            requestRender();
+          }
+        } catch (_) {}
+      }, 1600);
+    });
+
+    modalRoot.querySelector('#slxPkCopyInviteBtn')?.addEventListener('click', async () => {
+      if (!state.outboundPairingInvite?.pairingUrl) return;
+      try {
+        await navigator.clipboard.writeText(state.outboundPairingInvite.pairingUrl);
+        setStatus('✓ Copied one-time Pairing Link to clipboard!');
+      } catch {
+        setStatus('Select and copy the Pairing Link field directly.');
+      }
+      requestRender();
+    });
+
+    modalRoot.querySelector('#slxPkCancelInviteBtn')?.addEventListener('click', () => {
+      stopPairingPoller();
+      state.outboundPairingInvite = null;
+      state.detectedNewDeviceAnnounce = null;
+      requestRender();
+    });
+
+    modalRoot.querySelector('#slxPkApproveNewDevBtn')?.addEventListener('click', async () => {
+      const idRec = wallet.getIdentityRecord?.();
+      const ann = state.detectedNewDeviceAnnounce;
+      if (!idRec?.identityAddr || !ann || state.busy) return;
+      state.busy = true;
+      setStatus(
+        `⏳ Re-encrypting E2EE master key via ML-KEM-1024 & requesting FaceID / TouchID confirmation…`
+      );
+      requestRender();
+      try {
+        const rpcUrl = getRpcUrl();
+        const [myKeys, chainInfo, pkNonceHex] = await Promise.all([
+          resolveIdentityEncryptionKeys(rpcUrl, wallet.keypair.privateKey, idRec.identityAddr),
+          slxResolveSubnetChainInfo(rpcUrl),
+          slxNodeRpc(rpcUrl, 'eth_call', [
+            { to: idRec.identityAddr, data: IdentityPasskeyAbi.passkeyNonce() },
+            'latest',
+          ]),
+        ]);
+        const sealed1660 = sealMasterSeedForNewDeviceKem(
+          myKeys.masterSeedBytes32,
+          ann.ek1600Bytes,
+          idRec.identityAddr
+        );
+        const pkNonce = decodeUintWord(pkNonceHex);
+        const chal32 = computePasskeyAddChallenge32({
+          chainUuid: chainInfo.chainUuid,
+          identityAddr: idRec.identityAddr,
+          passkeyNonce: pkNonce,
+          newPasskeyDesc: ann.passkeyDescBytes,
+          newDelegateAddr: ZERO_ADDR,
+          sealedE2eeBytes: sealed1660,
+        });
+        const assertion = await signBrowserPasskeyAssertion({
+          challenge32Bytes: chal32,
+          requestPrf: false,
+        });
+        await sendSignedChecked(
+          rpcUrl,
+          nonceQueue,
+          wallet,
+          wallet.keypair.privateKey,
+          idRec.identityAddr,
+          IdentityPasskeyAbi.addPasskeyWithAssertion(
+            PASSKEY_AUTO_SLOT,
+            ann.passkeyDescBytes,
+            ZERO_ADDR,
+            sealed1660,
+            assertion.authData,
+            assertion.clientDataJson,
+            assertion.sig64
+          ),
+          [idRec.identityAddr],
+          `addPasskeyWithAssertion("${ann.parsedDesc.label}")`,
+          7_500_000n
+        );
+        state.outboundPairingInvite = null;
+        state.detectedNewDeviceAnnounce = null;
+        setStatus(`🎉 Approved "${ann.parsedDesc.label}" & sealed 1,660B ML-KEM-1024 E2EE key handoff!`);
+        await refresh();
+      } catch (err) {
+        setStatus(`⚠ ${err?.message || err}`);
+      } finally {
+        state.busy = false;
+        requestRender();
+      }
+    });
+
+    modalRoot.querySelectorAll('[data-pk-seal-prf]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const slotIdx = Number(btn.getAttribute('data-pk-seal-prf'));
+        const idRec = wallet.getIdentityRecord?.();
+        const slot = state.passkeys.find((p) => p.slotIdx === slotIdx);
+        if (!idRec?.identityAddr || !slot || state.busy) return;
+        state.busy = true;
+        setStatus(`⏳ Scan Passkey #${slotIdx} to evaluate hardware PRF & seal 60B AES-256-GCM backup…`);
+        requestRender();
+        try {
+          const rpcUrl = getRpcUrl();
+          const [myKeys, chainInfo, pkNonceHex] = await Promise.all([
+            resolveIdentityEncryptionKeys(rpcUrl, wallet.keypair.privateKey, idRec.identityAddr),
+            slxResolveSubnetChainInfo(rpcUrl),
+            slxNodeRpc(rpcUrl, 'eth_call', [
+              { to: idRec.identityAddr, data: IdentityPasskeyAbi.passkeyNonce() },
+              'latest',
+            ]),
+          ]);
+          const pkNonce = decodeUintWord(pkNonceHex);
+          const chal32 = computePasskeySealChallenge32({
+            chainUuid: chainInfo.chainUuid,
+            identityAddr: idRec.identityAddr,
+            passkeyNonce: pkNonce,
+            slotIdx,
+            callerAddr: wallet.keypair.address,
+          });
+          const assertion = await signBrowserPasskeyAssertion({
+            challenge32Bytes: chal32,
+            requestPrf: true,
+          });
+          if (!assertion.prfOutput32) {
+            throw new Error(
+              'This authenticator did not return a WebAuthn PRF output (use Device-to-Device ML-KEM-1024 pairing instead).'
+            );
+          }
+          const wrapped60 = await wrapE2eeMasterSeedWithPrf(
+            myKeys.masterSeedBytes32,
+            assertion.prfOutput32,
+            idRec.identityAddr,
+            slot.credIdHash
+          );
+          await sendSignedChecked(
+            rpcUrl,
+            nonceQueue,
+            wallet,
+            wallet.keypair.privateKey,
+            idRec.identityAddr,
+            IdentityPasskeyAbi.sealPasskeyPrfBackup(
+              slotIdx,
+              wrapped60,
+              assertion.authData,
+              assertion.clientDataJson,
+              assertion.sig64
+            ),
+            [idRec.identityAddr],
+            `sealPasskeyPrfBackup(#${slotIdx})`
+          );
+          setStatus(`✓ Sealed 60-byte AES-256-GCM(PRF) cache-wipe backup on Passkey #${slotIdx}!`);
+          await refresh();
+        } catch (err) {
+          setStatus(`⚠ ${err?.message || err}`);
+        } finally {
+          state.busy = false;
+          requestRender();
+        }
+      });
+    });
+
+    modalRoot.querySelectorAll('[data-pk-mod-sel]').forEach((sel) => {
+      sel.addEventListener('change', async () => {
+        const slotIdx = Number(sel.getAttribute('data-pk-mod-sel'));
+        const curLbl = String(sel.getAttribute('data-pk-cur-lbl') || 'Passkey');
+        const newMod = Number(sel.value);
+        const idRec = wallet.getIdentityRecord?.();
+        if (!idRec?.identityAddr || state.busy) return;
+        state.busy = true;
+        setStatus(`⏳ Updating Passkey #${slotIdx} biometric badge…`);
+        requestRender();
+        try {
+          await sendSignedChecked(
+            getRpcUrl(),
+            nonceQueue,
+            wallet,
+            wallet.keypair.privateKey,
+            idRec.identityAddr,
+            IdentityPasskeyAbi.updatePasskeyMetadata(slotIdx, newMod, curLbl),
+            [idRec.identityAddr],
+            `updatePasskeyMetadata(#${slotIdx})`
+          );
+          setStatus(`✓ Updated Passkey #${slotIdx} display modality!`);
+          await refresh();
+        } catch (err) {
+          setStatus(`⚠ ${err?.message || err}`);
+        } finally {
+          state.busy = false;
+          requestRender();
+        }
+      });
+    });
+
+    modalRoot.querySelectorAll('[data-pk-remove]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const targetSlotIdx = Number(btn.getAttribute('data-pk-remove'));
+        const idRec = wallet.getIdentityRecord?.();
+        if (!idRec?.identityAddr || state.busy) return;
+        state.busy = true;
+        setStatus(`⏳ Scan a surviving Passkey to revoke Passkey Slot #${targetSlotIdx}…`);
+        requestRender();
+        try {
+          const rpcUrl = getRpcUrl();
+          const [chainInfo, pkNonceHex] = await Promise.all([
+            slxResolveSubnetChainInfo(rpcUrl),
+            slxNodeRpc(rpcUrl, 'eth_call', [
+              { to: idRec.identityAddr, data: IdentityPasskeyAbi.passkeyNonce() },
+              'latest',
+            ]),
+          ]);
+          const pkNonce = decodeUintWord(pkNonceHex);
+          const chal32 = computePasskeyRemoveChallenge32({
+            chainUuid: chainInfo.chainUuid,
+            identityAddr: idRec.identityAddr,
+            passkeyNonce: pkNonce,
+            targetSlotIdx,
+          });
+          const assertion = await signBrowserPasskeyAssertion({
+            challenge32Bytes: chal32,
+            requestPrf: false,
+          });
+          await sendSignedChecked(
+            rpcUrl,
+            nonceQueue,
+            wallet,
+            wallet.keypair.privateKey,
+            idRec.identityAddr,
+            IdentityPasskeyAbi.removePasskeyWithAssertion(
+              PASSKEY_AUTO_SLOT,
+              targetSlotIdx,
+              ZERO_ADDR,
+              new Uint8Array(0),
+              '0x' + '00'.repeat(32),
+              new Uint8Array(0),
+              assertion.authData,
+              assertion.clientDataJson,
+              assertion.sig64
+            ),
+            [idRec.identityAddr],
+            `removePasskeyWithAssertion(#${targetSlotIdx})`
+          );
+          setStatus(`✓ Revoked Passkey Slot #${targetSlotIdx}!`);
+          await refresh();
+        } catch (err) {
+          setStatus(`⚠ ${err?.message || err}`);
+        } finally {
+          state.busy = false;
+          requestRender();
+        }
+      });
+    });
 
     modalRoot.querySelector('#slxSecBindIdBtn')?.addEventListener('click', async () => {
       const inp = modalRoot.querySelector('#slxSecBindIdInput');

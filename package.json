@@ -24,6 +24,7 @@
     "./rpc": "./src/rpc.js",
     "./events": "./src/events.js",
     "./identity": "./src/identity.js",
+    "./passkey": "./src/passkey.js",
     "./social": "./src/social.js",
     "./confidential": "./src/confidential.js",
     "./bulletproofs": "./src/bulletproofs.js",

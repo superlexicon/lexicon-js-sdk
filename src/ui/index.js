@@ -24,6 +24,10 @@ import {
   setUrlHfsParam,
   registerIdentityPromptHandler,
 } from '../identity.js';
+import {
+  PASSKEY_MODALITY,
+  getWebAuthnEnvironmentSupport,
+} from '../passkey.js';
 import { SlxSocialClient } from '../social.js';
 import {
   APP_CATEGORIES,
@@ -436,31 +440,56 @@ export function openIdentityCreateModal(
     const initBilling = currentRec?.billingAddress || '';
     const initShipping = currentRec?.shippingAddress || '';
     const defaultSameShip = !initShipping || initShipping === initBilling;
+    const webauthnEnv = getWebAuthnEnvironmentSupport();
+    const defaultCustodyMode = webauthnEnv.supported ? 'passkey_platform' : 'session_eoa';
 
     backdrop.classList.add('is-open');
     backdrop.innerHTML = `
-      <div class="slx-modal-card" style="max-width:560px;" onclick="event.stopPropagation()">
+      <div class="slx-modal-card" style="max-width:580px;" onclick="event.stopPropagation()">
         <div class="slx-modal-header">
           <div>
             <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
               <strong style="font-size:0.98rem;color:#f8fafc;">
-                ${isUpdateExisting ? '🪪 Complete Identity Pre-Order Profile' : '🪪 Create Your On-Chain Identity'}
+                ${isUpdateExisting ? '🪪 Complete Identity Pre-Order Profile' : '🪪 Create or Sign In to Your On-Chain Identity'}
               </strong>
               <span style="padding:0.14rem 0.48rem;border-radius:999px;background:rgba(16,185,129,0.2);border:1px solid rgba(52,211,153,0.5);color:#6ee7b7;font-family:monospace;font-size:0.66rem;font-weight:700;">
-                ${isUpdateExisting ? 'On-Chain Profile Sync' : '1-Time Subnet Deploy'}
+                ${isUpdateExisting ? 'On-Chain Profile Sync' : 'Zero-Seed Passkey Ready'}
               </span>
             </div>
             <div style="font-size:0.72rem;color:#94a3b8;margin-top:3px;">
               ${
                 isUpdateExisting
                   ? `Attach your credit-card holder name, billing address, and shipping address to your existing Identity HFS (<code>${shortHex(currentRec.identityAddr)}</code>). Editable anytime.`
-                  : `This action in <strong>${escapeHtmlText(appName)}</strong> uses an on-chain <code>identity.wasm</code> smart contract — deploy once to share across all SuperLexicon apps${requireOrderProfile ? ' with your Pre-Order Billing & Shipping profile' : ''}.`
+                  : `This action in <strong>${escapeHtmlText(appName)}</strong> uses an on-chain <code>identity.wasm</code> smart contract — sign in with an existing Passkey or deploy once in 1 block${requireOrderProfile ? ' with your Pre-Order Billing & Shipping profile' : ''}.`
               }
             </div>
           </div>
           <button type="button" class="slx-mini-btn" id="slxIdentityCloseBtn" aria-label="Close">✕</button>
         </div>
         <form id="slxIdentityCreateForm" class="slx-modal-body">
+          ${
+            !isUpdateExisting
+              ? `
+            <div class="slx-panel-box" style="border-color:rgba(52,211,153,0.45);background:linear-gradient(135deg,rgba(6,78,59,0.28) 0%,rgba(15,23,42,0.85) 100%);">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:0.55rem;flex-wrap:wrap;">
+                <div>
+                  <strong style="font-size:0.8rem;color:#6ee7b7;">🔐 Already registered a Passkey?</strong>
+                  <div style="font-size:0.68rem;color:#cbd5e1;margin-top:2px;">
+                    ${
+                      webauthnEnv.supported
+                        ? '1-scan FaceID / TouchID / YubiKey sign-in — discovers your Identity &amp; unwraps E2EE keys with zero seed phrase.'
+                        : 'WebAuthn Passkeys require HTTPS or <code>http://localhost</code> (plain HTTP LAN IP uses Session Keypair below).'
+                    }
+                  </div>
+                </div>
+                <button type="button" id="slxIdentityPasskeySignInBtn" class="slx-mini-btn emerald" style="padding:0.46rem 0.85rem;font-size:0.76rem;" ${webauthnEnv.supported ? '' : 'disabled'}>
+                  🔐 Sign in with Passkey
+                </button>
+              </div>
+            </div>
+          `
+              : ''
+          }
           ${
             clearedNotice && !isUpdateExisting
               ? `<div style="padding:0.45rem 0.65rem;border-radius:0.5rem;background:rgba(245,158,11,0.14);border:1px solid rgba(251,191,36,0.45);color:#fde68a;font-size:0.71rem;">
@@ -489,6 +518,36 @@ export function openIdentityCreateModal(
             <div style="font-size:0.68rem;color:#94a3b8;">
               Rendered on-chain alongside your 4-char account tag (<code>· ${truncAddr4(wallet.keypair.address)}</code>). You can change your nickname, full name, or addresses at any time.
             </div>
+            ${
+              !isUpdateExisting
+                ? `
+              <div style="margin-top:0.45rem;padding-top:0.45rem;border-top:1px solid rgba(71,85,105,0.35);display:flex;flex-direction:column;gap:0.38rem;">
+                <span style="font-size:0.73rem;font-weight:700;color:#7dd3fc;">Hardware Custody Mode (No Secret Seed Needed)</span>
+                <label style="display:flex;align-items:flex-start;gap:0.45rem;font-size:0.72rem;color:${webauthnEnv.supported ? '#e2e8f0' : '#64748b'};cursor:${webauthnEnv.supported ? 'pointer' : 'not-allowed'};">
+                  <input type="radio" name="slxCustodyMode" value="passkey_platform" ${defaultCustodyMode === 'passkey_platform' ? 'checked' : ''} ${webauthnEnv.supported ? '' : 'disabled'} style="margin-top:2px;" />
+                  <span><strong>🔐 This Device Biometric Passkey</strong> — FaceID, TouchID, Android Biometric, or Windows Hello (<code>NIST P-256</code> Secure Enclave + <code>PRF</code> E2EE backup)</span>
+                </label>
+                <label style="display:flex;align-items:flex-start;gap:0.45rem;font-size:0.72rem;color:${webauthnEnv.supported ? '#e2e8f0' : '#64748b'};cursor:${webauthnEnv.supported ? 'pointer' : 'not-allowed'};">
+                  <input type="radio" name="slxCustodyMode" value="passkey_cross" ${webauthnEnv.supported ? '' : 'disabled'} style="margin-top:2px;" />
+                  <span><strong>🔑 Another Device / Hardware Key</strong> — YubiKey Bio Fingerprint, USB/NFC Security Key, or cross-device phone QR</span>
+                </label>
+                <label style="display:flex;align-items:flex-start;gap:0.45rem;font-size:0.72rem;color:#cbd5e1;cursor:pointer;">
+                  <input type="radio" name="slxCustodyMode" value="session_eoa" ${defaultCustodyMode === 'session_eoa' ? 'checked' : ''} style="margin-top:2px;" />
+                  <span><strong>⚡ Instant Browser Session Keypair</strong> — Fast 1-click browser EOA (you can enroll a Hardware Passkey later in Security)</span>
+                </label>
+                <div id="slxModalityRow" style="display:${webauthnEnv.supported ? 'flex' : 'none'};align-items:center;gap:0.45rem;flex-wrap:wrap;margin-top:2px;">
+                  <span style="font-size:0.69rem;color:#94a3b8;">Biometric Label:</span>
+                  <select id="slxPasskeyModalitySelect" class="slx-input-field" style="padding:0.24rem 0.48rem;font-size:0.71rem;max-width:250px;">
+                    <option value="auto">Auto-Detect Device (FaceID / TouchID)</option>
+                    <option value="${PASSKEY_MODALITY.FACE_ID}">FaceID (Facial Biometric)</option>
+                    <option value="${PASSKEY_MODALITY.FINGERPRINT}">Fingerprint / TouchID</option>
+                    <option value="${PASSKEY_MODALITY.HARDWARE_KEY}">Hardware Security Key</option>
+                  </select>
+                </div>
+              </div>
+            `
+                : ''
+            }
           </div>
 
           <details id="slxIdentityOrderDetails" class="slx-panel-box" ${requireOrderProfile || initFullName || initBilling || initShipping ? 'open' : ''} style="border-color:${requireOrderProfile ? 'rgba(56,189,248,0.45)' : 'rgba(148,163,184,0.25)'};">
@@ -572,10 +631,25 @@ export function openIdentityCreateModal(
     const submitBtn = backdrop.querySelector('#slxIdentitySubmitBtn');
     const cancelBtn = backdrop.querySelector('#slxIdentityCancelBtn');
     const closeBtn = backdrop.querySelector('#slxIdentityCloseBtn');
+    const pkSignInBtn = backdrop.querySelector('#slxIdentityPasskeySignInBtn');
+    const modalityRow = backdrop.querySelector('#slxModalityRow');
+    const modalitySel = backdrop.querySelector('#slxPasskeyModalitySelect');
     const prog = createModalProgressController(statusEl);
 
     sameChk?.addEventListener('change', () => {
       if (shipWrap) shipWrap.style.display = sameChk.checked ? 'none' : 'block';
+    });
+
+    backdrop.querySelectorAll('input[name="slxCustodyMode"]').forEach((radio) => {
+      radio.addEventListener('change', () => {
+        const val = backdrop.querySelector('input[name="slxCustodyMode"]:checked')?.value || 'session_eoa';
+        if (modalityRow) {
+          modalityRow.style.display = val === 'session_eoa' ? 'none' : 'flex';
+        }
+        if (modalitySel && val === 'passkey_cross' && modalitySel.value === 'auto') {
+          modalitySel.value = String(PASSKEY_MODALITY.HARDWARE_KEY);
+        }
+      });
     });
 
     const cancelToSpectator = () => {
@@ -601,6 +675,43 @@ export function openIdentityCreateModal(
     cancelBtn?.addEventListener('click', cancelToSpectator);
     closeBtn?.addEventListener('click', cancelToSpectator);
 
+    pkSignInBtn?.addEventListener('click', async () => {
+      if (isDeploying) return;
+      isDeploying = true;
+      pkSignInBtn.disabled = true;
+      submitBtn.disabled = true;
+      if (cancelBtn) cancelBtn.disabled = true;
+      if (closeBtn) closeBtn.disabled = true;
+      prog.start(
+        'Signing in with Hardware Passkey…',
+        'Scan FaceID / TouchID / Security Key to discover Identity & unwrap E2EE keys',
+        24
+      );
+      try {
+        const signedIn = await wallet.signInWithPasskey({
+          rpcUrl,
+          onStatus: (msg, meta) => prog.update(msg, meta),
+        });
+        prog.complete(
+          `✓ Signed in as "${signedIn.nickname}" (${shortHex(signedIn.identityAddr)})!`,
+          'Hardware Passkey verified & SessionDelegate authorized'
+        );
+        await new Promise((r) => setTimeout(r, 240));
+        document.removeEventListener('keydown', onEscKey);
+        backdrop.onclick = null;
+        backdrop.classList.remove('is-open');
+        _activePromptPromise = null;
+        resolve(signedIn);
+      } catch (err) {
+        isDeploying = false;
+        pkSignInBtn.disabled = false;
+        submitBtn.disabled = false;
+        if (cancelBtn) cancelBtn.disabled = false;
+        if (closeBtn) closeBtn.disabled = false;
+        prog.fail(err?.message || String(err));
+      }
+    });
+
     setTimeout(() => {
       if (isUpdateExisting && requireOrderProfile && fnInp && !fnInp.value) {
         fnInp.focus();
@@ -619,6 +730,10 @@ export function openIdentityCreateModal(
       const shippingAddress = sameChk?.checked
         ? billingAddress
         : String(shipInp?.value || '').trim();
+      const custodyMode =
+        backdrop.querySelector('input[name="slxCustodyMode"]:checked')?.value || 'session_eoa';
+      const modRaw = modalitySel?.value ?? 'auto';
+      const modalityTagOverride = modRaw === 'auto' ? null : Number(modRaw);
 
       if (requireOrderProfile && (!fullName || !billingAddress || !shippingAddress)) {
         prog.fail('Full Name, Billing Address, and Shipping Address are required for hardware pre-orders.');
@@ -633,6 +748,7 @@ export function openIdentityCreateModal(
       if (billInp) billInp.disabled = true;
       if (shipInp) shipInp.disabled = true;
       if (sameChk) sameChk.disabled = true;
+      if (pkSignInBtn) pkSignInBtn.disabled = true;
       submitBtn.disabled = true;
       if (cancelBtn) cancelBtn.disabled = true;
       if (closeBtn) closeBtn.disabled = true;
@@ -640,10 +756,14 @@ export function openIdentityCreateModal(
       prog.start(
         isUpdateExisting
           ? `Updating "${chosen}" Identity HFS Profile…`
-          : `Deploying "${chosen}" Unified Identity…`,
+          : custodyMode === 'session_eoa'
+            ? `Deploying "${chosen}" Unified Identity…`
+            : `Registering Passkey & Deploying "${chosen}"…`,
         isUpdateExisting
           ? 'Sealing encrypted name & addresses to your Identity HFS'
-          : 'Instantiating identity.wasm & sealing IdentityRegistry in 1 block',
+          : custodyMode === 'session_eoa'
+            ? 'Instantiating identity.wasm & sealing IdentityRegistry in 1 block'
+            : 'Scan FaceID / Fingerprint to bind NIST P-256 hardware custody in 1 block',
         18
       );
       try {
@@ -655,13 +775,23 @@ export function openIdentityCreateModal(
                 onStatus: (msg, meta) => prog.update(msg, meta),
               }
             )
-          : await wallet.deployUnifiedIdentityWithNickname(chosen, {
-              rpcUrl,
-              fullName,
-              billingAddress,
-              shippingAddress,
-              onStatus: (msg, meta) => prog.update(msg, meta),
-            });
+          : custodyMode === 'passkey_platform' || custodyMode === 'passkey_cross'
+            ? await wallet.deploySeedlessPasskeyIdentity(chosen, {
+                rpcUrl,
+                attachmentMode: custodyMode === 'passkey_cross' ? 'cross-platform' : 'platform',
+                modalityTagOverride,
+                fullName,
+                billingAddress,
+                shippingAddress,
+                onStatus: (msg, meta) => prog.update(msg, meta),
+              })
+            : await wallet.deployUnifiedIdentityWithNickname(chosen, {
+                rpcUrl,
+                fullName,
+                billingAddress,
+                shippingAddress,
+                onStatus: (msg, meta) => prog.update(msg, meta),
+              });
         prog.complete(
           `✓ Identity "${chosen}" (${shortHex(deployed.identityAddr)}) Synced!`,
           'Synchronized across all SuperLexicon apps'
@@ -679,6 +809,7 @@ export function openIdentityCreateModal(
         if (billInp) billInp.disabled = false;
         if (shipInp) shipInp.disabled = false;
         if (sameChk) sameChk.disabled = false;
+        if (pkSignInBtn) pkSignInBtn.disabled = false;
         submitBtn.disabled = false;
         if (cancelBtn) cancelBtn.disabled = false;
         if (closeBtn) closeBtn.disabled = false;
