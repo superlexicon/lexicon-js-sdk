@@ -3115,6 +3115,110 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
   const c2 = computeGestureCueState(5.35, chalSpec);
   assert.equal(c2.fingerCount, 3);
   assert.ok(c2.secondsUntilCapture >= 2.6); // > 1.0s before d3=8s!
+
+  // 7. Zero-input 1:N HNSW quorum agreement & Byzantine disagreement rejection in recoverMasterKeyViaBioSelfie
+  const { recoverMasterKeyViaBioSelfie } = await import('../src/bio-selfie-recovery.js');
+  const oracleSigners = [0, 1, 2].map(() => {
+    const pk = generatePrivateKeyHex();
+    const kp = deriveKeypairInfo(pk);
+    return {
+      priv: pk,
+      address: kp.address,
+      pub64Hex: bytesToHex(hexToBytes(kp.uncompressedPubKey).slice(1, 65), true),
+    };
+  });
+  const sealSlotResp = async (slotIdx, targetIdAddr, share65) => {
+    const o = oracleSigners[slotIdx];
+    const kBytes = ecdhSharedSecretBytes(o.priv, browserEphemPub64, 'SLX_BIO_ECDH_AES256_V1');
+    const aesK = await globalThis.crypto.subtle.importKey('raw', kBytes, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
+    const iv = randomBytes(12);
+    const ct = new Uint8Array(
+      await globalThis.crypto.subtle.encrypt(
+        { name: 'AES-GCM', iv, additionalData: buildBioRecoverShareAad(targetIdAddr, slotIdx) },
+        aesK,
+        share65
+      )
+    );
+    const dig = computeBioRecoverResponseDigest({
+      identityAddr: targetIdAddr,
+      slotIdx,
+      ephemPub64Bytes: browserEphemPub64,
+      iv12Bytes: iv,
+      ciphertextAndTagBytes: ct,
+    });
+    const { sig65 } = signSecp256k1(o.priv, dig);
+    return {
+      ok: true,
+      slot: slotIdx,
+      oracleAddress: o.address,
+      oraclePubKey64Hex: o.pub64Hex,
+      matchedIdentityAddr: targetIdAddr,
+      matchedHandle: 'alice.9999',
+      matchedNickname: 'Alice',
+      lookupMode: 'hnsw_1_to_n',
+      encryptedShareHex: bytesToHex(concatBytes(iv, ct), true),
+      oracleSig65Hex: bytesToHex(sig65, true),
+    };
+  };
+
+  const origFetch = globalThis.fetch;
+  let mockSlotResults = [];
+  globalThis.fetch = async (_url, init) => {
+    const req = JSON.parse(init.body);
+    if (req.method === 'slx_bioUploadChunk') {
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { ok: true } }), { status: 200 });
+    }
+    if (req.method === 'slx_bioSubmit') {
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: req.id,
+          result: { ok: true, passedCount: mockSlotResults.length, slotResults: mockSlotResults },
+        }),
+        { status: 200 }
+      );
+    }
+    throw new Error(`unexpected method: ${req.method}`);
+  };
+  try {
+    // 2-of-3 Oracles agree on `idAddr` during zero-input (`''`) 1:N HNSW search -> reconstructs Master Key!
+    mockSlotResults = [
+      await sealSlotResp(0, idAddr, split.shares[0].share65),
+      await sealSlotResp(2, idAddr, split.shares[2].share65),
+      { ok: false, slot: 1, error: 'simulated offline slot' },
+    ];
+    const rec1n = await recoverMasterKeyViaBioSelfie({
+      rpcUrl: 'http://mock-bio-rpc.local',
+      identityAddr: '',
+      ephemPrivHex: browserEphemPriv,
+      challengeResp: { chainUuid: 'subnet-1', ephemPkHex: bytesToHex(browserEphemPub64, true), bucket: 777 },
+      videoBytes: new Uint8Array(1024),
+    });
+    assert.equal(rec1n.masterPrivateKey, masterKp.privateKey);
+    assert.equal(rec1n.matchedIdentityAddr, idAddr.toLowerCase());
+    assert.equal(rec1n.matchedHandle, 'alice.9999');
+    assert.equal(rec1n.lookupMode, 'hnsw_1_to_n');
+
+    // Split disagreement (Slot #0 matched `idAddr`, Slot #1 matched `0xbbbb...`) -> MUST reject!
+    const otherAddr = '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    mockSlotResults = [
+      await sealSlotResp(0, idAddr, split.shares[0].share65),
+      await sealSlotResp(1, otherAddr, split.shares[1].share65),
+    ];
+    await assert.rejects(
+      () =>
+        recoverMasterKeyViaBioSelfie({
+          rpcUrl: 'http://mock-bio-rpc.local',
+          identityAddr: '',
+          ephemPrivHex: browserEphemPriv,
+          challengeResp: { chainUuid: 'subnet-1', ephemPkHex: bytesToHex(browserEphemPub64, true), bucket: 778 },
+          videoBytes: new Uint8Array(1024),
+        }),
+      /disagreement/i
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 }
 
 console.log('✅ @superlexicon/sdk unit test suite passed (33/33 test groups)!');

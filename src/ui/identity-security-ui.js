@@ -682,7 +682,7 @@ export function createIdentitySecurityTabController({
           <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;padding:0.48rem 0.62rem;border-radius:0.48rem;background:#060d1b;border:1px solid rgba(56,189,248,0.35);">
             <div style="display:flex;flex-direction:column;gap:3px;">
               <div style="font-size:0.73rem;font-weight:700;color:#bae6fd;">
-                🧬 3-Node SuperOracle Video Selfie Vault: <strong style="color:${bioEnrolledCount >= 2 ? '#6ee7b7' : '#fde68a'};">${bioEnrolledCount}/3 Enrolled (2-of-3 Quorum)</strong>
+                🧬 3-Node SuperOracle Video Selfie Vault (<code>redb + HNSW</code>): <strong style="color:${bioEnrolledCount >= 2 ? '#6ee7b7' : '#fde68a'};">${bioEnrolledCount}/3 Enrolled (2-of-3 Quorum)</strong>
               </div>
               <div style="display:flex;gap:0.32rem;flex-wrap:wrap;font-family:monospace;font-size:0.63rem;">
                 ${[0, 1, 2]
@@ -690,7 +690,9 @@ export function createIdentitySecurityTabController({
                     const st = bioSlots.find((x) => Number(x?.slot) === sIdx);
                     const ok = Boolean(st?.ok && st?.modelsReady);
                     const enr = Boolean(st?.enrolled);
-                    return `<span style="padding:2px 7px;border-radius:999px;background:${enr ? 'rgba(16,185,129,0.2)' : ok ? 'rgba(56,189,248,0.14)' : 'rgba(244,63,94,0.16)'};color:${enr ? '#6ee7b7' : ok ? '#7dd3fc' : '#fda4af'};">Slot #${sIdx}: ${enr ? '✓ Enrolled' : ok ? 'Ready' : 'Offline'}</span>`;
+                    const idxCnt = Number(st?.indexedIdentities || 0);
+                    const extra = ok && idxCnt > 0 ? ` (${idxCnt} idx)` : '';
+                    return `<span style="padding:2px 7px;border-radius:999px;background:${enr ? 'rgba(16,185,129,0.2)' : ok ? 'rgba(56,189,248,0.14)' : 'rgba(244,63,94,0.16)'};color:${enr ? '#6ee7b7' : ok ? '#7dd3fc' : '#fda4af'};">Slot #${sIdx}: ${enr ? '✓ Enrolled' : ok ? 'Ready' : 'Offline'}${extra}</span>`;
                   })
                   .join('')}
               </div>
@@ -706,9 +708,9 @@ export function createIdentitySecurityTabController({
         <div style="padding-top:0.4rem;border-top:1px solid rgba(71,85,105,0.38);display:flex;flex-direction:column;gap:0.38rem;">
           <span class="slx-kv-label">🆘 Lost All Devices (or Both Device &amp; Master Key)? Self-Recover Identity onto New Passkey</span>
           <div style="display:flex;gap:0.38rem;flex-wrap:wrap;align-items:center;">
-            <input id="slxBioRecoverAddrInput" type="text" class="slx-input-field" placeholder="0x… Identity HFS Address to Recover" value="${esc(state.recoverTargetAddr || idRec?.identityAddr || '')}" style="min-width:205px;font-size:0.71rem;" />
+            <input id="slxBioRecoverAddrInput" type="text" class="slx-input-field" placeholder="Optional: @handle or 0x… Identity (leave blank for Face-Only 1:N search!)" value="${esc(state.recoverTargetAddr || '')}" style="flex:1;min-width:215px;font-size:0.71rem;" />
             <button type="button" class="slx-mini-btn emerald" id="slxBioRecoverSelfieBtn" ${state.busy || !webauthnEnv.supported ? 'disabled' : ''}>
-              🎥 Video Selfie + Gesture OTP Recover
+              🎥 Scan Face + Gesture OTP Recover
             </button>
           </div>
           <div style="display:flex;gap:0.38rem;flex-wrap:wrap;align-items:center;">
@@ -1505,10 +1507,12 @@ export function createIdentitySecurityTabController({
           rpcUrl: getRpcUrl(),
           identityAddr: idRec.identityAddr,
           masterPrivateKeyHex: localMaster.masterPrivateKey,
+          handleHint: idRec.handle || '',
+          nicknameHint: idRec.nickname || '',
           onStatus: (m) => setStatus(m),
         });
         setStatus(
-          `🎉 Enrolled Video Selfie + 2-of-3 E2EE Shamir shares across ${res.passedCount}/3 SuperOracles!`
+          `🎉 Enrolled Video Selfie + 2-of-3 E2EE Shamir shares into redb + HNSW across ${res.passedCount}/3 SuperOracles!`
         );
         await refresh();
       } catch (err) {
@@ -1517,17 +1521,11 @@ export function createIdentitySecurityTabController({
     });
 
     modalRoot.querySelector('#slxBioRecoverSelfieBtn')?.addEventListener('click', async () => {
-      const targetAddr = String(
+      if (state.busy) return;
+      const rawQuery = String(
         modalRoot.querySelector('#slxBioRecoverAddrInput')?.value || ''
-      )
-        .trim()
-        .toLowerCase();
-      if (!/^0x[0-9a-f]{40}$/.test(targetAddr) || state.busy) {
-        setStatus('⚠ Enter the 20-byte Identity HFS address (0x…) you want to recover.');
-        requestRender();
-        return;
-      }
-      state.recoverTargetAddr = targetAddr;
+      ).trim();
+      state.recoverTargetAddr = rawQuery;
       state.busy = true;
       requestRender();
       try {
@@ -1535,10 +1533,16 @@ export function createIdentitySecurityTabController({
         const recovered = await openBioSelfieModal({
           mode: 'recover',
           rpcUrl,
-          identityAddr: targetAddr,
+          identityAddr: rawQuery,
           onStatus: (m) => setStatus(m),
         });
-        await executeMasterEmergencyReplacement(targetAddr, recovered.masterPrivateKey);
+        const resolvedAddr = String(
+          recovered.matchedIdentityAddr || rawQuery
+        )
+          .trim()
+          .toLowerCase();
+        state.recoverTargetAddr = resolvedAddr;
+        await executeMasterEmergencyReplacement(resolvedAddr, recovered.masterPrivateKey);
       } catch (err) {
         setStatus(`⚠ ${err?.message || err}`);
       } finally {
@@ -1548,11 +1552,9 @@ export function createIdentitySecurityTabController({
     });
 
     modalRoot.querySelector('#slxMkEmergKitBtn')?.addEventListener('click', async () => {
-      const targetAddr = String(
+      const rawInput = String(
         modalRoot.querySelector('#slxBioRecoverAddrInput')?.value || ''
-      )
-        .trim()
-        .toLowerCase();
+      ).trim();
       const rawKit = String(modalRoot.querySelector('#slxMkEmergKitInput')?.value || '').trim();
       if (!rawKit || state.busy) {
         setStatus('⚠ Paste your Master Recovery Kit JSON or 0x… Master Private Key.');
@@ -1563,9 +1565,22 @@ export function createIdentitySecurityTabController({
       requestRender();
       try {
         const parsed = parseMasterRecoveryKitObject(rawKit);
-        const effAddr = targetAddr || parsed.identityAddr;
+        const rpcUrl = getRpcUrl();
+        let effAddr = /^0x[0-9a-f]{40}$/i.test(rawInput)
+          ? rawInput.toLowerCase()
+          : parsed.identityAddr || '';
+        if (!effAddr && rawInput) {
+          const st = await fetchBioOracleStatus(rpcUrl, rawInput).catch(() => null);
+          const resolvedSlot = (st?.slots || []).find((s) => s?.resolvedIdentityAddr);
+          if (resolvedSlot?.resolvedIdentityAddr) {
+            effAddr = String(resolvedSlot.resolvedIdentityAddr).toLowerCase();
+          }
+        }
+        if (!effAddr) {
+          effAddr = wallet.getIdentityRecord?.()?.identityAddr || '';
+        }
         if (!/^0x[0-9a-f]{40}$/.test(effAddr)) {
-          throw new Error('Enter the 20-byte Identity HFS address (0x…) to recover.');
+          throw new Error('Enter your 20-byte Identity HFS address (0x…) or @handle to recover.');
         }
         state.recoverTargetAddr = effAddr;
         await executeMasterEmergencyReplacement(effAddr, parsed.masterPrivateKey);

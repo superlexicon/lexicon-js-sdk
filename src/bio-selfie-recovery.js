@@ -336,14 +336,15 @@ export async function fetchBioOracleStatus(rpcUrl, identityAddr = '') {
 
 export async function requestBioGestureChallenge(
   rpcUrl,
-  { identityAddr, purpose = 'recover', ephemPkHex = '' } = {}
+  { identityAddr = '', purpose = 'recover', ephemPkHex = '' } = {}
 ) {
+  const cleanQuery = String(identityAddr || '').trim();
   const chainInfo = await slxResolveSubnetChainInfo(rpcUrl);
   const sessionKp = ephemPkHex ? null : generateBioSessionKeypair();
   const effEphemHex = ephemPkHex || sessionKp.ephemPkHex;
   const resp = await slxNodeRpc(rpcUrl, 'slx_bioChallenge', [
     {
-      identityAddr,
+      identityAddr: cleanQuery,
       purpose,
       ephemPkHex: effEphemHex,
       chainUuid: chainInfo.chainUuid,
@@ -399,6 +400,8 @@ export async function enrollBioSelfieAcrossOracles({
   masterPrivateKeyHex,
   challengeResp,
   videoBytes,
+  handleHint = '',
+  nicknameHint = '',
   onProgress = null,
 }) {
   const split = splitMasterKey2of3(masterPrivateKeyHex);
@@ -445,6 +448,8 @@ export async function enrollBioSelfieAcrossOracles({
       chainUuid: challengeResp.chainUuid,
       ephemPkHex: challengeResp.ephemPkHex,
       bucket: challengeResp.bucket,
+      handleHint: String(handleHint || '').trim(),
+      nicknameHint: String(nicknameHint || '').trim(),
       slotEnvelopes,
     },
   ]);
@@ -462,12 +467,15 @@ export async function enrollBioSelfieAcrossOracles({
 
 export async function recoverMasterKeyViaBioSelfie({
   rpcUrl,
-  identityAddr,
+  identityAddr = '',
   ephemPrivHex,
   challengeResp,
   videoBytes,
   onProgress = null,
 }) {
+  const cleanQuery = String(identityAddr || '').trim();
+  const isDirectHex = /^0x[0-9a-f]{40}$/i.test(cleanQuery) && !/^0x0{40}$/i.test(cleanQuery);
+
   const { uploadId } = await uploadBioVideoInChunks(rpcUrl, videoBytes, { onProgress });
   onProgress?.({ phase: 'verify', pct: 82 });
 
@@ -475,48 +483,98 @@ export async function recoverMasterKeyViaBioSelfie({
     {
       mode: 'recover',
       uploadId,
-      identityAddr,
+      identityAddr: cleanQuery,
       chainUuid: challengeResp.chainUuid,
       ephemPkHex: challengeResp.ephemPkHex,
       bucket: challengeResp.bucket,
     },
   ]);
 
-  const decryptedShares = [];
+  // Group verified E2EE shares by `matchedIdentityAddr` so `>= 2` of `3` Oracles MUST agree
+  // on the exact same 20-byte Identity contract during `1:N` HNSW or `@handle` recovery!
+  const byIdentity = new Map();
   const errors = [];
+
   for (const res of submitResp?.slotResults || []) {
     if (!res?.ok || !res?.encryptedShareHex || !res?.oracleSig65Hex) {
       if (res?.error) errors.push(`Slot #${res.slot ?? '?'}: ${res.error}`);
       continue;
     }
+    const candAddr = String(
+      res.matchedIdentityAddr || (isDirectHex ? cleanQuery : '')
+    )
+      .trim()
+      .toLowerCase();
+    if (!/^0x[0-9a-f]{40}$/.test(candAddr) || /^0x0{40}$/.test(candAddr)) {
+      errors.push(`Slot #${res.slot ?? '?'}: missing valid matchedIdentityAddr`);
+      continue;
+    }
     try {
       const share65 = await verifyAndDecryptRecoveredOracleShare({
         slotIdx: Number(res.slot),
-        identityAddr,
+        identityAddr: candAddr,
         ephemPrivHex,
         oraclePub64Hex: res.oraclePubKey64Hex,
         oracleAddress: res.oracleAddress,
         encryptedShareHex: res.encryptedShareHex,
         oracleSig65Hex: res.oracleSig65Hex,
       });
-      decryptedShares.push(share65);
+      let bucket = byIdentity.get(candAddr);
+      if (!bucket) {
+        bucket = {
+          shares: [],
+          handle: '',
+          nickname: '',
+          lookupMode: '',
+          otherMatched: new Set(),
+        };
+        byIdentity.set(candAddr, bucket);
+      }
+      bucket.shares.push(share65);
+      if (!bucket.handle && res.matchedHandle) bucket.handle = String(res.matchedHandle);
+      if (!bucket.nickname && res.matchedNickname) bucket.nickname = String(res.matchedNickname);
+      if (!bucket.lookupMode && res.lookupMode) bucket.lookupMode = String(res.lookupMode);
+      if (Array.isArray(res.otherMatchedIdentities)) {
+        for (const o of res.otherMatchedIdentities) {
+          if (o) bucket.otherMatched.add(String(o).toLowerCase());
+        }
+      }
     } catch (e) {
       errors.push(e?.message || String(e));
     }
   }
 
-  if (decryptedShares.length < 2) {
+  let bestAddr = '';
+  let bestBucket = null;
+  for (const [addr, b] of byIdentity.entries()) {
+    if (!bestBucket || b.shares.length > bestBucket.shares.length) {
+      bestAddr = addr;
+      bestBucket = b;
+    }
+  }
+
+  if (!bestBucket || bestBucket.shares.length < 2) {
+    if (byIdentity.size >= 2) {
+      throw new Error(
+        `SuperOracle 1:N match disagreement across slots (${[...byIdentity.keys()].join(' vs ')}) — enter your @handle or 0x… address directly.`
+      );
+    }
     throw new Error(
       errors.join(' | ') ||
-        `Biometric verification passed on ${decryptedShares.length}/3 Oracles (need >= 2).`
+        `Biometric verification passed on ${bestBucket?.shares.length || 0}/3 Oracles (need >= 2).`
     );
   }
 
-  const reconstructed = reconstructMasterKeyFromShares(decryptedShares);
+  const reconstructed = reconstructMasterKeyFromShares(bestBucket.shares);
   onProgress?.({ phase: 'done', pct: 100 });
   return {
     ...reconstructed,
-    passedCount: decryptedShares.length,
+    matchedIdentityAddr: bestAddr,
+    matchedHandle: bestBucket.handle,
+    matchedNickname: bestBucket.nickname,
+    lookupMode: bestBucket.lookupMode || (isDirectHex ? 'direct_addr' : cleanQuery ? 'handle_index' : 'hnsw_1_to_n'),
+    otherMatchedIdentities: [...bestBucket.otherMatched],
+    passedCount: bestBucket.shares.length,
     slotResults: submitResp.slotResults,
   };
 }

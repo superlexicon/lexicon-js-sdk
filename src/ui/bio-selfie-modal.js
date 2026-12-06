@@ -48,8 +48,10 @@ function pickSupportedRecorderMime() {
 export function openBioSelfieModal({
   mode = 'recover', // 'enroll' | 'recover'
   rpcUrl,
-  identityAddr,
+  identityAddr = '',
   masterPrivateKeyHex = '',
+  handleHint = '',
+  nicknameHint = '',
   onStatus = null,
 }) {
   if (typeof document === 'undefined') {
@@ -62,6 +64,16 @@ export function openBioSelfieModal({
     let cueTimer = null;
     let closed = false;
     let challengeResp = null;
+    const rawQuery = String(identityAddr || '').trim();
+    const isDirectHex = /^0x[0-9a-f]{40}$/i.test(rawQuery) && !/^0x0{40}$/i.test(rawQuery);
+    const subtitleHtml =
+      mode === 'enroll'
+        ? `Identity <code>${esc(shortHex(rawQuery))}</code> • 3 Independent Oracles (<code>redb + HNSW</code>)`
+        : !rawQuery
+          ? `🧬 Face-Only <code>1:N</code> HNSW Vector Search • 3 Independent Oracles • Zero Temp Disk Files`
+          : isDirectHex
+            ? `Identity <code>${esc(shortHex(rawQuery))}</code> • 3 Independent Oracles (<code>redb + HNSW</code>)`
+            : `Handle Lookup <code>${esc(rawQuery)}</code> • 3 Independent Oracles (<code>redb + HNSW</code>)`;
 
     const stopMedia = () => {
       if (cueTimer) {
@@ -104,7 +116,7 @@ export function openBioSelfieModal({
           <div>
             <div style="font-size:0.92rem;font-weight:700;color:#6ee7b7;">${title}</div>
             <div style="font-size:0.7rem;color:#94a3b8;font-family:monospace;margin-top:2px;">
-              Identity <code>${esc(shortHex(identityAddr))}</code> • 3 Independent Oracles • Zero Temp Disk Files
+              ${subtitleHtml}
             </div>
           </div>
           <button type="button" data-bio-close style="background:rgba(30,41,59,0.85);border:1px solid rgba(100,116,139,0.5);color:#cbd5e1;border-radius:0.45rem;padding:0.28rem 0.6rem;font-size:0.74rem;cursor:pointer;">✕ Cancel</button>
@@ -238,7 +250,7 @@ export function openBioSelfieModal({
         }
 
         challengeResp = await requestBioGestureChallenge(rpcUrl, {
-          identityAddr,
+          identityAddr: rawQuery,
           purpose: mode,
         });
 
@@ -359,15 +371,17 @@ export function openBioSelfieModal({
         if (mode === 'enroll') {
           const out = await enrollBioSelfieAcrossOracles({
             rpcUrl,
-            identityAddr,
+            identityAddr: rawQuery,
             masterPrivateKeyHex,
             challengeResp,
             videoBytes,
+            handleHint,
+            nicknameHint,
             onProgress,
           });
           videoBytes.fill(0);
           setMsg(
-            `✓ Enrolled Video Selfie + 2-of-3 E2EE Shamir shares across ${out.passedCount}/3 Oracles!`,
+            `✓ Enrolled Video Selfie + 2-of-3 E2EE Shamir shares into redb + HNSW across ${out.passedCount}/3 Oracles!`,
             'ok'
           );
           setTimeout(() => {
@@ -377,15 +391,18 @@ export function openBioSelfieModal({
         } else {
           const out = await recoverMasterKeyViaBioSelfie({
             rpcUrl,
-            identityAddr,
+            identityAddr: rawQuery,
             ephemPrivHex: challengeResp.ephemPrivHex,
             challengeResp,
             videoBytes,
             onProgress,
           });
           videoBytes.fill(0);
+          const matchedTag = out.matchedHandle
+            ? `@${out.matchedHandle} (${shortHex(out.matchedIdentityAddr)})`
+            : shortHex(out.matchedIdentityAddr);
           setMsg(
-            `✓ Biometric match verified (${out.passedCount}/3 Oracles) — Master Key reconstructed in RAM!`,
+            `✓ Matched ${matchedTag} (${out.passedCount}/3 Oracles via ${out.lookupMode}) — Master Key reconstructed in RAM!`,
             'ok'
           );
           setTimeout(() => {
