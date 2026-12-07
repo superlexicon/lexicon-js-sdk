@@ -3356,5 +3356,123 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
   assert.equal(recoverSecp256k1Eoa(claimDig, sig65).toLowerCase(), boot.bootstrapVerifierAddr);
 }
 
-console.log('✅ @superlexicon/sdk unit test suite passed (34/34 test groups)!');
+// 35. Abstracted Legal-Person Identity Takeover, Unique Nickname Normalization & Charter-Bound Vault Meta
+{
+  const {
+    normalizeNicknameKey,
+    deriveNaturalTakeoverCredentials,
+    signNaturalPersonTakeover,
+    IdentityLegalPersonAbi,
+    UniqueIdentityRegistryAbi,
+    DiligenceVaultAbi,
+    decodeDiligenceVaultMetaHex,
+    isSubnet2RpcUrl,
+    deriveIdentityEncryptionKeys,
+    generatePrivateKeyHex,
+    parseChainUuid,
+    recoverSecp256k1Eoa,
+    keccak256Bytes,
+    concatBytes,
+    utf8ToBytes,
+    hexToBytes,
+    bytesToHex,
+    u16BEBytes,
+    u64BEBytes,
+  } = await import('../src/index.js');
+
+  // 1. Case-insensitive & whitespace-collapsed nickname normalization matches Rust `normalize_nickname_key`
+  assert.equal(normalizeNicknameKey('  Mano  '), 'mano');
+  assert.equal(normalizeNicknameKey('Super   Lexicon'), 'super lexicon');
+  assert.equal(normalizeNicknameKey(''), '');
+  assert.equal(normalizeNicknameKey('a'.repeat(33)), '');
+
+  // 2. Subnet 1 vs Subnet 2 URL classifier (node4 is S1; node21..23 & 192.168.50.93..95 are S2)
+  assert.equal(isSubnet2RpcUrl('wss://node1.superlexicon.com/rpc'), false);
+  assert.equal(isSubnet2RpcUrl('wss://node4.superlexicon.com/rpc'), false);
+  assert.equal(isSubnet2RpcUrl('wss://node21.superlexicon.com/rpc'), true);
+  assert.equal(isSubnet2RpcUrl('http://192.168.50.93:8545'), true);
+
+  // 3. Domain-separated `SLX_NATURAL_TAKEOVER_V1` 259-byte preimage & secp256k1 recovery
+  const synthSecret = 'SYNTH-TAKEOVER-KEY-2026';
+  const creds = deriveNaturalTakeoverCredentials(synthSecret);
+  const idAddr = '0x68dda756e6568b743d4001ac91a089640cc34840';
+  const sessEoa = '0x1234567890123456789012345678901234567890';
+  const masterAddr = '0xabcdefabcdefabcdefabcdefabcdefabcdefabcd';
+  const cid16 = parseChainUuid('6nevvmzampnbdcs0b4mzg2w0ya');
+  const keys = deriveIdentityEncryptionKeys(generatePrivateKeyHex(), idAddr);
+  const mw60 = new Uint8Array(60).fill(7);
+  const sig65 = signNaturalPersonTakeover({
+    takeoverPrivHex: creds.takeoverPrivHex,
+    chainUuid: cid16,
+    identityAddr: idAddr,
+    sessionDelegateAddr: sessEoa,
+    secpPub64Bytes: keys.secpPub64Bytes,
+    edPub32Hex: keys.edPub32Hex,
+    hybridKemEkBytes: keys.hybridKemEk1600,
+    passkeyDescBytes: new Uint8Array(0),
+    masterAddr,
+    masterWrapped60Bytes: mw60,
+  });
+  assert.equal(sig65.length, 65);
+
+  const pre259 = concatBytes(
+    utf8ToBytes('SLX_NATURAL_TAKEOVER_V1'),
+    cid16,
+    hexToBytes(idAddr),
+    hexToBytes(sessEoa),
+    keccak256Bytes(keys.secpPub64Bytes),
+    hexToBytes(keys.edPub32Hex),
+    keccak256Bytes(keys.hybridKemEk1600),
+    keccak256Bytes(new Uint8Array(0)),
+    hexToBytes(masterAddr),
+    keccak256Bytes(mw60)
+  );
+  assert.equal(pre259.length, 259);
+  assert.equal(
+    recoverSecp256k1Eoa(keccak256Bytes(pre259), sig65).toLowerCase(),
+    creds.takeoverVerifierAddr
+  );
+
+  // 4. ABI encoders & trailing 20-byte `sovereignCharterAddr` in `decodeDiligenceVaultMetaHex`
+  assert.ok(
+    IdentityLegalPersonAbi.initializePendingNaturalPerson(
+      'mano',
+      'mano',
+      'Manogaran Thanabalan',
+      creds.takeoverVerifierAddr
+    ).startsWith('0x')
+  );
+  assert.ok(UniqueIdentityRegistryAbi.selfRegisterIdentity().startsWith('0x'));
+  assert.ok(
+    DiligenceVaultAbi.initializeWithCharter(
+      '0xff202873864364a104a14e5d2a93a625c2c2ffae',
+      new Uint8Array(66),
+      creds.takeoverVerifierAddr,
+      new Uint8Array(92)
+    ).startsWith('0x')
+  );
+
+  const sovChr = '0xff202873864364a104a14e5d2a93a625c2c2ffae';
+  const fakeInbox66 = concatBytes(keys.secpPub64Bytes, u16BEBytes(0));
+  const rawMeta = concatBytes(
+    u64BEBytes(1n), // cekEpoch
+    u64BEBytes(3n), // totalRequests
+    new Uint8Array([0, 1, 0, 2]), // adminCount=0, isViewerAdmin=1, bootClaimed=0, viewerStatus=2
+    u64BEBytes(1n),
+    u64BEBytes(0n),
+    u64BEBytes(10n),
+    u64BEBytes(12n),
+    u16BEBytes(fakeInbox66.length),
+    u16BEBytes(0),
+    u16BEBytes(0),
+    u16BEBytes(0),
+    fakeInbox66,
+    hexToBytes(sovChr)
+  );
+  const decodedMeta = decodeDiligenceVaultMetaHex(bytesToHex(rawMeta, true));
+  assert.equal(decodedMeta.isViewerAdmin, true);
+  assert.equal(decodedMeta.sovereignCharterAddr, sovChr);
+}
+
+console.log('✅ @superlexicon/sdk unit test suite passed (35/35 test groups)!');
 process.exit(0);

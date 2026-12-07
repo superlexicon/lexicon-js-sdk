@@ -311,11 +311,28 @@ export const DiligenceVaultAbi = {
       ['bytes', asBytes(bootCiphertext || new Uint8Array(0))],
     ]);
   },
+  initializeWithCharter(sovereignCharterAddr, inboxPub, bootVerifier, bootCiphertext) {
+    return encodeAbi('initializeWithCharter(address,bytes,address,bytes)', [
+      ['address', sovereignCharterAddr],
+      ['bytes', asBytes(inboxPub)],
+      ['address', bootVerifier || ZERO_ADDR],
+      ['bytes', asBytes(bootCiphertext || new Uint8Array(0))],
+    ]);
+  },
   claimBootstrapAdmin(sig65Bytes, newAdminSealBytes) {
     return encodeAbi('claimBootstrapAdmin(bytes,bytes)', [
       ['bytes', asBytes(sig65Bytes)],
       ['bytes', asBytes(newAdminSealBytes)],
     ]);
+  },
+  sealKeysForCharterAdmin(officerIdentityAddr, newAdminSealBytes) {
+    return encodeAbi('sealKeysForCharterAdmin(address,bytes)', [
+      ['address', officerIdentityAddr],
+      ['bytes', asBytes(newAdminSealBytes)],
+    ]);
+  },
+  sovereignCharter() {
+    return encodeAbi('sovereignCharter()', []);
   },
   addAdmin(newAdminAddr, newAdminSealBytes) {
     return encodeAbi('addAdmin(address,bytes)', [
@@ -381,6 +398,9 @@ export function decodeDiligenceVaultMetaHex(hex) {
   const viewerGrantSealBytes = b.slice(pos, pos + grantSealLen);
   pos += grantSealLen;
   const bootCiphertextBytes = b.slice(pos, pos + bootCtLen);
+  pos += bootCtLen;
+  const sovereignCharterAddr =
+    pos + 20 <= b.length ? bytesToHex(b.slice(pos, pos + 20), true).toLowerCase() : ZERO_ADDR;
 
   return {
     cekEpoch,
@@ -398,6 +418,7 @@ export function decodeDiligenceVaultMetaHex(hex) {
     adminSealBytes,
     viewerGrantSealBytes,
     bootCiphertextBytes,
+    sovereignCharterAddr,
   };
 }
 
@@ -766,6 +787,57 @@ export class DiligenceVaultClient {
       wallet,
       DiligenceVaultAbi.rejectRequest(viewerLow),
       `rejectDiligenceRequest(${viewerLow.slice(0, 8)})`
+    );
+  }
+
+  /**
+   * Seals the vault's `{ slidesCek32, inboxSeed32 }` bundle for another active `Superlexicon Pte. Ltd.`
+   * Charter Director, appointed Executive Officer (`ROLE_CEO`, `ROLE_COO`, `ROLE_CTO`, `ROLE_DATA_ROOM_ADMIN`),
+   * or `@superlexicon` (`corporateIdentity()`). On-chain `sealKeysForCharterAdmin` enforces that both
+   * caller and recipient are active Charter-authorized Admins.
+   */
+  async sealKeysForCharterAdmin(wallet, officerIdentityAddr) {
+    const vault = await this.resolveAddress();
+    if (!vault) throw new Error('DiligenceVault not found on-chain.');
+    const officerLow = String(officerIdentityAddr || '').trim().toLowerCase();
+    if (!/^0x[0-9a-f]{40}$/.test(officerLow) || officerLow === ZERO_ADDR) {
+      throw new Error('Invalid Charter Officer Identity address (0x…).');
+    }
+    const idRec = wallet.getIdentityRecord?.();
+    if (!idRec?.identityAddr) throw new Error('Sign in with your Charter Admin Identity first.');
+    const myId = idRec.identityAddr.toLowerCase();
+
+    const [metaHex, myKeys, officerPubs] = await Promise.all([
+      slxNodeRpc(this.rpcUrl, 'eth_call', [
+        { to: vault, data: DiligenceVaultAbi.getVaultMeta(myId) },
+        'latest',
+      ]),
+      resolveIdentityEncryptionKeys(this.rpcUrl, wallet.keypair.privateKey, myId),
+      this.fetchIdentityOnChainPubKeys(officerLow),
+    ]);
+    const meta = decodeDiligenceVaultMetaHex(metaHex);
+    if (!meta?.isViewerAdmin || !meta.adminSealBytes?.length) {
+      throw new Error('Caller Identity does not hold an unwrapped Data Room Admin key seal.');
+    }
+    const plain64 = await openDiligenceEnvelope(
+      meta.adminSealBytes,
+      myKeys,
+      buildAdminSealAad(vault, myId)
+    );
+    if (!plain64 || plain64.length < 64) {
+      throw new Error('Failed to unwrap caller Admin key bundle.');
+    }
+    const officerSeal = await sealDiligenceEnvelope(
+      plain64.slice(0, 64),
+      officerPubs,
+      buildAdminSealAad(vault, officerLow)
+    );
+    plain64.fill(0);
+
+    return this.executeViaIdentity(
+      wallet,
+      DiligenceVaultAbi.sealKeysForCharterAdmin(officerLow, officerSeal),
+      `sealDiligenceCharterAdmin(${officerLow.slice(0, 8)})`
     );
   }
 }

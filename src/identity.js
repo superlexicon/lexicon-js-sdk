@@ -21,6 +21,8 @@ import {
   computeCreateAddress,
   generatePrivateKeyHex,
   deriveKeypairInfo,
+  parseChainUuid,
+  signSecp256k1,
   signOrderedLexiconTx,
   getSignedTxMetadata,
 } from './crypto.js';
@@ -103,6 +105,448 @@ export const IDENTITY_V5_CODE_HASH =
   '0xcc46a2588c305b47ce5407b744b2c730479459d60fbe3aae1d001a6d740f19cb';
 export const IDENTITY_V7_CODE_HASH =
   '0x4c9e0d8f580d68e685f9e8f8c8909d189029df803da3801dc62a407b26beb35c';
+export const IDENTITY_V9_CODE_HASH =
+  '0x311945b445952e9a2d0a7fed233d17b400284ce684f30a31f72606e290f2c7d7';
+export const AUTHORIZATION_V2_CODE_HASH =
+  '0xec3f58106d10d3e71e4d78154eb512eb21d3e7ab5acb939bf67e7fe6d295d9a7';
+
+export const NICKNAME_STATUS = Object.freeze({
+  AVAILABLE: 0,
+  ACTIVE_TAKEN: 1,
+  PENDING_TAKEOVER: 2,
+  RESERVED: 3,
+});
+
+export const PERSON_TYPE = Object.freeze({
+  NATURAL: 1,
+  CORPORATE: 2,
+});
+
+export const IDENTITY_LIFECYCLE_STATE = Object.freeze({
+  UNINITIALIZED: 0,
+  PENDING_TAKEOVER: 1,
+  ACTIVE: 2,
+});
+
+/**
+ * Normalizes a nickname identically to `hps_sdk::governance::normalize_nickname_key`:
+ * trims ASCII whitespace, collapses consecutive ASCII whitespace to a single `' '`,
+ * lowercases ASCII `A-Z`, and returns `''` if empty or `> 32` UTF-8 bytes.
+ */
+export function normalizeNicknameKey(rawNickname) {
+  const collapsed = String(rawNickname ?? '')
+    .replace(/[\t\n\x0b\x0c\r ]+/g, ' ')
+    .trim()
+    .replace(/[A-Z]/g, (c) => c.toLowerCase());
+  if (!collapsed) return '';
+  const bytes = utf8ToBytes(collapsed);
+  if (bytes.length === 0 || bytes.length > 32) return '';
+  return collapsed;
+}
+
+export function deriveNaturalTakeoverCredentials(rawSecret) {
+  const norm = String(rawSecret || '').trim().toUpperCase();
+  if (!norm) throw new Error('Takeover secret cannot be empty.');
+  const privBytes = keccak256Bytes(
+    concatBytes(utf8ToBytes('SLX_SOVEREIGN_TAKEOVER_PRIV_V1:'), utf8ToBytes(norm))
+  );
+  const kp = deriveKeypairInfo(bytesToHex(privBytes, true));
+  return {
+    takeoverPrivHex: kp.privateKey,
+    takeoverVerifierAddr: kp.address.toLowerCase(),
+  };
+}
+
+export function signNaturalPersonTakeover({
+  takeoverPrivHex,
+  chainUuid,
+  identityAddr,
+  sessionDelegateAddr = ZERO_ADDR,
+  secpPub64Bytes,
+  edPub32Hex,
+  hybridKemEkBytes = new Uint8Array(0),
+  passkeyDescBytes = new Uint8Array(0),
+  masterAddr = ZERO_ADDR,
+  masterWrapped60Bytes = new Uint8Array(0),
+}) {
+  const cid16 =
+    chainUuid instanceof Uint8Array && chainUuid.length === 16
+      ? chainUuid
+      : parseChainUuid(chainUuid);
+  const secp64 =
+    secpPub64Bytes instanceof Uint8Array ? secpPub64Bytes : hexToBytes(secpPub64Bytes);
+  const kemEk =
+    hybridKemEkBytes instanceof Uint8Array
+      ? hybridKemEkBytes
+      : hexToBytes(hybridKemEkBytes || '0x');
+  const pkDesc =
+    passkeyDescBytes instanceof Uint8Array
+      ? passkeyDescBytes
+      : hexToBytes(passkeyDescBytes || '0x');
+  const mw60 =
+    masterWrapped60Bytes instanceof Uint8Array
+      ? masterWrapped60Bytes
+      : hexToBytes(masterWrapped60Bytes || '0x');
+
+  const pre = concatBytes(
+    utf8ToBytes('SLX_NATURAL_TAKEOVER_V1'),
+    cid16,
+    hexToBytes(identityAddr).slice(-20),
+    hexToBytes(sessionDelegateAddr || ZERO_ADDR).slice(-20),
+    keccak256Bytes(secp64),
+    hexToBytes(edPub32Hex).slice(0, 32),
+    keccak256Bytes(kemEk),
+    keccak256Bytes(pkDesc),
+    hexToBytes(masterAddr || ZERO_ADDR).slice(-20),
+    keccak256Bytes(mw60)
+  );
+  const digest = keccak256Bytes(pre);
+  return signSecp256k1(takeoverPrivHex, digest).sig65;
+}
+
+export const IdentityLegalPersonAbi = {
+  initializePendingNaturalPerson(handle, nickname, fullName, takeoverVerifierAddr) {
+    return encodeAbi('initializePendingNaturalPerson(string,string,string,address)', [
+      ['string', String(handle || '')],
+      ['string', String(nickname || '')],
+      ['string', String(fullName || '')],
+      ['address', takeoverVerifierAddr],
+    ]);
+  },
+  claimNaturalPersonOwnership({
+    sessionDelegateAddr = ZERO_ADDR,
+    secpPub64Bytes,
+    edPub32Hex,
+    hybridKemEkBytes = new Uint8Array(0),
+    passkeyDescBytes = new Uint8Array(0),
+    masterAddr = ZERO_ADDR,
+    masterWrapped60Bytes = new Uint8Array(0),
+    takeoverSig65Bytes,
+  }) {
+    return encodeAbi(
+      'claimNaturalPersonOwnership(address,bytes,bytes32,bytes,bytes,address,bytes,bytes)',
+      [
+        ['address', sessionDelegateAddr || ZERO_ADDR],
+        ['bytes', secpPub64Bytes],
+        ['bytes32', edPub32Hex],
+        ['bytes', hybridKemEkBytes || new Uint8Array(0)],
+        ['bytes', passkeyDescBytes || new Uint8Array(0)],
+        ['address', masterAddr || ZERO_ADDR],
+        ['bytes', masterWrapped60Bytes || new Uint8Array(0)],
+        ['bytes', takeoverSig65Bytes],
+      ]
+    );
+  },
+  initializeBodyCorporate({
+    corporateCharterAddr,
+    identityRegistryAddr,
+    handle,
+    nickname,
+    legalName,
+    secpPub64Bytes,
+    edPub32Hex,
+    hybridKemEkBytes = new Uint8Array(0),
+  }) {
+    return encodeAbi(
+      'initializeBodyCorporate(address,address,string,string,string,bytes,bytes32,bytes)',
+      [
+        ['address', corporateCharterAddr],
+        ['address', identityRegistryAddr],
+        ['string', String(handle || '')],
+        ['string', String(nickname || '')],
+        ['string', String(legalName || '')],
+        ['bytes', secpPub64Bytes],
+        ['bytes32', edPub32Hex],
+        ['bytes', hybridKemEkBytes || new Uint8Array(0)],
+      ]
+    );
+  },
+  executeWithCharterAuth(targetAddr, innerDataBytesOrHex, authObjAddr) {
+    const inner =
+      innerDataBytesOrHex instanceof Uint8Array
+        ? innerDataBytesOrHex
+        : hexToBytes(innerDataBytesOrHex);
+    return encodeAbi('executeWithCharterAuth(address,bytes,address)', [
+      ['address', targetAddr],
+      ['bytes', inner],
+      ['address', authObjAddr],
+    ]);
+  },
+  setCorporateOfficerKeySeal(officerIdentityAddr, sealBytes) {
+    return encodeAbi('setCorporateOfficerKeySeal(address,bytes)', [
+      ['address', officerIdentityAddr],
+      ['bytes', sealBytes instanceof Uint8Array ? sealBytes : hexToBytes(sealBytes)],
+    ]);
+  },
+  getCorporateOfficerKeySeal(officerIdentityAddr) {
+    return encodeAbi('getCorporateOfficerKeySeal(address)', [['address', officerIdentityAddr]]);
+  },
+  setHybridKemKey(hybridKemEk1600) {
+    return encodeAbi('setHybridKemKey(bytes)', [
+      ['bytes', hybridKemEk1600 instanceof Uint8Array ? hybridKemEk1600 : hexToBytes(hybridKemEk1600)],
+    ]);
+  },
+  personType: () => bytesToHex(selectorBytes('personType()'), true),
+  lifecycleState: () => bytesToHex(selectorBytes('lifecycleState()'), true),
+  isActive: () => bytesToHex(selectorBytes('isActive()'), true),
+  takeoverVerifier: () => bytesToHex(selectorBytes('takeoverVerifier()'), true),
+  corporateCharter: () => bytesToHex(selectorBytes('corporateCharter()'), true),
+};
+
+export const UniqueIdentityRegistryAbi = {
+  selfRegisterIdentity(reservationSigBytes = new Uint8Array(0)) {
+    return encodeAbi('selfRegisterIdentity(bytes)', [
+      ['bytes', reservationSigBytes instanceof Uint8Array ? reservationSigBytes : hexToBytes(reservationSigBytes || '0x')],
+    ]);
+  },
+  activateClaimedIdentity(subjectAddr) {
+    return encodeAbi('activateClaimedIdentity(address)', [['address', subjectAddr]]);
+  },
+  syncMyNickname(reservationSigBytes = new Uint8Array(0)) {
+    return encodeAbi('syncMyNickname(bytes)', [
+      ['bytes', reservationSigBytes instanceof Uint8Array ? reservationSigBytes : hexToBytes(reservationSigBytes || '0x')],
+    ]);
+  },
+  checkNicknameStatus(rawNickname) {
+    return encodeAbi('checkNicknameStatus(string)', [['string', String(rawNickname || '')]]);
+  },
+  resolveNickname(rawNickname) {
+    return encodeAbi('resolveNickname(string)', [['string', String(rawNickname || '')]]);
+  },
+  isProvisionedOrValidIdentity(identityAddr) {
+    return encodeAbi('isProvisionedOrValidIdentity(address)', [['address', identityAddr]]);
+  },
+  reserveNickname(rawNickname, verifierAddr, authObjAddr) {
+    return encodeAbi('reserveNickname(string,address,address)', [
+      ['string', String(rawNickname || '')],
+      ['address', verifierAddr],
+      ['address', authObjAddr],
+    ]);
+  },
+};
+
+export function isSubnet2RpcUrl(rpcUrl) {
+  const u = String(rpcUrl || '').toLowerCase();
+  return (
+    u.includes('node21.superlexicon.com') ||
+    u.includes('node22.superlexicon.com') ||
+    u.includes('node23.superlexicon.com') ||
+    u.includes('node6.superlexicon.com') ||
+    /192\.168\.50\.(93|94|95)\b/.test(u) ||
+    u.includes('subnet2')
+  );
+}
+
+export async function resolveSovereignRegistryContext(rpcUrl, manifest = null) {
+  const isS2 = isSubnet2RpcUrl(rpcUrl);
+  let resolvedManifest = manifest;
+  if (!resolvedManifest) {
+    const manifestUrl = isS2
+      ? '/contracts/subnet2-deployments.json'
+      : '/contracts/subnet1-deployments.json';
+    resolvedManifest = (await SlxHfsCache.hydrateWithManifest(manifestUrl).catch(() => ({})))
+      ?.manifest || null;
+  }
+
+  let uniqueIdentityRegistry = String(
+    resolvedManifest?.uniqueIdentityRegistry ||
+      resolvedManifest?.sovereignSuperlexicon?.identityRegistry ||
+      ''
+  ).toLowerCase();
+  let sovereignCharter = String(
+    resolvedManifest?.sovereignSuperlexicon?.corporateCharter || ''
+  ).toLowerCase();
+  let corporateIdentity = String(
+    resolvedManifest?.sovereignSuperlexicon?.corporateIdentity || ''
+  ).toLowerCase();
+  let founderIdentity = String(
+    resolvedManifest?.sovereignSuperlexicon?.founderIdentity || ''
+  ).toLowerCase();
+  let hfsRegistry = String(
+    resolvedManifest?.hfsRegistry ||
+      (isS2
+        ? '0x2533a70cf9f41dcfc55560f7b28b86b97fdf3ef0'
+        : SUBNET1_HFS_REGISTRY_ADDRESS)
+  ).toLowerCase();
+
+  // Fallback 1: embedded `<script id="vc-vault-bundle">` on standalone presentation pages
+  if ((!uniqueIdentityRegistry || !sovereignCharter) && typeof document !== 'undefined') {
+    const el = document.getElementById('vc-vault-bundle');
+    if (el) {
+      try {
+        const b = JSON.parse(el.textContent);
+        const subKey = isS2 ? 'subnet2' : 'subnet1';
+        if (!uniqueIdentityRegistry && b?.identityRegistries?.[subKey]) {
+          uniqueIdentityRegistry = String(b.identityRegistries[subKey]).toLowerCase();
+        }
+        if (!sovereignCharter && b?.sovereignCharters?.[subKey]) {
+          sovereignCharter = String(b.sovereignCharters[subKey]).toLowerCase();
+        }
+      } catch (_) {}
+    }
+  }
+
+  // Fallback 2: direct on-chain `HfsRegistry.sovereignCharter()` discovery (works in headless Node CLI!)
+  if ((!sovereignCharter || sovereignCharter === ZERO_ADDR) && hfsRegistry && hfsRegistry !== ZERO_ADDR) {
+    try {
+      const chrHex = await slxNodeRpc(rpcUrl, 'eth_call', [
+        { to: hfsRegistry, data: HfsRegistryAbi.sovereignCharter() },
+        'latest',
+      ]);
+      const chr = decodeAddrWord(chrHex);
+      if (chr && chr !== ZERO_ADDR) sovereignCharter = chr.toLowerCase();
+    } catch (_) {}
+  }
+
+  if (sovereignCharter && sovereignCharter !== ZERO_ADDR && (!uniqueIdentityRegistry || !corporateIdentity)) {
+    try {
+      const [regHex, corpHex, dirHex] = await Promise.all([
+        slxNodeRpc(rpcUrl, 'eth_call', [
+          { to: sovereignCharter, data: bytesToHex(selectorBytes('identityRegistry()'), true) },
+          'latest',
+        ]).catch(() => '0x'),
+        slxNodeRpc(rpcUrl, 'eth_call', [
+          { to: sovereignCharter, data: bytesToHex(selectorBytes('corporateIdentity()'), true) },
+          'latest',
+        ]).catch(() => '0x'),
+        slxNodeRpc(rpcUrl, 'eth_call', [
+          { to: sovereignCharter, data: encodeAbi('directorAt(uint64)', [['uint64', 0]]) },
+          'latest',
+        ]).catch(() => '0x'),
+      ]);
+      const rAddr = decodeAddrWord(regHex);
+      const cAddr = decodeAddrWord(corpHex);
+      const dAddr = decodeAddrWord(dirHex);
+      if (!uniqueIdentityRegistry && rAddr && rAddr !== ZERO_ADDR) uniqueIdentityRegistry = rAddr;
+      if (!corporateIdentity && cAddr && cAddr !== ZERO_ADDR) corporateIdentity = cAddr;
+      if (!founderIdentity && dAddr && dAddr !== ZERO_ADDR) founderIdentity = dAddr;
+    } catch (_) {}
+  }
+
+  return {
+    manifest: resolvedManifest,
+    hfsRegistry,
+    uniqueIdentityRegistry:
+      /^0x[0-9a-f]{40}$/.test(uniqueIdentityRegistry) && uniqueIdentityRegistry !== ZERO_ADDR
+        ? uniqueIdentityRegistry
+        : '',
+    sovereignCharter:
+      /^0x[0-9a-f]{40}$/.test(sovereignCharter) && sovereignCharter !== ZERO_ADDR
+        ? sovereignCharter
+        : '',
+    corporateIdentity:
+      /^0x[0-9a-f]{40}$/.test(corporateIdentity) && corporateIdentity !== ZERO_ADDR
+        ? corporateIdentity
+        : '',
+    founderIdentity:
+      /^0x[0-9a-f]{40}$/.test(founderIdentity) && founderIdentity !== ZERO_ADDR
+        ? founderIdentity
+        : '',
+  };
+}
+
+export async function checkNicknameAvailabilityOnChain(
+  rpcUrl,
+  rawNickname,
+  { registryAddr = '', manifest = null, excludeIdentityAddr = '' } = {}
+) {
+  const normalized = normalizeNicknameKey(rawNickname);
+  if (!normalized) {
+    return {
+      available: false,
+      status: -1,
+      normalized: '',
+      ownerAddr: ZERO_ADDR,
+      reservationVerifierAddr: ZERO_ADDR,
+      reason: 'Enter a valid nickname (1–24 characters).',
+    };
+  }
+
+  let reg = String(registryAddr || '').toLowerCase();
+  if (!/^0x[0-9a-f]{40}$/.test(reg) || reg === ZERO_ADDR) {
+    const ctx = await resolveSovereignRegistryContext(rpcUrl, manifest);
+    reg = ctx.uniqueIdentityRegistry;
+  }
+  if (!reg) {
+    return {
+      available: true,
+      status: NICKNAME_STATUS.AVAILABLE,
+      normalized,
+      ownerAddr: ZERO_ADDR,
+      reservationVerifierAddr: ZERO_ADDR,
+      registryAddr: '',
+      reason: '',
+    };
+  }
+
+  const rawHex = await slxNodeRpc(rpcUrl, 'eth_call', [
+    { to: reg, data: UniqueIdentityRegistryAbi.checkNicknameStatus(rawNickname) },
+    'latest',
+  ]);
+  const b = hexToBytes(rawHex || '0x');
+  if (b.length < 64) {
+    return {
+      available: true,
+      status: NICKNAME_STATUS.AVAILABLE,
+      normalized,
+      ownerAddr: ZERO_ADDR,
+      reservationVerifierAddr: ZERO_ADDR,
+      registryAddr: reg,
+      reason: '',
+    };
+  }
+  const status = Number(decodeUintWord('0x' + bytesToHex(b.slice(0, 32), false)));
+  const ownerAddr = ('0x' + bytesToHex(b.slice(44, 64), false)).toLowerCase();
+  const reservationVerifierAddr =
+    b.length >= 96 ? ('0x' + bytesToHex(b.slice(76, 96), false)).toLowerCase() : ZERO_ADDR;
+  const excl = String(excludeIdentityAddr || '').toLowerCase();
+
+  if (status === NICKNAME_STATUS.AVAILABLE || (excl && ownerAddr === excl && status === NICKNAME_STATUS.ACTIVE_TAKEN)) {
+    return {
+      available: true,
+      status: NICKNAME_STATUS.AVAILABLE,
+      normalized,
+      ownerAddr,
+      reservationVerifierAddr,
+      registryAddr: reg,
+      reason: '',
+    };
+  }
+  if (status === NICKNAME_STATUS.PENDING_TAKEOVER) {
+    return {
+      available: false,
+      isPendingTakeover: true,
+      status,
+      normalized,
+      ownerAddr,
+      reservationVerifierAddr,
+      registryAddr: reg,
+      reason: `Nickname "@${normalized}" is a pre-deployed Identity awaiting owner takeover.`,
+    };
+  }
+  if (status === NICKNAME_STATUS.RESERVED) {
+    return {
+      available: false,
+      isReserved: true,
+      status,
+      normalized,
+      ownerAddr,
+      reservationVerifierAddr,
+      registryAddr: reg,
+      reason: `Nickname "@${normalized}" is reserved by Superlexicon governance.`,
+    };
+  }
+  return {
+    available: false,
+    isTaken: true,
+    status,
+    normalized,
+    ownerAddr,
+    reservationVerifierAddr,
+    registryAddr: reg,
+    reason: `Nickname "@${normalized}" is already taken on-chain. Please choose a unique nickname.`,
+  };
+}
 
 let _uiIdentityPromptHandler = null;
 
@@ -936,14 +1380,27 @@ export class SlxWalletManager {
       sub: 'Loading Subnet 1 WASM code hashes & account nonce',
     });
 
-    const resolvedManifest = manifest || (await SlxHfsCache.hydrateWithManifest()).manifest;
-    const idCodeHash = resolvedManifest?.codeHashes?.identity;
-    const authCodeHash = resolvedManifest?.codeHashes?.authorization;
+    const sovCtx = await resolveSovereignRegistryContext(rpcUrl, manifest);
+    const resolvedManifest = sovCtx.manifest;
+    const idCodeHash = resolvedManifest?.codeHashes?.identity || IDENTITY_V9_CODE_HASH;
+    const authCodeHash = resolvedManifest?.codeHashes?.authorization || AUTHORIZATION_V2_CODE_HASH;
     const inst = resolvedManifest?.institutional;
-    if (!idCodeHash) {
-      throw new Error('Missing identity.wasm codeHash in subnet1-deployments.json');
-    }
+    const uniqueIdReg = sovCtx.uniqueIdentityRegistry;
     const isV5CodeHash = Boolean(idCodeHash);
+
+    if (uniqueIdReg) {
+      const nickChk = await checkNicknameAvailabilityOnChain(rpcUrl, nickname, {
+        registryAddr: uniqueIdReg,
+        manifest: resolvedManifest,
+      });
+      if (!nickChk.available) {
+        const err = new Error(nickChk.reason || `Nickname "@${nickname}" is unavailable.`);
+        err.nicknameStatus = nickChk.status;
+        err.isPendingTakeover = Boolean(nickChk.isPendingTakeover);
+        err.pendingIdentityAddr = nickChk.ownerAddr;
+        throw err;
+      }
+    }
 
     const myEoa = this.keypair.address;
     const myPriv = this.keypair.privateKey;
@@ -1032,6 +1489,44 @@ export class SlxWalletManager {
     const userRawTxs = [idInstSigned.raw, initSigned.raw];
     let prevUserTxHash = initSigned.txHash;
     let nextNonceOffset = 2n;
+    let regAuthCreateIdx = -1;
+
+    if (derivedKeys.hybridKemEk1600?.length === 1600 && idCodeHash === IDENTITY_V9_CODE_HASH) {
+      const kemCd = IdentityLegalPersonAbi.setHybridKemKey(derivedKeys.hybridKemEk1600);
+      const kemSigned = signOrderedLexiconTx({
+        privateKey: myPriv,
+        nonce: myNonce0 + nextNonceOffset,
+        to: newIdAddr,
+        data: kemCd,
+        gasLimit: 4_500_000n,
+        extraTargets: [newIdAddr],
+        lowerBoundHashHex: prevUserTxHash,
+      });
+      userRawTxs.push(kemSigned.raw);
+      prevUserTxHash = kemSigned.txHash;
+      nextNonceOffset += 1n;
+    }
+
+    if (uniqueIdReg) {
+      const selfRegCd = encodeAbi('execute(address,bytes)', [
+        ['address', uniqueIdReg],
+        ['bytes', hexToBytes(UniqueIdentityRegistryAbi.selfRegisterIdentity())],
+      ]);
+      const selfRegSigned = signOrderedLexiconTx({
+        privateKey: myPriv,
+        nonce: myNonce0 + nextNonceOffset,
+        to: newIdAddr,
+        data: selfRegCd,
+        gasLimit: 5_000_000n,
+        extraTargets: [newIdAddr, uniqueIdReg],
+        lowerBoundHashHex: prevUserTxHash,
+      });
+      userRawTxs.push(selfRegSigned.raw);
+      prevUserTxHash = selfRegSigned.txHash;
+      nextNonceOffset += 1n;
+    }
+
+    const dynRegAuthAddr = canRegisterInst ? computeCreateAddress(myEoa, myNonce0 + nextNonceOffset) : '';
     if (canRegisterInst) {
       const authInstSigned = signOrderedLexiconTx({
         privateKey: myPriv,
@@ -1039,9 +1534,10 @@ export class SlxWalletManager {
         to: null,
         data: authCodeHash,
         gasLimit: 4_000_000n,
-        extraTargets: [regAuthAddr],
+        extraTargets: [dynRegAuthAddr],
         lowerBoundHashHex: prevUserTxHash,
       });
+      regAuthCreateIdx = userRawTxs.length;
       userRawTxs.push(authInstSigned.raw);
       prevUserTxHash = authInstSigned.txHash;
       nextNonceOffset += 1n;
@@ -1127,9 +1623,10 @@ export class SlxWalletManager {
     // 3. Confirm user's single-block Identity creation + nickname initialization!
     const userRcpts = await waitReceiptsChecked(rpcUrl, userHashes);
     const confirmedAddr = (userRcpts[0]?.contractAddress || newIdAddr).toLowerCase();
-    const confirmedRegAuth = canRegisterInst
-      ? (userRcpts[2]?.contractAddress || regAuthAddr).toLowerCase()
-      : '';
+    const confirmedRegAuth =
+      canRegisterInst && regAuthCreateIdx >= 0
+        ? (userRcpts[regAuthCreateIdx]?.contractAddress || dynRegAuthAddr).toLowerCase()
+        : '';
 
     // 4. Launch non-blocking post-commit IdentityRegistry oracle seal (tracked & verified via `awaitRegistrySeal`).
     if (canRegisterInst && confirmedRegAuth) {
@@ -1248,9 +1745,24 @@ export class SlxWalletManager {
 
     const piiTouched =
       fullName !== undefined || billingAddress !== undefined || shippingAddress !== undefined;
-    const nickChanged = nextNick !== rec.nickname;
+    const nickChanged = normalizeNicknameKey(nextNick) !== normalizeNicknameKey(rec.nickname);
+    const sovCtx = nickChanged ? await resolveSovereignRegistryContext(rpcUrl) : null;
+    const uniqueIdReg = sovCtx?.uniqueIdentityRegistry || '';
+
+    if (nickChanged && uniqueIdReg) {
+      const nickChk = await checkNicknameAvailabilityOnChain(rpcUrl, nextNick, {
+        registryAddr: uniqueIdReg,
+        manifest: sovCtx?.manifest || null,
+        excludeIdentityAddr: idAddr,
+      });
+      if (!nickChk.available) {
+        throw new Error(nickChk.reason || `Nickname "@${nextNick}" is already taken.`);
+      }
+    }
 
     const txBatch = [];
+    let nextBatchNonce = baseNonce;
+    let prevBatchHash = ZERO_LB;
     if (idVersion >= 5 && piiTouched) {
       const sealedName = nextFullName
         ? sealIdentityProfileField(nextFullName, myPriv, idAddr, 'name')
@@ -1277,6 +1789,8 @@ export class SlxWalletManager {
         lowerBoundHashHex: ZERO_LB,
       });
       txBatch.push({ signed, fnLabel: `setProfile("${nextNick}")`, dataHex: cd });
+      nextBatchNonce = baseNonce + 1n;
+      prevBatchHash = signed.txHash;
     } else {
       let curNonce = baseNonce;
       let prevHash = ZERO_LB;
@@ -1324,7 +1838,32 @@ export class SlxWalletManager {
           fnLabel: 'updateOrderProfileCommitment()',
           dataHex: cdAssoc,
         });
+        curNonce += 1n;
+        prevHash = sAssoc.txHash;
       }
+      nextBatchNonce = curNonce;
+      prevBatchHash = prevHash;
+    }
+
+    if (nickChanged && uniqueIdReg) {
+      const syncCd = encodeAbi('execute(address,bytes)', [
+        ['address', uniqueIdReg],
+        ['bytes', hexToBytes(UniqueIdentityRegistryAbi.syncMyNickname())],
+      ]);
+      const sSync = signOrderedLexiconTx({
+        privateKey: myPriv,
+        nonce: nextBatchNonce,
+        to: idAddr,
+        data: syncCd,
+        gasLimit: 5_000_000n,
+        extraTargets: [idAddr, uniqueIdReg],
+        lowerBoundHashHex: prevBatchHash,
+      });
+      txBatch.push({
+        signed: sSync,
+        fnLabel: `syncMyNickname("${nextNick}")`,
+        dataHex: syncCd,
+      });
     }
 
     if (txBatch.length) {
@@ -1406,12 +1945,25 @@ export class SlxWalletManager {
       }
     };
 
-    const resolvedManifest = manifest || (await SlxHfsCache.hydrateWithManifest()).manifest;
-    const idCodeHash = resolvedManifest?.codeHashes?.identity;
-    const authCodeHash = resolvedManifest?.codeHashes?.authorization;
+    const sovCtx = await resolveSovereignRegistryContext(rpcUrl, manifest);
+    const resolvedManifest = sovCtx.manifest;
+    const idCodeHash = resolvedManifest?.codeHashes?.identity || IDENTITY_V9_CODE_HASH;
+    const authCodeHash = resolvedManifest?.codeHashes?.authorization || AUTHORIZATION_V2_CODE_HASH;
     const inst = resolvedManifest?.institutional;
-    if (!idCodeHash) {
-      throw new Error('Missing identity.wasm codeHash in subnet1-deployments.json');
+    const uniqueIdReg = sovCtx.uniqueIdentityRegistry;
+
+    if (uniqueIdReg) {
+      const nickChk = await checkNicknameAvailabilityOnChain(rpcUrl, nickname, {
+        registryAddr: uniqueIdReg,
+        manifest: resolvedManifest,
+      });
+      if (!nickChk.available) {
+        const err = new Error(nickChk.reason || `Nickname "@${nickname}" is unavailable.`);
+        err.nicknameStatus = nickChk.status;
+        err.isPendingTakeover = Boolean(nickChk.isPendingTakeover);
+        err.pendingIdentityAddr = nickChk.ownerAddr;
+        throw err;
+      }
     }
 
     // Fresh uncontended `nonce = 0` SessionDelegate EOA
@@ -1539,16 +2091,55 @@ export class SlxWalletManager {
     });
 
     const rawTxs = [idInstSigned.raw, initSigned.raw];
+    let prevPkTxHash = initSigned.txHash;
+    let pkNonceOffset = 2n;
+    let pkAuthCreateIdx = -1;
+
+    if (derivedKeys.hybridKemEk1600?.length === 1600 && idCodeHash === IDENTITY_V9_CODE_HASH) {
+      const kemSigned = signOrderedLexiconTx({
+        privateKey: sessPriv,
+        nonce: pkNonceOffset,
+        to: newIdAddr,
+        data: IdentityLegalPersonAbi.setHybridKemKey(derivedKeys.hybridKemEk1600),
+        gasLimit: 4_500_000n,
+        extraTargets: [newIdAddr],
+        lowerBoundHashHex: prevPkTxHash,
+      });
+      rawTxs.push(kemSigned.raw);
+      prevPkTxHash = kemSigned.txHash;
+      pkNonceOffset += 1n;
+    }
+
+    if (uniqueIdReg) {
+      const selfRegSigned = signOrderedLexiconTx({
+        privateKey: sessPriv,
+        nonce: pkNonceOffset,
+        to: newIdAddr,
+        data: encodeAbi('execute(address,bytes)', [
+          ['address', uniqueIdReg],
+          ['bytes', hexToBytes(UniqueIdentityRegistryAbi.selfRegisterIdentity())],
+        ]),
+        gasLimit: 5_000_000n,
+        extraTargets: [newIdAddr, uniqueIdReg],
+        lowerBoundHashHex: prevPkTxHash,
+      });
+      rawTxs.push(selfRegSigned.raw);
+      prevPkTxHash = selfRegSigned.txHash;
+      pkNonceOffset += 1n;
+    }
+
+    const dynPkAuthAddr = canRegisterInst ? computeCreateAddress(sessEoa, pkNonceOffset).toLowerCase() : '';
     if (canRegisterInst) {
       const authInstSigned = signOrderedLexiconTx({
         privateKey: sessPriv,
-        nonce: 2n,
+        nonce: pkNonceOffset,
         to: null,
         data: authCodeHash,
         gasLimit: 4_000_000n,
-        extraTargets: [regAuthAddr],
-        lowerBoundHashHex: initSigned.txHash,
+        extraTargets: [dynPkAuthAddr],
+        lowerBoundHashHex: prevPkTxHash,
       });
+      pkAuthCreateIdx = rawTxs.length;
       rawTxs.push(authInstSigned.raw);
     }
 
@@ -1571,9 +2162,10 @@ export class SlxWalletManager {
 
     const rcpts = await waitReceiptsChecked(rpcUrl, txHashes);
     const confirmedAddr = (rcpts[0]?.contractAddress || newIdAddr).toLowerCase();
-    const confirmedRegAuth = canRegisterInst
-      ? (rcpts[2]?.contractAddress || regAuthAddr).toLowerCase()
-      : '';
+    const confirmedRegAuth =
+      canRegisterInst && pkAuthCreateIdx >= 0
+        ? (rcpts[pkAuthCreateIdx]?.contractAddress || dynPkAuthAddr).toLowerCase()
+        : '';
 
     // Activate local SessionDelegate in wallet manager
     this.importPrivateKey(sessPriv);
@@ -1611,6 +2203,523 @@ export class SlxWalletManager {
       },
       sessEoa
     );
+  }
+
+  /**
+   * Claims ownership of a pre-deployed `PENDING_TAKEOVER` Natural-Person `Identity` (e.g., `@mano`),
+   * activates it in `IdentityRegistry`, and — if the claimed Identity is the initial Director /
+   * Shareholder of an unratified `CorporateCharter` (e.g., `Superlexicon Pte. Ltd.`) — automatically
+   * executes the **First Shareholder Resolution** (`activateCharter`) and activates `@superlexicon`!
+   */
+  async claimPreDeployedNaturalIdentity(
+    rawNicknameOrAddr,
+    rawTakeoverSecret,
+    {
+      rpcUrl = getDefaultNodeWsUrl(),
+      manifest = null,
+      registryAddr = '',
+      charterAddr = '',
+      usePasskey = false,
+      attachmentMode = 'platform',
+      modalityTagOverride = null,
+      deviceLabelOverride = '',
+      fullName = '',
+      billingAddress = '',
+      shippingAddress = '',
+      autoRatifyCharter = true,
+      onStatus = null,
+    } = {}
+  ) {
+    const emitStatus = (msg, meta = {}) => {
+      if (typeof onStatus === 'function') {
+        try {
+          onStatus(msg, meta);
+        } catch (_) {}
+      }
+    };
+
+    const { takeoverPrivHex, takeoverVerifierAddr } =
+      deriveNaturalTakeoverCredentials(rawTakeoverSecret);
+
+    const sovCtx = await resolveSovereignRegistryContext(rpcUrl, manifest);
+    const resolvedManifest = sovCtx.manifest;
+    const uniqueIdReg = String(registryAddr || sovCtx.uniqueIdentityRegistry || '').toLowerCase();
+    const effCharterAddr = String(charterAddr || sovCtx.sovereignCharter || '').toLowerCase();
+    const authCodeHash =
+      resolvedManifest?.codeHashes?.authorization || AUTHORIZATION_V2_CODE_HASH;
+
+    let targetIdAddr = String(rawNicknameOrAddr || '').trim().toLowerCase();
+    if (!/^0x[0-9a-f]{40}$/.test(targetIdAddr)) {
+      if (!uniqueIdReg) {
+        throw new Error('Cannot resolve nickname without uniqueIdentityRegistry address.');
+      }
+      const resHex = await slxNodeRpc(rpcUrl, 'eth_call', [
+        { to: uniqueIdReg, data: UniqueIdentityRegistryAbi.resolveNickname(rawNicknameOrAddr) },
+        'latest',
+      ]);
+      targetIdAddr = decodeAddrWord(resHex).toLowerCase();
+    }
+    if (!/^0x[0-9a-f]{40}$/.test(targetIdAddr) || targetIdAddr === ZERO_ADDR) {
+      throw new Error(`No pre-deployed Identity found for "${rawNicknameOrAddr}".`);
+    }
+
+    emitStatus(`Verifying pre-deployed Identity ${shortHex(targetIdAddr)}…`, {
+      pct: 18,
+      identityAddr: targetIdAddr,
+    });
+
+    const [chainInfo, lifeHex, verHex, nickHex, fnHex] = await Promise.all([
+      slxResolveSubnetChainInfo(rpcUrl),
+      slxNodeRpc(rpcUrl, 'eth_call', [
+        { to: targetIdAddr, data: IdentityLegalPersonAbi.lifecycleState() },
+        'latest',
+      ]),
+      slxNodeRpc(rpcUrl, 'eth_call', [
+        { to: targetIdAddr, data: IdentityLegalPersonAbi.takeoverVerifier() },
+        'latest',
+      ]),
+      slxNodeRpc(rpcUrl, 'eth_call', [
+        { to: targetIdAddr, data: bytesToHex(selectorBytes('nickname()'), true) },
+        'latest',
+      ]).catch(() => '0x'),
+      slxNodeRpc(rpcUrl, 'eth_call', [
+        { to: targetIdAddr, data: bytesToHex(selectorBytes('fullName()'), true) },
+        'latest',
+      ]).catch(() => '0x'),
+    ]);
+
+    const lifecycleState = Number(decodeUintWord(lifeHex));
+    if (lifecycleState !== IDENTITY_LIFECYCLE_STATE.PENDING_TAKEOVER) {
+      throw new Error(
+        lifecycleState === IDENTITY_LIFECYCLE_STATE.ACTIVE
+          ? 'This Identity has already been claimed and activated — sign in with your Passkey instead.'
+          : `Identity ${shortHex(targetIdAddr)} is not in PENDING_TAKEOVER state.`
+      );
+    }
+
+    const onChainVerifier = decodeAddrWord(verHex).toLowerCase();
+    if (onChainVerifier !== takeoverVerifierAddr) {
+      throw new Error('Invalid takeover authorization key for this pre-deployed Identity.');
+    }
+
+    const onChainNick = decodeAbiStringHex(nickHex) || String(rawNicknameOrAddr || 'founder');
+    const onChainFullName = decodeAbiStringHex(fnHex) || '';
+
+    const sessPriv = generatePrivateKeyHex();
+    const sessKp = deriveKeypairInfo(sessPriv);
+    const sessEoa = sessKp.address;
+
+    const e2eeMasterPrivHex = generatePrivateKeyHex();
+    const e2eeMasterBytes32 = hexToBytes(e2eeMasterPrivHex).slice(0, 32);
+    saveLocalPairedMasterSeed(targetIdAddr, e2eeMasterPrivHex);
+    const derivedKeys = deriveIdentityEncryptionKeys(e2eeMasterPrivHex, targetIdAddr);
+    const hybridKemEkBytes =
+      derivedKeys.hybridKemEk1600?.length === 1600
+        ? derivedKeys.hybridKemEk1600
+        : new Uint8Array(0);
+
+    let passkeyDescBytes = new Uint8Array(0);
+    let masterAddr = ZERO_ADDR;
+    let masterWrapped60Bytes = new Uint8Array(0);
+    let passkeyLabel = '';
+
+    if (usePasskey) {
+      emitStatus(`Scan FaceID / Fingerprint to bind Passkey to @${onChainNick}…`, {
+        pct: 34,
+        identityAddr: targetIdAddr,
+      });
+      const reg = await registerBrowserPasskey({
+        identityAddrHex: targetIdAddr,
+        handle: onChainNick,
+        nickname: onChainNick,
+        attachmentMode,
+      });
+      const masterRecoveryPrivHex = generatePrivateKeyHex();
+      const masterRecoveryKp = deriveKeypairInfo(masterRecoveryPrivHex);
+      saveLocalMasterRecoveryKey(targetIdAddr, masterRecoveryPrivHex);
+      masterAddr = masterRecoveryKp.address;
+      masterWrapped60Bytes = await wrapE2eeMasterSeedWithMasterKey(
+        e2eeMasterBytes32,
+        masterRecoveryPrivHex,
+        targetIdAddr
+      );
+      let prfWrapped60 = null;
+      if (reg.prfOutput32) {
+        prfWrapped60 = await wrapE2eeMasterSeedWithPrf(
+          e2eeMasterBytes32,
+          reg.prfOutput32,
+          targetIdAddr,
+          reg.credIdHash
+        );
+      }
+      const effModality =
+        modalityTagOverride !== null && modalityTagOverride !== undefined
+          ? Number(modalityTagOverride)
+          : reg.detected.modalityTag;
+      passkeyLabel = String(deviceLabelOverride || reg.detected.label || 'Founder Passkey')
+        .trim()
+        .slice(0, 32);
+      passkeyDescBytes = packPasskeyInitDescriptor({
+        pk64Bytes: reg.pk64,
+        credIdHash32: reg.credIdHash,
+        rpIdHash32: reg.rpIdHash,
+        authFlags: reg.authFlags,
+        modalityTag: effModality,
+        label: passkeyLabel,
+        prfWrapped60,
+      });
+    }
+
+    const takeoverSig65Bytes = signNaturalPersonTakeover({
+      takeoverPrivHex,
+      chainUuid: chainInfo.chainUuid,
+      identityAddr: targetIdAddr,
+      sessionDelegateAddr: sessEoa,
+      secpPub64Bytes: derivedKeys.secpPub64Bytes,
+      edPub32Hex: derivedKeys.edPub32Hex,
+      hybridKemEkBytes,
+      passkeyDescBytes,
+      masterAddr,
+      masterWrapped60Bytes,
+    });
+
+    const ZERO_LB = '0x' + '00'.repeat(32);
+    const claimCd = IdentityLegalPersonAbi.claimNaturalPersonOwnership({
+      sessionDelegateAddr: sessEoa,
+      secpPub64Bytes: derivedKeys.secpPub64Bytes,
+      edPub32Hex: derivedKeys.edPub32Hex,
+      hybridKemEkBytes,
+      passkeyDescBytes,
+      masterAddr,
+      masterWrapped60Bytes,
+      takeoverSig65Bytes,
+    });
+
+    let curNonce = 0n;
+    let prevLb = ZERO_LB;
+    const claimBatch = [];
+
+    const txClaim = signOrderedLexiconTx({
+      privateKey: sessPriv,
+      nonce: curNonce,
+      to: targetIdAddr,
+      data: claimCd,
+      gasLimit: 6_500_000n,
+      extraTargets: [targetIdAddr],
+      lowerBoundHashHex: prevLb,
+    });
+    claimBatch.push(txClaim.raw);
+    curNonce += 1n;
+    prevLb = txClaim.txHash;
+
+    const effFullName = String(fullName || onChainFullName || '').trim().slice(0, 160);
+    const effBilling = String(billingAddress || '').trim().slice(0, 480);
+    const effShipping = String(shippingAddress || '').trim().slice(0, 480);
+    if (effFullName || effBilling || effShipping) {
+      const profCd = encodeAbi('setProfile(string,string,string,string)', [
+        ['string', onChainNick],
+        ['string', effFullName ? sealIdentityProfileField(effFullName, e2eeMasterPrivHex, targetIdAddr, 'name') : ''],
+        ['string', effBilling ? sealIdentityProfileField(effBilling, e2eeMasterPrivHex, targetIdAddr, 'bill') : ''],
+        ['string', effShipping ? sealIdentityProfileField(effShipping, e2eeMasterPrivHex, targetIdAddr, 'ship') : ''],
+      ]);
+      const txProf = signOrderedLexiconTx({
+        privateKey: sessPriv,
+        nonce: curNonce,
+        to: targetIdAddr,
+        data: profCd,
+        gasLimit: 5_000_000n,
+        extraTargets: [targetIdAddr],
+        lowerBoundHashHex: prevLb,
+      });
+      claimBatch.push(txProf.raw);
+      curNonce += 1n;
+      prevLb = txProf.txHash;
+    }
+
+    if (uniqueIdReg && /^0x[0-9a-f]{40}$/.test(uniqueIdReg)) {
+      const txAct = signOrderedLexiconTx({
+        privateKey: sessPriv,
+        nonce: curNonce,
+        to: uniqueIdReg,
+        data: UniqueIdentityRegistryAbi.activateClaimedIdentity(targetIdAddr),
+        gasLimit: 4_500_000n,
+        extraTargets: [uniqueIdReg, targetIdAddr],
+        lowerBoundHashHex: prevLb,
+      });
+      claimBatch.push(txAct.raw);
+      curNonce += 1n;
+      prevLb = txAct.txHash;
+    }
+
+    emitStatus(`Claiming @${onChainNick} (${shortHex(targetIdAddr)}) & wiping takeover verifier…`, {
+      pct: 58,
+      awaitingBlock: true,
+      identityAddr: targetIdAddr,
+    });
+
+    const claimHashes = [];
+    for (const raw of claimBatch) {
+      claimHashes.push(await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [raw]));
+    }
+    await waitReceiptsChecked(rpcUrl, claimHashes);
+
+    // Activate local SessionDelegate in wallet manager
+    this.importPrivateKey(sessPriv);
+
+    // Non-blocking seal in legacy S1 institutional registry if configured
+    if (resolvedManifest?.institutional?.registry && resolvedManifest?.institutional?.keeperPriv) {
+      this._sealIdentityInRegistryOnChain(targetIdAddr, {
+        rpcUrl,
+        manifest: resolvedManifest,
+      }).catch(() => false);
+    }
+
+    // Automatically pass the First Shareholder Resolution on an unratified Charter (e.g. Superlexicon Pte. Ltd.)!
+    let ratifiedCharterAddr = '';
+    let activatedCorporateIdentityAddr = '';
+    if (
+      autoRatifyCharter &&
+      effCharterAddr &&
+      /^0x[0-9a-f]{40}$/.test(effCharterAddr) &&
+      effCharterAddr !== ZERO_ADDR
+    ) {
+      try {
+        const [stHex, regHex, actHashHex, corpIdHex, vpHex] = await Promise.all([
+          slxNodeRpc(rpcUrl, 'eth_call', [
+            { to: effCharterAddr, data: bytesToHex(selectorBytes('state()'), true) },
+            'latest',
+          ]),
+          slxNodeRpc(rpcUrl, 'eth_call', [
+            { to: effCharterAddr, data: bytesToHex(selectorBytes('identityRegistry()'), true) },
+            'latest',
+          ]),
+          slxNodeRpc(rpcUrl, 'eth_call', [
+            { to: effCharterAddr, data: bytesToHex(selectorBytes('hashActivateCharter()'), true) },
+            'latest',
+          ]),
+          slxNodeRpc(rpcUrl, 'eth_call', [
+            { to: effCharterAddr, data: bytesToHex(selectorBytes('corporateIdentity()'), true) },
+            'latest',
+          ]).catch(() => '0x'),
+          slxNodeRpc(rpcUrl, 'eth_call', [
+            {
+              to: effCharterAddr,
+              data: encodeAbi('shareholderVotingPower(address)', [['address', targetIdAddr]]),
+            },
+            'latest',
+          ]).catch(() => '0x'),
+        ]);
+        const chrState = Number(decodeUintWord(stHex));
+        const chrReg = decodeAddrWord(regHex).toLowerCase() || uniqueIdReg;
+        const corpId = decodeAddrWord(corpIdHex).toLowerCase();
+        const vpBytes = hexToBytes(vpHex || '0x');
+        const voterPower =
+          vpBytes.length >= 32
+            ? Number(decodeUintWord('0x' + bytesToHex(vpBytes.slice(0, 32), false)))
+            : 0;
+
+        if (chrState === 1 && voterPower > 0 && chrReg && authCodeHash) {
+          emitStatus(
+            'Passing First Shareholder Resolution to ratify CorporateCharter & activate @superlexicon…',
+            { pct: 80, awaitingBlock: true, identityAddr: targetIdAddr }
+          );
+          const polFirst = bytesToHex(
+            keccak256Bytes(utf8ToBytes('FIRST_SHAREHOLDER_RESOLUTION')),
+            true
+          );
+          const ratifyAuthAddr = computeCreateAddress(sessEoa, curNonce).toLowerCase();
+          const targets = [
+            targetIdAddr,
+            effCharterAddr,
+            chrReg,
+            ratifyAuthAddr,
+            ...(corpId && corpId !== ZERO_ADDR ? [corpId] : []),
+          ];
+          let rLb = ZERO_LB;
+          const ratifyBatch = [];
+
+          const t0 = signOrderedLexiconTx({
+            privateKey: sessPriv,
+            nonce: curNonce,
+            to: null,
+            data: authCodeHash,
+            gasLimit: 5_000_000n,
+            extraTargets: [ratifyAuthAddr],
+            lowerBoundHashHex: rLb,
+          });
+          ratifyBatch.push(t0.raw);
+          curNonce += 1n;
+          rLb = t0.txHash;
+
+          const t1 = signOrderedLexiconTx({
+            privateKey: sessPriv,
+            nonce: curNonce,
+            to: targetIdAddr,
+            data: encodeAbi('execute(address,bytes)', [
+              ['address', ratifyAuthAddr],
+              [
+                'bytes',
+                hexToBytes(
+                  encodeAbi('initializeFromCharter(address,address,address,bytes32,bytes32)', [
+                    ['address', chrReg],
+                    ['address', effCharterAddr],
+                    ['address', effCharterAddr],
+                    ['bytes32', polFirst],
+                    ['bytes32', actHashHex],
+                  ])
+                ),
+              ],
+            ]),
+            gasLimit: 6_500_000n,
+            extraTargets: targets,
+            lowerBoundHashHex: rLb,
+          });
+          ratifyBatch.push(t1.raw);
+          curNonce += 1n;
+          rLb = t1.txHash;
+
+          const t2 = signOrderedLexiconTx({
+            privateKey: sessPriv,
+            nonce: curNonce,
+            to: targetIdAddr,
+            data: encodeAbi('execute(address,bytes)', [
+              ['address', ratifyAuthAddr],
+              ['bytes', hexToBytes(encodeAbi('approveAndFinalize()', []))],
+            ]),
+            gasLimit: 6_000_000n,
+            extraTargets: targets,
+            lowerBoundHashHex: rLb,
+          });
+          ratifyBatch.push(t2.raw);
+          curNonce += 1n;
+          rLb = t2.txHash;
+
+          const t3 = signOrderedLexiconTx({
+            privateKey: sessPriv,
+            nonce: curNonce,
+            to: targetIdAddr,
+            data: encodeAbi('execute(address,bytes)', [
+              ['address', effCharterAddr],
+              ['bytes', hexToBytes(encodeAbi('activateCharter(address)', [['address', ratifyAuthAddr]]))],
+            ]),
+            gasLimit: 7_500_000n,
+            extraTargets: targets,
+            lowerBoundHashHex: rLb,
+          });
+          ratifyBatch.push(t3.raw);
+          curNonce += 1n;
+          rLb = t3.txHash;
+
+          if (corpId && corpId !== ZERO_ADDR) {
+            const t4 = signOrderedLexiconTx({
+              privateKey: sessPriv,
+              nonce: curNonce,
+              to: chrReg,
+              data: UniqueIdentityRegistryAbi.activateClaimedIdentity(corpId),
+              gasLimit: 4_500_000n,
+              extraTargets: [chrReg, corpId, effCharterAddr],
+              lowerBoundHashHex: rLb,
+            });
+            ratifyBatch.push(t4.raw);
+            curNonce += 1n;
+            rLb = t4.txHash;
+          }
+
+          const ratifyHashes = [];
+          for (const raw of ratifyBatch) {
+            ratifyHashes.push(await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [raw]));
+          }
+          await waitReceiptsChecked(rpcUrl, ratifyHashes);
+          ratifiedCharterAddr = effCharterAddr;
+          activatedCorporateIdentityAddr = corpId && corpId !== ZERO_ADDR ? corpId : '';
+        }
+      } catch (ratifyErr) {
+        console.warn('[claimPreDeployedNaturalIdentity] Charter ratification warning:', ratifyErr);
+      }
+    }
+
+    const saved = this.saveIdentityRecord(
+      {
+        identityAddr: targetIdAddr,
+        nickname: onChainNick,
+        handle: onChainNick,
+        registryAddr: uniqueIdReg || resolvedManifest?.institutional?.registry || '',
+        fullName: effFullName,
+        billingAddress: effBilling,
+        shippingAddress: effShipping,
+        passkeyCustody: Boolean(usePasskey),
+        passkeyLabel: passkeyLabel || undefined,
+      },
+      sessEoa
+    );
+
+    emitStatus(
+      ratifiedCharterAddr
+        ? `✓ Claimed @${onChainNick} & Ratified CorporateCharter!`
+        : `✓ Claimed & Activated @${onChainNick} (${shortHex(targetIdAddr)})!`,
+      { pct: 100, done: true, identityAddr: targetIdAddr }
+    );
+
+    return {
+      ...saved,
+      ratifiedCharterAddr,
+      activatedCorporateIdentityAddr,
+    };
+  }
+
+  /**
+   * Executes an outbound call from a `BODY_CORPORATE` `Identity` (e.g., `@superlexicon`) via
+   * the caller's active Director / Executive Officer Natural-Person `Identity` (live Charter
+   * role delegation) OR via a finalized Charter `Authorization` HFS (`authObjAddr`).
+   */
+  async executeAsBodyCorporate(
+    corporateIdentityAddr,
+    targetAddr,
+    innerCalldataHexOrBytes,
+    { rpcUrl = getDefaultNodeWsUrl(), authObjAddr = '' } = {}
+  ) {
+    const myRec = this.getIdentityRecord();
+    if (!myRec?.identityAddr) {
+      throw new Error('Sign in with an authorized Director or Officer Identity first.');
+    }
+    const corpLow = String(corporateIdentityAddr || '').trim().toLowerCase();
+    const targetLow = String(targetAddr || '').trim().toLowerCase();
+    const innerBytes =
+      innerCalldataHexOrBytes instanceof Uint8Array
+        ? innerCalldataHexOrBytes
+        : hexToBytes(innerCalldataHexOrBytes);
+
+    const corpExecCd =
+      authObjAddr && authObjAddr !== ZERO_ADDR
+        ? IdentityLegalPersonAbi.executeWithCharterAuth(targetLow, innerBytes, authObjAddr)
+        : encodeAbi('execute(address,bytes)', [
+            ['address', targetLow],
+            ['bytes', innerBytes],
+          ]);
+
+    const outerCd = encodeAbi('execute(address,bytes)', [
+      ['address', corpLow],
+      ['bytes', hexToBytes(corpExecCd)],
+    ]);
+
+    const myEoa = this.keypair.address;
+    const nonce = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
+    const signed = signOrderedLexiconTx({
+      privateKey: this.keypair.privateKey,
+      nonce,
+      to: myRec.identityAddr,
+      data: outerCd,
+      gasLimit: 7_500_000n,
+      extraTargets: [
+        myRec.identityAddr,
+        corpLow,
+        targetLow,
+        ...(authObjAddr && authObjAddr !== ZERO_ADDR ? [authObjAddr] : []),
+      ],
+    });
+    const txHash = await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [signed.raw]);
+    const [rcpt] = await waitReceiptsChecked(rpcUrl, [txHash]);
+    return { txHash, receipt: rcpt };
   }
 
   /**

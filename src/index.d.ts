@@ -1187,4 +1187,75 @@ export class DiligenceVaultClient {
     wallet: SlxWalletManager,
     viewerIdentityAddr: string
   ): Promise<{ txHash: string; receipt: any; identityAddr: string }>;
+  sealKeysForCharterAdmin(
+    wallet: SlxWalletManager,
+    officerIdentityAddr: string
+  ): Promise<{ txHash: string; receipt: any; identityAddr: string }>;
 }
+
+export declare const IDENTITY_V9_CODE_HASH: string;
+export declare const AUTHORIZATION_V2_CODE_HASH: string;
+export declare const NICKNAME_STATUS: Readonly<{
+  AVAILABLE: 0;
+  ACTIVE_TAKEN: 1;
+  PENDING_TAKEOVER: 2;
+  RESERVED: 3;
+}>;
+export declare const PERSON_TYPE: Readonly<{
+  NATURAL: 1;
+  CORPORATE: 2;
+}>;
+export declare const IDENTITY_LIFECYCLE_STATE: Readonly<{
+  UNINITIALIZED: 0;
+  PENDING_TAKEOVER: 1;
+  ACTIVE: 2;
+}>;
+
+export declare function normalizeNicknameKey(rawNickname: string): string;
+export declare function deriveNaturalTakeoverCredentials(rawSecret: string): {
+  takeoverPrivHex: string;
+  takeoverVerifierAddr: string;
+};
+export declare function signNaturalPersonTakeover(opts: {
+  takeoverPrivHex: string;
+  chainUuid: string | Uint8Array;
+  identityAddr: string;
+  sessionDelegateAddr?: string;
+  secpPub64Bytes: Uint8Array | string;
+  edPub32Hex: string;
+  hybridKemEkBytes?: Uint8Array | string;
+  passkeyDescBytes?: Uint8Array | string;
+  masterAddr?: string;
+  masterWrapped60Bytes?: Uint8Array | string;
+}): Uint8Array;
+export declare const IdentityLegalPersonAbi: Record<string, (...args: any[]) => string>;
+export declare const UniqueIdentityRegistryAbi: Record<string, (...args: any[]) => string>;
+export declare function isSubnet2RpcUrl(rpcUrl: string): boolean;
+export declare function resolveSovereignRegistryContext(
+  rpcUrl: string,
+  manifest?: any
+): Promise<{
+  manifest: any;
+  hfsRegistry: string;
+  uniqueIdentityRegistry: string;
+  sovereignCharter: string;
+  corporateIdentity: string;
+  founderIdentity: string;
+}>;
+export declare function checkNicknameAvailabilityOnChain(
+  rpcUrl: string,
+  rawNickname: string,
+  opts?: { registryAddr?: string; manifest?: any; excludeIdentityAddr?: string }
+): Promise<{
+  available: boolean;
+  isPendingTakeover?: boolean;
+  isReserved?: boolean;
+  isTaken?: boolean;
+  status: number;
+  normalized: string;
+  ownerAddr: string;
+  reservationVerifierAddr: string;
+  registryAddr?: string;
+  reason: string;
+}>;
+

@@ -23,6 +23,7 @@ import {
   getUrlHfsParam,
   setUrlHfsParam,
   registerIdentityPromptHandler,
+  checkNicknameAvailabilityOnChain,
 } from '../identity.js';
 import {
   PASSKEY_MODALITY,
@@ -517,8 +518,25 @@ export function openIdentityCreateModal(
               value="${escapeHtmlText(defaultSuggestion)}"
               style="font-size:0.95rem;padding:0.5rem 0.7rem;"
             />
-            <div style="font-size:0.68rem;color:#94a3b8;">
-              Rendered on-chain alongside your 4-char account tag (<code>· ${truncAddr4(wallet.keypair.address)}</code>). You can change your nickname, full name, or addresses at any time.
+            <div id="slxNickStatusPill" style="font-size:0.69rem;font-family:monospace;min-height:1rem;color:#94a3b8;">
+              Global unique handle enforced on-chain by <code>IdentityRegistry</code>.
+            </div>
+            <div id="slxTakeoverSecretBox" style="display:none;margin-top:0.35rem;padding:0.55rem 0.65rem;border-radius:0.55rem;background:rgba(245,158,11,0.13);border:1px solid rgba(251,191,36,0.5);flex-direction:column;gap:0.35rem;">
+              <div style="font-size:0.73rem;font-weight:700;color:#fde68a;">
+                🔑 Pre-Deployed Identity Takeover Detected
+              </div>
+              <div style="font-size:0.68rem;color:#e2e8f0;line-height:1.38;">
+                This Identity HFS was pre-deployed on-chain in <code>PENDING_TAKEOVER</code> state. Enter your Takeover Authorization Key below to claim hardware Passkey ownership and ratify any associated CorporateCharter.
+              </div>
+              <input
+                id="slxTakeoverSecretInput"
+                class="slx-input-field"
+                type="password"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="Takeover Authorization Key…"
+                style="font-family:monospace;font-size:0.8rem;padding:0.42rem 0.6rem;"
+              />
             </div>
             ${
               !isUpdateExisting
@@ -723,6 +741,70 @@ export function openIdentityCreateModal(
       }
     }, 40);
 
+    const nickStatusEl = backdrop.querySelector('#slxNickStatusPill');
+    const takeoverBoxEl = backdrop.querySelector('#slxTakeoverSecretBox');
+    const takeoverInpEl = backdrop.querySelector('#slxTakeoverSecretInput');
+    let latestNickCheck = null;
+    let nickCheckSeq = 0;
+    let nickDebounceTimer = null;
+
+    const refreshNicknameAvailability = async (rawVal) => {
+      const val = String(rawVal || '').trim();
+      const mySeq = ++nickCheckSeq;
+      if (!val) {
+        latestNickCheck = null;
+        if (nickStatusEl) {
+          nickStatusEl.style.color = '#94a3b8';
+          nickStatusEl.textContent = 'Enter a unique public nickname (1–24 chars).';
+        }
+        if (takeoverBoxEl) takeoverBoxEl.style.display = 'none';
+        return;
+      }
+      try {
+        const chk = await checkNicknameAvailabilityOnChain(rpcUrl, val, {
+          excludeIdentityAddr: currentRec?.identityAddr || '',
+        });
+        if (mySeq !== nickCheckSeq || isDeploying) return;
+        latestNickCheck = chk;
+        if (chk.available) {
+          if (nickStatusEl) {
+            nickStatusEl.style.color = '#6ee7b7';
+            nickStatusEl.textContent = `✓ "@${chk.normalized}" is available`;
+          }
+          if (takeoverBoxEl) takeoverBoxEl.style.display = 'none';
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = isUpdateExisting
+              ? '💾 Save Profile & Continue →'
+              : '🚀 Deploy Identity & Continue →';
+          }
+        } else if (chk.isPendingTakeover && !isUpdateExisting) {
+          if (nickStatusEl) {
+            nickStatusEl.style.color = '#fcd34d';
+            nickStatusEl.textContent = `🔑 "@${chk.normalized}" is pre-deployed (${shortHex(chk.ownerAddr)}) — enter takeover key below`;
+          }
+          if (takeoverBoxEl) takeoverBoxEl.style.display = 'flex';
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = '🔑 Claim Ownership & Ratify Charter →';
+          }
+        } else {
+          if (nickStatusEl) {
+            nickStatusEl.style.color = '#fda4af';
+            nickStatusEl.textContent = `✕ ${chk.reason}`;
+          }
+          if (takeoverBoxEl) takeoverBoxEl.style.display = 'none';
+          if (submitBtn) submitBtn.disabled = true;
+        }
+      } catch (_) {}
+    };
+
+    inp?.addEventListener('input', () => {
+      if (nickDebounceTimer) clearTimeout(nickDebounceTimer);
+      nickDebounceTimer = setTimeout(() => refreshNicknameAvailability(inp.value), 200);
+    });
+    setTimeout(() => refreshNicknameAvailability(inp?.value || ''), 60);
+
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault();
       const chosen = String(inp.value || '').trim();
@@ -736,6 +818,14 @@ export function openIdentityCreateModal(
         backdrop.querySelector('input[name="slxCustodyMode"]:checked')?.value || 'session_eoa';
       const modRaw = modalitySel?.value ?? 'auto';
       const modalityTagOverride = modRaw === 'auto' ? null : Number(modRaw);
+      const isTakeoverFlow = Boolean(!isUpdateExisting && latestNickCheck?.isPendingTakeover);
+      const takeoverSecret = String(takeoverInpEl?.value || '').trim();
+
+      if (isTakeoverFlow && !takeoverSecret) {
+        prog.fail(`Enter the Takeover Authorization Key to claim "@${chosen}".`);
+        takeoverInpEl?.focus();
+        return;
+      }
 
       if (requireOrderProfile && (!fullName || !billingAddress || !shippingAddress)) {
         prog.fail('Full Name, Billing Address, and Shipping Address are required for hardware pre-orders.');
@@ -746,6 +836,7 @@ export function openIdentityCreateModal(
 
       isDeploying = true;
       inp.disabled = true;
+      if (takeoverInpEl) takeoverInpEl.disabled = true;
       if (fnInp) fnInp.disabled = true;
       if (billInp) billInp.disabled = true;
       if (shipInp) shipInp.disabled = true;
@@ -754,18 +845,26 @@ export function openIdentityCreateModal(
       submitBtn.disabled = true;
       if (cancelBtn) cancelBtn.disabled = true;
       if (closeBtn) closeBtn.disabled = true;
-      submitBtn.textContent = isUpdateExisting ? '⏳ Saving Profile…' : '⏳ Deploying Identity…';
+      submitBtn.textContent = isUpdateExisting
+        ? '⏳ Saving Profile…'
+        : isTakeoverFlow
+          ? '⏳ Claiming & Ratifying…'
+          : '⏳ Deploying Identity…';
       prog.start(
         isUpdateExisting
           ? `Updating "${chosen}" Identity HFS Profile…`
-          : custodyMode === 'session_eoa'
-            ? `Deploying "${chosen}" Unified Identity…`
-            : `Registering Passkey & Deploying "${chosen}"…`,
+          : isTakeoverFlow
+            ? `Claiming Pre-Deployed "@${chosen}" & Ratifying Charter…`
+            : custodyMode === 'session_eoa'
+              ? `Deploying "${chosen}" Unified Identity…`
+              : `Registering Passkey & Deploying "${chosen}"…`,
         isUpdateExisting
           ? 'Sealing encrypted name & addresses to your Identity HFS'
-          : custodyMode === 'session_eoa'
-            ? 'Instantiating identity.wasm & sealing IdentityRegistry in 1 block'
-            : 'Scan FaceID / Fingerprint to bind NIST P-256 hardware custody in 1 block',
+          : isTakeoverFlow
+            ? 'Verifying secp256k1 takeover proof, wiping verifier & passing First Resolution'
+            : custodyMode === 'session_eoa'
+              ? 'Instantiating identity.wasm & claiming unique nickname in 1 block'
+              : 'Scan FaceID / Fingerprint to bind NIST P-256 hardware custody in 1 block',
         18
       );
       try {
@@ -777,9 +876,10 @@ export function openIdentityCreateModal(
                 onStatus: (msg, meta) => prog.update(msg, meta),
               }
             )
-          : custodyMode === 'passkey_platform' || custodyMode === 'passkey_cross'
-            ? await wallet.deploySeedlessPasskeyIdentity(chosen, {
+          : isTakeoverFlow
+            ? await wallet.claimPreDeployedNaturalIdentity(chosen, takeoverSecret, {
                 rpcUrl,
+                usePasskey: custodyMode === 'passkey_platform' || custodyMode === 'passkey_cross',
                 attachmentMode: custodyMode === 'passkey_cross' ? 'cross-platform' : 'platform',
                 modalityTagOverride,
                 fullName,
@@ -787,16 +887,28 @@ export function openIdentityCreateModal(
                 shippingAddress,
                 onStatus: (msg, meta) => prog.update(msg, meta),
               })
-            : await wallet.deployUnifiedIdentityWithNickname(chosen, {
-                rpcUrl,
-                fullName,
-                billingAddress,
-                shippingAddress,
-                onStatus: (msg, meta) => prog.update(msg, meta),
-              });
+            : custodyMode === 'passkey_platform' || custodyMode === 'passkey_cross'
+              ? await wallet.deploySeedlessPasskeyIdentity(chosen, {
+                  rpcUrl,
+                  attachmentMode: custodyMode === 'passkey_cross' ? 'cross-platform' : 'platform',
+                  modalityTagOverride,
+                  fullName,
+                  billingAddress,
+                  shippingAddress,
+                  onStatus: (msg, meta) => prog.update(msg, meta),
+                })
+              : await wallet.deployUnifiedIdentityWithNickname(chosen, {
+                  rpcUrl,
+                  fullName,
+                  billingAddress,
+                  shippingAddress,
+                  onStatus: (msg, meta) => prog.update(msg, meta),
+                });
         prog.complete(
-          `✓ Identity "${chosen}" (${shortHex(deployed.identityAddr)}) Synced!`,
-          'Synchronized across all SuperLexicon apps'
+          `✓ Identity "${deployed.nickname || chosen}" (${shortHex(deployed.identityAddr)}) Synced!`,
+          deployed.ratifiedCharterAddr
+            ? `Ratified Sovereign Charter ${shortHex(deployed.ratifiedCharterAddr)}`
+            : 'Synchronized across all SuperLexicon apps'
         );
         await new Promise((r) => setTimeout(r, 240));
         document.removeEventListener('keydown', onEscKey);
@@ -807,6 +919,7 @@ export function openIdentityCreateModal(
       } catch (err) {
         isDeploying = false;
         inp.disabled = false;
+        if (takeoverInpEl) takeoverInpEl.disabled = false;
         if (fnInp) fnInp.disabled = false;
         if (billInp) billInp.disabled = false;
         if (shipInp) shipInp.disabled = false;
@@ -817,7 +930,9 @@ export function openIdentityCreateModal(
         if (closeBtn) closeBtn.disabled = false;
         submitBtn.textContent = isUpdateExisting
           ? '💾 Retry Profile Save →'
-          : '🚀 Retry Identity Deployment →';
+          : isTakeoverFlow
+            ? '🔑 Retry Ownership Takeover →'
+            : '🚀 Retry Identity Deployment →';
         prog.fail(err.message || String(err));
       }
     });

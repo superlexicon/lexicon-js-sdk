@@ -1273,7 +1273,7 @@ export async function slxNodeRpc(endpointUrl, method, params = [], timeoutMs = 1
 
   if (wsUrl.includes('node6.superlexicon.com')) {
     wsUrl = PUBLIC_SUBNET2_WSS_RPC;
-  } else if (/^ws:\/\/(192\.168\.50\.93|127\.0\.0\.1|localhost):8545\b/.test(wsUrl)) {
+  } else if (/^ws:\/\/(127\.0\.0\.1|localhost):8545\b/.test(wsUrl)) {
     wsUrl = 'ws://192.168.50.91:8545';
   }
 
