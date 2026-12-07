@@ -43,6 +43,11 @@ import {
   decodeCompanySocialOverviewHex,
   resolveSovereignSuperlexiconCharter,
   checkSuperlexiconDeveloperStanding,
+  resolveIdentityEncryptionKeys,
+  DiligenceVaultAbi,
+  packInboxPublicKeys,
+  sealDiligenceEnvelope,
+  buildAdminSealAad,
 } from "./index.js";
 import {
   mountHfsRegistryDropdown,
@@ -2880,9 +2885,169 @@ export async function deployNewWeatherInsuranceHfs({
   };
 }
 
+export const DILIGENCE_VAULT_V3_CODE_HASH =
+  '0x7580352474f15c52e4e9d890c55b252694d2679ab5f59a0abcaf622cc909632c';
+
+/**
+ * 2-Block Browser & CLI Deployer for a Personal (`Identity`) or Corporate (`CorporateCharter`)
+ * `DiligenceVault` v3 (`CipherVault`) HFS instance registered in `HfsRegistry`.
+ */
+export async function deployNewDiligenceVaultHfs({
+  wallet,
+  label = '',
+  sovereignCharterAddr = '',
+  rpcUrl = getDefaultNodeWsUrl(),
+  onStatus = null,
+}) {
+  const idRec = await wallet.ensureIdentityWithPrompt({ rpcUrl, appName: 'CipherVault' });
+  if (!idRec?.identityAddr) {
+    throw new Error('Create or sign in to your Passkey Identity first.');
+  }
+  const myId = idRec.identityAddr.toLowerCase();
+  const myEoa = wallet.keypair.address;
+  const myPriv = wallet.keypair.privateKey;
+
+  const sovInfo = await resolveSovereignSuperlexiconCharter({ rpcUrl }).catch(() => null);
+  const { manifest } = await SlxHfsCache.hydrateWithManifest({ rpcUrl }).catch(() => ({
+    manifest: null,
+  }));
+  const vaultCodeHash =
+    manifest?.codeHashes?.diligence_vault || DILIGENCE_VAULT_V3_CODE_HASH;
+  const reg = (manifest?.hfsRegistry || sovInfo?.hfsRegistry || '').toLowerCase();
+  if (!reg) throw new Error('Unable to resolve HfsRegistry address on this subnet.');
+
+  const charterLow = String(sovereignCharterAddr || '').trim().toLowerCase();
+  const isCorporate = /^0x[0-9a-f]{40}$/.test(charterLow) && charterLow !== '0x0000000000000000000000000000000000000000';
+  const cleanLabel =
+    String(label || '').trim().slice(0, 96) ||
+    (isCorporate
+      ? 'Corporate Encrypted Data Room'
+      : `${idRec.handle || '@user'} Personal CipherVault`);
+
+  if (!isCorporate || charterLow !== String(sovInfo?.sovereignCharter || '').toLowerCase()) {
+    assertNotConfusableSuperlexiconName(cleanLabel);
+  }
+
+  if (onStatus) {
+    onStatus('Block 1/2: Instantiating fresh CipherVault v3 HFS on-chain…');
+  }
+  const [n0Hex, chainIdHex] = await Promise.all([
+    slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']),
+    slxNodeRpc(rpcUrl, 'eth_chainId', []),
+  ]);
+  const n0 = BigInt(n0Hex);
+  const chainId = BigInt(chainIdHex);
+  const s0 = signOrderedTx({
+    privateKey: myPriv,
+    nonce: n0,
+    to: null,
+    data: vaultCodeHash,
+    gasLimit: 4_800_000n,
+    chainId,
+  });
+  const h0 = await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [s0.raw]);
+  const [r0] = await waitReceipts(rpcUrl, [h0]);
+  const newVaultAddr = r0.contractAddress.toLowerCase();
+
+  if (onStatus) {
+    onStatus(
+      `Block 2/2: Sealing post-quantum ML-KEM-1024 + X25519 master & inbox keys for ${shortHex(newVaultAddr)}…`
+    );
+  }
+
+  const vaultMasterKey32 = randomBytes(32);
+  const inboxSeed32 = randomBytes(32);
+  const inboxKeys = deriveIdentityEncryptionKeys(bytesToHex(inboxSeed32, true), newVaultAddr);
+  const inboxPub = packInboxPublicKeys({
+    secpPub64Bytes: inboxKeys.secpPub64Bytes,
+    hybridKemEk1600: inboxKeys.hybridKemEk1600,
+  });
+  const myKeys = await resolveIdentityEncryptionKeys(rpcUrl, myPriv, myId);
+  const plain64 = concatBytes(vaultMasterKey32, inboxSeed32);
+  const adminSeal = await sealDiligenceEnvelope(
+    plain64,
+    {
+      secpPub64Bytes: myKeys.secpPub64Bytes,
+      hybridKemEk1600: myKeys.hybridKemEk1600,
+    },
+    buildAdminSealAad(newVaultAddr, myId)
+  );
+  plain64.fill(0);
+  vaultMasterKey32.fill(0);
+  inboxSeed32.fill(0);
+
+  const initCd = isCorporate
+    ? DiligenceVaultAbi.initializeCorporate(charterLow, myId, cleanLabel, adminSeal, inboxPub)
+    : DiligenceVaultAbi.initializePersonal(myId, cleanLabel, adminSeal, inboxPub);
+
+  const metaObj = {
+    v: 3,
+    mode: isCorporate ? 'corporate' : 'personal',
+    ownerIdentity: isCorporate ? '' : myId,
+    sovereignCharter: isCorporate ? charterLow : '',
+  };
+  const regCd = HfsRegistryAbi.registerInstance(
+    'DILIGENCE_VAULT',
+    newVaultAddr,
+    myId,
+    cleanLabel,
+    metaObj
+  );
+
+  const n1 = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
+  const targets = [
+    newVaultAddr,
+    reg,
+    myId,
+    ...(isCorporate ? [charterLow] : []),
+  ];
+  const txInit = signOrderedTx({
+    privateKey: myPriv,
+    nonce: n1,
+    to: newVaultAddr,
+    data: initCd,
+    gasLimit: 5_600_000n,
+    extraTargets: targets,
+    chainId,
+  });
+  const txReg = signOrderedTx({
+    privateKey: myPriv,
+    nonce: n1 + 1n,
+    to: reg,
+    data: regCd,
+    gasLimit: 5_200_000n,
+    extraTargets: targets,
+    lowerBoundHashHex: txInit.txHash,
+    chainId,
+  });
+
+  await waitReceipts(rpcUrl, [
+    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [txInit.raw]),
+    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [txReg.raw]),
+  ]);
+
+  await wallet
+    .setHfsAssociation({
+      hfsAddr: newVaultAddr,
+      typeName: 'DILIGENCE_VAULT',
+      status: 2,
+      label: cleanLabel,
+      rpcUrl,
+    })
+    .catch(() => {});
+
+  return {
+    primaryAddr: newVaultAddr,
+    label: cleanLabel,
+    meta: metaObj,
+    selectionKey: makeHfsSelectionKey(newVaultAddr, {}),
+  };
+}
+
 registerHfsTypeDeployer("PHANTOM_FLEET", wrapWebGatedDeployer(deployNewPhantomFleetHfs));
 registerHfsTypeDeployer("DEX_CLOB", wrapWebGatedDeployer(deployNewDexMarketHfs));
 registerHfsTypeDeployer("CORPORATE_CHARTER", deployNewCorporateCharterHfs);
+registerHfsTypeDeployer("DILIGENCE_VAULT", deployNewDiligenceVaultHfs);
 registerHfsTypeDeployer("FRACTURED_HEGEMONY", wrapWebGatedDeployer(deployNewFracturedHegemonyHfs));
 registerHfsTypeDeployer("CIPHER_NOIR", wrapWebGatedDeployer(deployNewCipherNoirHfs));
 registerHfsTypeDeployer("QUANTUM_LOTTERY", wrapWebGatedDeployer(deployNewQuantumLotteryHfs));

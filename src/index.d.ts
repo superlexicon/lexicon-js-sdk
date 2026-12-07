@@ -1191,7 +1191,189 @@ export class DiligenceVaultClient {
     wallet: SlxWalletManager,
     officerIdentityAddr: string
   ): Promise<{ txHash: string; receipt: any; identityAddr: string }>;
+  setVaultTitle(
+    wallet: SlxWalletManager,
+    vaultTitle: string
+  ): Promise<{ txHash: string; receipt: any; identityAddr: string }>;
+  getItem(itemId: number, viewerIdentityAddr?: string): Promise<Record<string, any> | null>;
+  listItems(opts?: {
+    offset?: number;
+    limit?: number;
+    viewerIdentityAddr?: string;
+  }): Promise<{ totalCount: number; items: Array<Record<string, any>> }>;
+  listAllItems(
+    wallet?: SlxWalletManager | null,
+    opts?: { maxItems?: number }
+  ): Promise<{ totalCount: number; items: Array<Record<string, any>> }>;
+  canReadItem(itemId: number, viewerIdentityAddr: string, nowUnix?: number): Promise<boolean>;
+  unwrapAuthorizedItemCek(
+    wallet: SlxWalletManager | null,
+    itemId: number,
+    opts?: { vaultState?: Record<string, any> | null; itemRecord?: Record<string, any> | null }
+  ): Promise<{
+    itemCek32: Uint8Array | null;
+    itemRecord: Record<string, any> | null;
+    role: 'admin' | 'viewer' | 'none';
+    isExpired: boolean;
+  }>;
+  publishEncryptedContainer(
+    wallet: SlxWalletManager,
+    opts: {
+      containerBytes: Uint8Array;
+      itemCek32: Uint8Array;
+      title?: string;
+      externalUri?: string;
+      chainId?: string;
+      chainUuid?: string;
+    }
+  ): Promise<{
+    txHash: string;
+    receipt: any;
+    identityAddr: string;
+    vaultAddr: string;
+    itemId: number;
+    containerBytes: Uint8Array;
+    header: Record<string, any>;
+  }>;
+  submitItemAccessRequest(
+    wallet: SlxWalletManager,
+    itemId: number,
+    details?: { name?: string; firm?: string; email?: string; note?: string }
+  ): Promise<{ txHash: string; receipt: any; identityAddr: string }>;
+  fetchDecryptedItemRequests(
+    inboxKeys: Record<string, any> | null,
+    itemId: number,
+    opts?: { offset?: number; limit?: number }
+  ): Promise<{ totalCount: number; requests: Array<Record<string, any>> }>;
+  grantItemViewerAccess(
+    wallet: SlxWalletManager,
+    opts: {
+      itemId: number;
+      viewerIdentityAddr: string;
+      itemCek32?: Uint8Array | null;
+      expiresAtUnix?: number;
+      requesterSecpPub64Hex?: string;
+    }
+  ): Promise<{ txHash: string; receipt: any; identityAddr: string }>;
+  revokeItemViewerAccess(
+    wallet: SlxWalletManager,
+    itemId: number,
+    viewerIdentityAddr: string
+  ): Promise<{ txHash: string; receipt: any; identityAddr: string }>;
+  rejectItemViewerRequest(
+    wallet: SlxWalletManager,
+    itemId: number,
+    viewerIdentityAddr: string
+  ): Promise<{ txHash: string; receipt: any; identityAddr: string }>;
 }
+
+export const SLXVAULT_MAGIC: string;
+export const SLXVAULT_CHUNK_SIZE: number;
+export const SLXVAULT_KIND_ARCHIVE_ZIP: string;
+export function crc32Bytes(dataInput: Uint8Array | string): number;
+export function isZipBytes(input: Uint8Array | string): boolean;
+export function packFilesToZipBytes(
+  entries: Array<{ path: string; bytes: Uint8Array | string; mtimeMs?: number }>,
+  opts?: { compress?: boolean }
+): Promise<Uint8Array>;
+export function extractZipBytesToFiles(
+  zipBytesInput: Uint8Array | string
+): Promise<
+  Array<{
+    path: string;
+    name: string;
+    size: number;
+    compressedSize: number;
+    bytes: Uint8Array;
+  }>
+>;
+export function computeSlxVaultChunkLeafHash(
+  chunkIndex: number,
+  encryptedChunkBytes: Uint8Array
+): Uint8Array;
+export function computeSlxVaultMerkleRoot(leafHashes: Uint8Array[]): Uint8Array;
+export function buildSlxVaultMerkleProof(
+  leafHashes: Uint8Array[],
+  targetChunkIndex: number
+): Array<{ side: 'L' | 'R'; hashHex: string }>;
+export function verifySlxVaultChunkMerkleProof(opts: {
+  chunkIndex: number;
+  encryptedChunkBytes: Uint8Array;
+  proof: Array<{ side: 'L' | 'R'; hashHex: string }>;
+  expectedRootHex: string;
+}): boolean;
+export function encryptSlxVaultContainer(opts: {
+  plainBytes: Uint8Array | string;
+  title?: string;
+  fileName?: string;
+  mimeType?: string;
+  isArchive?: boolean;
+  archiveFileManifest?: Array<Record<string, any>> | null;
+  chunkPlainSize?: number;
+  itemCek32?: Uint8Array | null;
+  vaultAddr?: string;
+  itemId?: number;
+  itemEpoch?: number;
+  chainId?: string;
+  chainUuid?: string;
+  externalUri?: string;
+}): Promise<{
+  containerBytes: Uint8Array;
+  header: Record<string, any>;
+  itemCek32: Uint8Array;
+  ciphertextMerkleRoot: string;
+  leafHashes: Uint8Array[];
+  chunkCount: number;
+  chunkPlainSize: number;
+  totalPlainBytes: number;
+}>;
+export function parseSlxVaultContainer(containerInput: Uint8Array): {
+  header: Record<string, any>;
+  chunks: Uint8Array[];
+  chunksPayloadBytes: Uint8Array;
+};
+export function rebindSlxVaultHeader(
+  containerInput: Uint8Array,
+  headerPatch?: Record<string, any>
+): { header: Record<string, any>; containerBytes: Uint8Array };
+export function verifySlxVaultContainerMerkle(
+  containerInput: Uint8Array,
+  expectedOnChainRootHex?: string
+): {
+  valid: boolean;
+  computedRootHex: string;
+  headerRootHex: string;
+  expectedOnChainRootHex: string;
+  chunkCount: number;
+  leafHashes: Uint8Array[];
+};
+export function decryptSlxVaultContainer(
+  containerInput: Uint8Array,
+  itemCek32Input: Uint8Array,
+  opts?: { expectedMerkleRootHex?: string }
+): Promise<{
+  header: Record<string, any>;
+  manifest: Record<string, any> | null;
+  plainBytes: Uint8Array;
+  merkleRootHex: string;
+}>;
+export function wrapItemCekForVaultAdmins(
+  vaultMasterKey32: Uint8Array,
+  vaultAddr: string,
+  ciphertextMerkleRootHex: string,
+  itemCek32: Uint8Array
+): Promise<Uint8Array>;
+export function unwrapItemCekForVaultAdmins(
+  vaultMasterKey32: Uint8Array,
+  vaultAddr: string,
+  ciphertextMerkleRootHex: string,
+  wrappedBytesInput: Uint8Array
+): Promise<Uint8Array | null>;
+export function decodeVaultItemHex(hex: string): Record<string, any> | null;
+export function decodeVaultItemsSliceHex(hex: string): {
+  totalCount: number;
+  items: Array<Record<string, any>>;
+};
 
 export declare const IDENTITY_V9_CODE_HASH: string;
 export declare const AUTHORIZATION_V2_CODE_HASH: string;

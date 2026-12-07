@@ -3575,6 +3575,14 @@ export const HFS_TYPES = {
     modalTitle: 'Select World Cup PaperUSD (PUSD) Forecast Pool',
     placeholder: 'e.g. PaperUSD (PUSD) Match Forecast Pool',
   },
+  DILIGENCE_VAULT: {
+    typeName: 'DILIGENCE_VAULT',
+    icon: '🗄️',
+    shortLabel: 'CipherVault',
+    deployBtnText: '+ New Vault',
+    modalTitle: 'Deploy Personal or Corporate CipherVault HFS',
+    placeholder: 'e.g. Mano Personal Encrypted Archive Vault',
+  },
 };
 
 export function encodeHfsTypeId(typeName) {

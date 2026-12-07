@@ -217,6 +217,778 @@ export function buildViewerGrantAad(vaultAddr, viewerIdentityAddr, cekEpoch, exp
   );
 }
 
+export function buildItemRequestAad(vaultAddr, itemId, requesterIdentityAddr) {
+  return concatBytes(
+    utf8ToBytes('SLX_VAULT_ITEM_REQ_META_V1:'),
+    hexToBytes(vaultAddr).slice(-20),
+    u64BEBytes(BigInt(itemId)),
+    hexToBytes(requesterIdentityAddr).slice(-20)
+  );
+}
+
+export function buildItemViewerGrantAad(
+  vaultAddr,
+  itemId,
+  viewerIdentityAddr,
+  itemEpoch,
+  expiresAtUnix
+) {
+  return concatBytes(
+    utf8ToBytes('SLX_VAULT_ITEM_VIEWER_GRANT_V1:'),
+    hexToBytes(vaultAddr).slice(-20),
+    u64BEBytes(BigInt(itemId)),
+    hexToBytes(viewerIdentityAddr).slice(-20),
+    u64BEBytes(BigInt(itemEpoch)),
+    u64BEBytes(BigInt(expiresAtUnix || 0))
+  );
+}
+
+export function deriveItemAdminWrapKey32(vaultMasterKey32, ciphertextMerkleRootHex) {
+  return keccak256Bytes(
+    concatBytes(
+      utf8ToBytes('SLX_VAULT_ITEM_WRAP_V1:'),
+      asBytes(vaultMasterKey32).slice(0, 32),
+      hexToBytes(ciphertextMerkleRootHex).slice(0, 32)
+    )
+  );
+}
+
+export function buildItemAdminWrapAad(vaultAddr, ciphertextMerkleRootHex) {
+  return concatBytes(
+    utf8ToBytes('SLX_VAULT_ITEM_AWRAP_AAD_V1:'),
+    hexToBytes(vaultAddr).slice(-20),
+    hexToBytes(ciphertextMerkleRootHex).slice(0, 32)
+  );
+}
+
+export async function wrapItemCekForVaultAdmins(
+  vaultMasterKey32,
+  vaultAddr,
+  ciphertextMerkleRootHex,
+  itemCek32
+) {
+  const cek = asBytes(itemCek32);
+  if (cek.length !== 32) throw new Error('itemCek32 must be 32 bytes');
+  const wrapKey = deriveItemAdminWrapKey32(vaultMasterKey32, ciphertextMerkleRootHex);
+  const aad = buildItemAdminWrapAad(vaultAddr, ciphertextMerkleRootHex);
+  const { iv12, ctAndTag } = await aesGcmEncrypt(wrapKey, cek, aad);
+  wrapKey.fill(0);
+  return concatBytes(iv12, ctAndTag); // 60 bytes (12B IV + 32B ct + 16B tag)
+}
+
+export async function unwrapItemCekForVaultAdmins(
+  vaultMasterKey32,
+  vaultAddr,
+  ciphertextMerkleRootHex,
+  wrappedBytesInput
+) {
+  const wrapped = asBytes(wrappedBytesInput);
+  if (wrapped.length < 12 + 32 + 16) return null;
+  const wrapKey = deriveItemAdminWrapKey32(vaultMasterKey32, ciphertextMerkleRootHex);
+  const aad = buildItemAdminWrapAad(vaultAddr, ciphertextMerkleRootHex);
+  try {
+    const plain = await aesGcmDecrypt(
+      wrapKey,
+      wrapped.subarray(0, 12),
+      wrapped.subarray(12),
+      aad
+    );
+    wrapKey.fill(0);
+    return plain.length === 32 ? plain : null;
+  } catch {
+    wrapKey.fill(0);
+    return null;
+  }
+}
+
+// ============================================================================
+// 1b. Pure-JS Multi-File ZIP Packer & Extractor + `16 KiB` Merkle `.slxvault`
+// ============================================================================
+
+export const SLXVAULT_MAGIC = 'SLXVLT01';
+export const SLXVAULT_CHUNK_SIZE = 16_384; // 16 KiB plaintext chunks (Dual-Radio data-plane ready)
+export const SLXVAULT_KIND_ARCHIVE_ZIP = 'slx/archive-zip';
+
+function u32BEBytesLocal(n) {
+  const b = new Uint8Array(4);
+  const v = Number(n) >>> 0;
+  b[0] = (v >>> 24) & 0xff;
+  b[1] = (v >>> 16) & 0xff;
+  b[2] = (v >>> 8) & 0xff;
+  b[3] = v & 0xff;
+  return b;
+}
+
+function readU32BELocal(b, off) {
+  return (
+    (((b[off] << 24) >>> 0) +
+      ((b[off + 1] << 16) >>> 0) +
+      ((b[off + 2] << 8) >>> 0) +
+      (b[off + 3] >>> 0)) >>>
+    0
+  );
+}
+
+function u16LE(n) {
+  const b = new Uint8Array(2);
+  b[0] = n & 0xff;
+  b[1] = (n >>> 8) & 0xff;
+  return b;
+}
+
+function u32LE(n) {
+  const b = new Uint8Array(4);
+  const v = Number(n) >>> 0;
+  b[0] = v & 0xff;
+  b[1] = (v >>> 8) & 0xff;
+  b[2] = (v >>> 16) & 0xff;
+  b[3] = (v >>> 24) & 0xff;
+  return b;
+}
+
+function readU16LE(b, off) {
+  return (b[off] | (b[off + 1] << 8)) >>> 0;
+}
+
+function readU32LE(b, off) {
+  return (
+    ((b[off] >>> 0) +
+      ((b[off + 1] << 8) >>> 0) +
+      ((b[off + 2] << 16) >>> 0) +
+      ((b[off + 3] << 24) >>> 0)) >>>
+    0
+  );
+}
+
+const CRC32_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) {
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    t[i] = c >>> 0;
+  }
+  return t;
+})();
+
+export function crc32Bytes(dataInput) {
+  const b = asBytes(dataInput);
+  let c = 0xffffffff;
+  for (let i = 0; i < b.length; i++) {
+    c = CRC32_TABLE[(c ^ b[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+async function runWebStreamTransform(bytes, streamInstance) {
+  const writer = streamInstance.writable.getWriter();
+  const writePromise = writer.write(bytes).then(() => writer.close());
+  const reader = streamInstance.readable.getReader();
+  const parts = [];
+  let total = 0;
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    if (value && value.byteLength) {
+      const u8 = value instanceof Uint8Array ? value : new Uint8Array(value);
+      parts.push(u8);
+      total += u8.length;
+    }
+  }
+  await writePromise;
+  const out = new Uint8Array(total);
+  let p = 0;
+  for (const part of parts) {
+    out.set(part, p);
+    p += part.length;
+  }
+  return out;
+}
+
+async function deflateRawIfBeneficial(rawBytes) {
+  if (rawBytes.length < 96 || typeof globalThis.CompressionStream !== 'function') {
+    return { method: 0, data: rawBytes };
+  }
+  try {
+    const deflated = await runWebStreamTransform(
+      rawBytes,
+      new globalThis.CompressionStream('deflate-raw')
+    );
+    if (deflated.length + 16 < rawBytes.length) {
+      return { method: 8, data: deflated };
+    }
+  } catch (_) {}
+  return { method: 0, data: rawBytes };
+}
+
+async function inflateRawBytes(compBytes) {
+  if (typeof globalThis.DecompressionStream !== 'function') {
+    throw new Error('DecompressionStream("deflate-raw") unavailable in this runtime.');
+  }
+  return runWebStreamTransform(compBytes, new globalThis.DecompressionStream('deflate-raw'));
+}
+
+function dateToDosTimeDate(ms) {
+  const d = new Date(ms || Date.now());
+  const year = Math.max(1980, Math.min(2107, d.getFullYear()));
+  const dosTime =
+    ((d.getHours() & 0x1f) << 11) |
+    ((d.getMinutes() & 0x3f) << 5) |
+    ((d.getSeconds() >> 1) & 0x1f);
+  const dosDate =
+    (((year - 1980) & 0x7f) << 9) | (((d.getMonth() + 1) & 0x0f) << 5) | (d.getDate() & 0x1f);
+  return { dosTime, dosDate };
+}
+
+export function isZipBytes(input) {
+  const b = asBytes(input);
+  return (
+    b.length >= 22 &&
+    b[0] === 0x50 &&
+    b[1] === 0x4b &&
+    ((b[2] === 0x03 && b[3] === 0x04) || (b[2] === 0x05 && b[3] === 0x06))
+  );
+}
+
+/**
+ * Packs an array of `{ path, bytes, mtimeMs? }` entries into a standard PKZIP (`.zip`) archive
+ * using `DEFLATE` (`method = 8`) when beneficial and `STORE` (`method = 0`) otherwise.
+ */
+export async function packFilesToZipBytes(entries = [], { compress = true } = {}) {
+  if (!Array.isArray(entries) || entries.length === 0) {
+    throw new Error('packFilesToZipBytes requires at least 1 file entry.');
+  }
+  const localParts = [];
+  const centralParts = [];
+  let localOffset = 0;
+  let count = 0;
+
+  for (const entry of entries) {
+    const cleanPath = String(entry?.path || entry?.name || `file-${count + 1}`)
+      .replace(/\\/g, '/')
+      .replace(/^\/+/, '')
+      .replace(/\.\.\//g, '')
+      .slice(0, 512);
+    if (!cleanPath) continue;
+    const raw = asBytes(entry?.bytes || new Uint8Array(0));
+    const crc = crc32Bytes(raw);
+    const { method, data } = compress
+      ? await deflateRawIfBeneficial(raw)
+      : { method: 0, data: raw };
+    const nameBytes = utf8ToBytes(cleanPath);
+    const { dosTime, dosDate } = dateToDosTimeDate(entry?.mtimeMs);
+
+    // Local File Header (`PK\x03\x04`, UTF-8 flag bit 11 = `0x0800`)
+    const lfh = concatBytes(
+      new Uint8Array([0x50, 0x4b, 0x03, 0x04]),
+      u16LE(20),
+      u16LE(0x0800),
+      u16LE(method),
+      u16LE(dosTime),
+      u16LE(dosDate),
+      u32LE(crc),
+      u32LE(data.length),
+      u32LE(raw.length),
+      u16LE(nameBytes.length),
+      u16LE(0),
+      nameBytes,
+      data
+    );
+    localParts.push(lfh);
+
+    // Central Directory File Header (`PK\x01\x02`)
+    const cdfh = concatBytes(
+      new Uint8Array([0x50, 0x4b, 0x01, 0x02]),
+      u16LE(20),
+      u16LE(20),
+      u16LE(0x0800),
+      u16LE(method),
+      u16LE(dosTime),
+      u16LE(dosDate),
+      u32LE(crc),
+      u32LE(data.length),
+      u32LE(raw.length),
+      u16LE(nameBytes.length),
+      u16LE(0),
+      u16LE(0),
+      u16LE(0),
+      u16LE(0),
+      u32LE(0),
+      u32LE(localOffset),
+      nameBytes
+    );
+    centralParts.push(cdfh);
+    localOffset += lfh.length;
+    count += 1;
+  }
+
+  const cdBytes = concatBytes(...centralParts);
+  const eocd = concatBytes(
+    new Uint8Array([0x50, 0x4b, 0x05, 0x06]),
+    u16LE(0),
+    u16LE(0),
+    u16LE(count),
+    u16LE(count),
+    u32LE(cdBytes.length),
+    u32LE(localOffset),
+    u16LE(0)
+  );
+  return concatBytes(...localParts, cdBytes, eocd);
+}
+
+/**
+ * Extracts a standard `.zip` archive (`STORE` & `DEFLATE`) in memory, verifying every entry's CRC-32.
+ */
+export async function extractZipBytesToFiles(zipBytesInput) {
+  const zip = asBytes(zipBytesInput);
+  if (!isZipBytes(zip)) throw new Error('Invalid ZIP archive header.');
+
+  // Locate End of Central Directory (`PK\x05\x06`) scanning backwards up to 65 KiB
+  let eocdPos = -1;
+  const minPos = Math.max(0, zip.length - 65558);
+  for (let i = zip.length - 22; i >= minPos; i--) {
+    if (zip[i] === 0x50 && zip[i + 1] === 0x4b && zip[i + 2] === 0x05 && zip[i + 3] === 0x06) {
+      eocdPos = i;
+      break;
+    }
+  }
+  if (eocdPos < 0) throw new Error('ZIP End-of-Central-Directory record not found.');
+
+  const entryCount = readU16LE(zip, eocdPos + 10);
+  const cdSize = readU32LE(zip, eocdPos + 12);
+  const cdOffset = readU32LE(zip, eocdPos + 16);
+  if (cdOffset + cdSize > zip.length) throw new Error('Corrupt ZIP Central Directory bounds.');
+
+  const files = [];
+  let pos = cdOffset;
+  for (let i = 0; i < entryCount && pos + 46 <= cdOffset + cdSize; i++) {
+    if (
+      zip[pos] !== 0x50 ||
+      zip[pos + 1] !== 0x4b ||
+      zip[pos + 2] !== 0x01 ||
+      zip[pos + 3] !== 0x02
+    ) {
+      throw new Error('Corrupt ZIP Central Directory entry signature.');
+    }
+    const method = readU16LE(zip, pos + 10);
+    const expectedCrc = readU32LE(zip, pos + 16);
+    const compSize = readU32LE(zip, pos + 20);
+    const uncompSize = readU32LE(zip, pos + 24);
+    const nameLen = readU16LE(zip, pos + 28);
+    const extraLen = readU16LE(zip, pos + 30);
+    const commentLen = readU16LE(zip, pos + 32);
+    const localHeaderOff = readU32LE(zip, pos + 42);
+    const path = bytesToUtf8(zip.subarray(pos + 46, pos + 46 + nameLen));
+    pos += 46 + nameLen + extraLen + commentLen;
+
+    if (path.endsWith('/')) continue; // skip directory marker entries
+    if (localHeaderOff + 30 > zip.length) throw new Error(`Corrupt local header for ${path}`);
+    if (
+      zip[localHeaderOff] !== 0x50 ||
+      zip[localHeaderOff + 1] !== 0x4b ||
+      zip[localHeaderOff + 2] !== 0x03 ||
+      zip[localHeaderOff + 3] !== 0x04
+    ) {
+      throw new Error(`Invalid ZIP local header signature for ${path}`);
+    }
+    const lNameLen = readU16LE(zip, localHeaderOff + 26);
+    const lExtraLen = readU16LE(zip, localHeaderOff + 28);
+    const dataStart = localHeaderOff + 30 + lNameLen + lExtraLen;
+    const dataEnd = dataStart + compSize;
+    if (dataEnd > zip.length) throw new Error(`Truncated ZIP entry payload for ${path}`);
+    const compSlice = zip.subarray(dataStart, dataEnd);
+
+    let plain;
+    if (method === 0) {
+      plain = compSlice.slice();
+    } else if (method === 8) {
+      plain = await inflateRawBytes(compSlice);
+    } else {
+      throw new Error(`Unsupported ZIP compression method ${method} on ${path}`);
+    }
+    if (plain.length !== uncompSize) {
+      throw new Error(`ZIP size mismatch on ${path} (${plain.length} != ${uncompSize})`);
+    }
+    if (crc32Bytes(plain) !== expectedCrc) {
+      throw new Error(`ZIP CRC-32 integrity check failed on ${path}`);
+    }
+    files.push({
+      path,
+      name: path.split('/').pop() || path,
+      size: plain.length,
+      compressedSize: compSize,
+      bytes: plain,
+    });
+  }
+  return files;
+}
+
+export function computeSlxVaultChunkLeafHash(chunkIndex, encryptedChunkBytes) {
+  const enc = asBytes(encryptedChunkBytes);
+  return keccak256Bytes(
+    concatBytes(
+      new Uint8Array([0x00]),
+      u32BEBytesLocal(chunkIndex),
+      u32BEBytesLocal(enc.length),
+      enc
+    )
+  );
+}
+
+export function computeSlxVaultMerkleRoot(leafHashes) {
+  if (!Array.isArray(leafHashes) || leafHashes.length === 0) {
+    throw new Error('computeSlxVaultMerkleRoot requires >= 1 chunk leaf hash');
+  }
+  let level = leafHashes.map((h) => asBytes(h).slice(0, 32));
+  while (level.length > 1) {
+    const next = [];
+    for (let i = 0; i < level.length; i += 2) {
+      if (i + 1 < level.length) {
+        next.push(
+          keccak256Bytes(concatBytes(new Uint8Array([0x01]), level[i], level[i + 1]))
+        );
+      } else {
+        next.push(level[i]);
+      }
+    }
+    level = next;
+  }
+  return level[0];
+}
+
+export function buildSlxVaultMerkleProof(leafHashes, targetChunkIndex) {
+  let idx = Number(targetChunkIndex);
+  if (!Array.isArray(leafHashes) || idx < 0 || idx >= leafHashes.length) {
+    throw new Error('Invalid chunk index for Merkle proof');
+  }
+  let level = leafHashes.map((h) => asBytes(h).slice(0, 32));
+  const proof = [];
+  while (level.length > 1) {
+    const isRight = idx % 2 === 1;
+    const siblingIdx = isRight ? idx - 1 : idx + 1;
+    if (siblingIdx < level.length) {
+      proof.push({
+        side: isRight ? 'L' : 'R',
+        hashHex: bytesToHex(level[siblingIdx], true),
+      });
+    }
+    const next = [];
+    for (let i = 0; i < level.length; i += 2) {
+      if (i + 1 < level.length) {
+        next.push(
+          keccak256Bytes(concatBytes(new Uint8Array([0x01]), level[i], level[i + 1]))
+        );
+      } else {
+        next.push(level[i]);
+      }
+    }
+    idx = Math.floor(idx / 2);
+    level = next;
+  }
+  return proof;
+}
+
+export function verifySlxVaultChunkMerkleProof({
+  chunkIndex,
+  encryptedChunkBytes,
+  proof = [],
+  expectedRootHex,
+}) {
+  let cur = computeSlxVaultChunkLeafHash(chunkIndex, encryptedChunkBytes);
+  for (const step of proof) {
+    const sib = hexToBytes(step.hashHex).slice(0, 32);
+    if (sib.length !== 32) return false;
+    cur =
+      step.side === 'L'
+        ? keccak256Bytes(concatBytes(new Uint8Array([0x01]), sib, cur))
+        : keccak256Bytes(concatBytes(new Uint8Array([0x01]), cur, sib));
+  }
+  return bytesToHex(cur, true).toLowerCase() === String(expectedRootHex || '').toLowerCase();
+}
+
+function buildSlxVaultChunkIv12(baseIv8, chunkIndex) {
+  return concatBytes(baseIv8.subarray(0, 8), u32BEBytesLocal(chunkIndex));
+}
+
+function buildSlxVaultChunkAad(baseIv8, chunkIndex, chunkCount) {
+  const isFinal = chunkIndex === chunkCount - 1 ? 1 : 0;
+  return concatBytes(
+    utf8ToBytes('SLX_VAULT_CHUNK_V1:'),
+    baseIv8.subarray(0, 8),
+    u32BEBytesLocal(chunkIndex),
+    u32BEBytesLocal(chunkCount),
+    new Uint8Array([isFinal])
+  );
+}
+
+function buildSlxVaultHeaderPrefix(headerObj) {
+  const magic = utf8ToBytes(SLXVAULT_MAGIC);
+  const jsonBytes = utf8ToBytes(JSON.stringify(headerObj));
+  return concatBytes(magic, u32BEBytesLocal(jsonBytes.length), jsonBytes);
+}
+
+/**
+ * Encrypts raw file or `.zip` archive bytes into a portable, Dual-Radio-ready `16 KiB`
+ * chunked-Merkle `.slxvault` container with an independent 256-bit `itemCek32`.
+ */
+export async function encryptSlxVaultContainer({
+  plainBytes,
+  title = 'Encrypted File',
+  fileName = 'secret.bin',
+  mimeType = 'application/octet-stream',
+  isArchive = false,
+  archiveFileManifest = null,
+  chunkPlainSize = SLXVAULT_CHUNK_SIZE,
+  itemCek32 = null,
+  vaultAddr = '',
+  itemId = 0,
+  itemEpoch = 1,
+  chainId = '',
+  chainUuid = '',
+  externalUri = '',
+} = {}) {
+  const plain = asBytes(plainBytes || new Uint8Array(0));
+  const cek = itemCek32 ? asBytes(itemCek32).slice(0, 32) : randomBytes(32);
+  if (cek.length !== 32) throw new Error('encryptSlxVaultContainer expects 32-byte itemCek32');
+  const baseIv8 = randomBytes(8);
+  const cSize = Math.max(1024, Number(chunkPlainSize || SLXVAULT_CHUNK_SIZE));
+  const chunkCount = Math.max(1, Math.ceil(plain.length / cSize));
+
+  const ck = await globalThis.crypto.subtle.importKey(
+    'raw',
+    cek,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt']
+  );
+
+  // Encrypt private inner manifest (exact filename, MIME, archive entry names/sizes)
+  const manifestObj = {
+    v: 1,
+    fileName: String(fileName || title || 'encrypted.bin').slice(0, 256),
+    mimeType: String(mimeType || 'application/octet-stream').slice(0, 128),
+    isArchive: Boolean(isArchive),
+    totalPlainBytes: plain.length,
+    files: Array.isArray(archiveFileManifest) ? archiveFileManifest.slice(0, 512) : null,
+    encryptedAtUnix: Math.floor(Date.now() / 1000),
+  };
+  const manifestIv12 = concatBytes(baseIv8, new Uint8Array([0xff, 0xff, 0xff, 0xff]));
+  const encManifestBuf = await globalThis.crypto.subtle.encrypt(
+    {
+      name: 'AES-GCM',
+      iv: manifestIv12,
+      additionalData: utf8ToBytes('SLX_VAULT_MANIFEST_V1:'),
+    },
+    ck,
+    utf8ToBytes(JSON.stringify(manifestObj))
+  );
+  const encryptedManifestHex = bytesToHex(new Uint8Array(encManifestBuf), true);
+
+  // Encrypt `16 KiB` chunks & compute leaf hashes
+  const chunkRecords = [];
+  const leafHashes = [];
+  for (let i = 0; i < chunkCount; i++) {
+    const start = i * cSize;
+    const end = Math.min(plain.length, start + cSize);
+    const slice = plain.subarray(start, end);
+    const iv12 = buildSlxVaultChunkIv12(baseIv8, i);
+    const aad = buildSlxVaultChunkAad(baseIv8, i, chunkCount);
+    const ctBuf = await globalThis.crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv: iv12, additionalData: aad },
+      ck,
+      slice
+    );
+    const encChunk = new Uint8Array(ctBuf);
+    leafHashes.push(computeSlxVaultChunkLeafHash(i, encChunk));
+    chunkRecords.push(concatBytes(u32BEBytesLocal(encChunk.length), encChunk));
+  }
+
+  const merkleRootBytes = computeSlxVaultMerkleRoot(leafHashes);
+  const ciphertextMerkleRoot = bytesToHex(merkleRootBytes, true);
+  const kind = isArchive ? SLXVAULT_KIND_ARCHIVE_ZIP : String(mimeType || 'application/octet-stream').slice(0, 64);
+
+  const header = {
+    v: 1,
+    vaultAddr: vaultAddr ? String(vaultAddr).toLowerCase() : '',
+    itemId: Number(itemId || 0),
+    itemEpoch: Number(itemEpoch || 1),
+    chainId: String(chainId || ''),
+    chainUuid: String(chainUuid || ''),
+    title: String(title || fileName || 'Encrypted Vault Item').slice(0, 128),
+    kind,
+    isArchive: Boolean(isArchive),
+    fileCount: Array.isArray(archiveFileManifest) ? archiveFileManifest.length : 1,
+    totalPlainBytes: plain.length,
+    chunkPlainSize: cSize,
+    chunkCount,
+    baseIv8Hex: bytesToHex(baseIv8, true),
+    ciphertextMerkleRoot,
+    externalUri: String(externalUri || '').slice(0, 256),
+    encryptedManifestHex,
+  };
+
+  const containerBytes = concatBytes(buildSlxVaultHeaderPrefix(header), ...chunkRecords);
+  return {
+    containerBytes,
+    header,
+    itemCek32: cek,
+    ciphertextMerkleRoot,
+    leafHashes,
+    chunkCount,
+    chunkPlainSize: cSize,
+    totalPlainBytes: plain.length,
+  };
+}
+
+export function parseSlxVaultContainer(containerInput) {
+  const b = asBytes(containerInput);
+  if (b.length < 16) throw new Error('File is too small to be a .slxvault container.');
+  const magic = bytesToUtf8(b.subarray(0, 8));
+  if (magic !== SLXVAULT_MAGIC) {
+    throw new Error('Not a valid SuperLexicon .slxvault encrypted container (bad magic).');
+  }
+  const headerLen = readU32BELocal(b, 8);
+  const chunksOffset = 12 + headerLen;
+  if (headerLen === 0 || chunksOffset > b.length) {
+    throw new Error('Corrupt .slxvault header length.');
+  }
+  let header;
+  try {
+    header = JSON.parse(bytesToUtf8(b.subarray(12, chunksOffset)));
+  } catch {
+    throw new Error('Corrupt .slxvault JSON header.');
+  }
+
+  const chunks = [];
+  let pos = chunksOffset;
+  while (pos < b.length) {
+    if (pos + 4 > b.length) throw new Error('Truncated .slxvault chunk frame header.');
+    const cLen = readU32BELocal(b, pos);
+    pos += 4;
+    if (pos + cLen > b.length) throw new Error('Truncated .slxvault encrypted chunk payload.');
+    chunks.push(b.subarray(pos, pos + cLen));
+    pos += cLen;
+  }
+  if (chunks.length !== Number(header.chunkCount)) {
+    throw new Error(
+      `.slxvault chunk count mismatch (${chunks.length} chunks != expected ${header.chunkCount}).`
+    );
+  }
+  return { header, chunks, chunksPayloadBytes: b.subarray(chunksOffset) };
+}
+
+/**
+ * Updates cleartext routing metadata (`vaultAddr`, `itemId`, `itemEpoch`, `chainId`, `chainUuid`, `externalUri`)
+ * without re-encrypting chunks or altering `ciphertextMerkleRoot`.
+ */
+export function rebindSlxVaultHeader(containerInput, headerPatch = {}) {
+  const { header, chunksPayloadBytes } = parseSlxVaultContainer(containerInput);
+  const nextHeader = {
+    ...header,
+    ...(headerPatch.vaultAddr !== undefined
+      ? { vaultAddr: String(headerPatch.vaultAddr || '').toLowerCase() }
+      : {}),
+    ...(headerPatch.itemId !== undefined ? { itemId: Number(headerPatch.itemId || 0) } : {}),
+    ...(headerPatch.itemEpoch !== undefined ? { itemEpoch: Number(headerPatch.itemEpoch || 1) } : {}),
+    ...(headerPatch.chainId !== undefined ? { chainId: String(headerPatch.chainId || '') } : {}),
+    ...(headerPatch.chainUuid !== undefined ? { chainUuid: String(headerPatch.chainUuid || '') } : {}),
+    ...(headerPatch.externalUri !== undefined
+      ? { externalUri: String(headerPatch.externalUri || '').slice(0, 256) }
+      : {}),
+  };
+  return {
+    header: nextHeader,
+    containerBytes: concatBytes(buildSlxVaultHeaderPrefix(nextHeader), chunksPayloadBytes),
+  };
+}
+
+export function verifySlxVaultContainerMerkle(containerInput, expectedOnChainRootHex = '') {
+  const { header, chunks } = parseSlxVaultContainer(containerInput);
+  const leafHashes = chunks.map((enc, idx) => computeSlxVaultChunkLeafHash(idx, enc));
+  const computedRootHex = bytesToHex(computeSlxVaultMerkleRoot(leafHashes), true).toLowerCase();
+  const headerRootHex = String(header.ciphertextMerkleRoot || '').toLowerCase();
+  const targetRootHex = String(expectedOnChainRootHex || headerRootHex).toLowerCase();
+  const valid =
+    computedRootHex === headerRootHex && (!targetRootHex || computedRootHex === targetRootHex);
+  return {
+    valid,
+    computedRootHex,
+    headerRootHex,
+    expectedOnChainRootHex: targetRootHex,
+    chunkCount: chunks.length,
+    leafHashes,
+  };
+}
+
+export async function decryptSlxVaultContainer(
+  containerInput,
+  itemCek32Input,
+  { expectedMerkleRootHex = '' } = {}
+) {
+  const { header, chunks } = parseSlxVaultContainer(containerInput);
+  const merkleCheck = verifySlxVaultContainerMerkle(containerInput, expectedMerkleRootHex);
+  if (!merkleCheck.valid) {
+    throw new Error(
+      'Ciphertext Merkle root verification failed — container chunks were tampered with or do not match on-chain commitment!'
+    );
+  }
+  const cek = asBytes(itemCek32Input).slice(0, 32);
+  if (cek.length !== 32) throw new Error('decryptSlxVaultContainer requires 32-byte itemCek32.');
+  const baseIv8 = hexToBytes(header.baseIv8Hex);
+  if (baseIv8.length !== 8) throw new Error('Invalid baseIv8Hex in .slxvault header.');
+
+  const ck = await globalThis.crypto.subtle.importKey(
+    'raw',
+    cek,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['decrypt']
+  );
+
+  let manifest = null;
+  if (header.encryptedManifestHex) {
+    const manifestIv12 = concatBytes(baseIv8, new Uint8Array([0xff, 0xff, 0xff, 0xff]));
+    const mPt = await globalThis.crypto.subtle.decrypt(
+      {
+        name: 'AES-GCM',
+        iv: manifestIv12,
+        additionalData: utf8ToBytes('SLX_VAULT_MANIFEST_V1:'),
+      },
+      ck,
+      hexToBytes(header.encryptedManifestHex)
+    );
+    manifest = JSON.parse(bytesToUtf8(new Uint8Array(mPt)));
+  }
+
+  const plainParts = [];
+  let totalPlain = 0;
+  for (let i = 0; i < chunks.length; i++) {
+    const iv12 = buildSlxVaultChunkIv12(baseIv8, i);
+    const aad = buildSlxVaultChunkAad(baseIv8, i, chunks.length);
+    const ptBuf = await globalThis.crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: iv12, additionalData: aad },
+      ck,
+      chunks[i]
+    );
+    const part = new Uint8Array(ptBuf);
+    plainParts.push(part);
+    totalPlain += part.length;
+  }
+  if (totalPlain !== Number(header.totalPlainBytes)) {
+    throw new Error(
+      `Decrypted byte length mismatch (${totalPlain} != ${header.totalPlainBytes}).`
+    );
+  }
+  const plainBytes = concatBytes(...plainParts);
+  return {
+    header,
+    manifest,
+    plainBytes,
+    merkleRootHex: merkleCheck.computedRootHex,
+  };
+}
+
 // ============================================================================
 // 2. One-Time Self-Wiping Bootstrap Derivation & Claim Helpers
 // ============================================================================
@@ -319,6 +1091,35 @@ export const DiligenceVaultAbi = {
       ['bytes', asBytes(bootCiphertext || new Uint8Array(0))],
     ]);
   },
+  initializePersonal(ownerIdentityAddr, vaultTitle, adminSealBytes, inboxPubBytes) {
+    return encodeAbi('initializePersonal(address,string,bytes,bytes)', [
+      ['address', ownerIdentityAddr],
+      ['string', String(vaultTitle || '').slice(0, 128)],
+      ['bytes', asBytes(adminSealBytes)],
+      ['bytes', asBytes(inboxPubBytes)],
+    ]);
+  },
+  initializeCorporate(
+    sovereignCharterAddr,
+    officerAdminIdentityAddr,
+    vaultTitle,
+    officerAdminSealBytes,
+    inboxPubBytes
+  ) {
+    return encodeAbi('initializeCorporate(address,address,string,bytes,bytes)', [
+      ['address', sovereignCharterAddr],
+      ['address', officerAdminIdentityAddr],
+      ['string', String(vaultTitle || '').slice(0, 128)],
+      ['bytes', asBytes(officerAdminSealBytes)],
+      ['bytes', asBytes(inboxPubBytes)],
+    ]);
+  },
+  setVaultTitle(vaultTitle) {
+    return encodeAbi('setVaultTitle(string)', [['string', String(vaultTitle || '').slice(0, 128)]]);
+  },
+  vaultTitle() {
+    return encodeAbi('vaultTitle()', []);
+  },
   claimBootstrapAdmin(sig65Bytes, newAdminSealBytes) {
     return encodeAbi('claimBootstrapAdmin(bytes,bytes)', [
       ['bytes', asBytes(sig65Bytes)],
@@ -358,6 +1159,114 @@ export const DiligenceVaultAbi = {
   },
   rejectRequest(viewerIdentityAddr) {
     return encodeAbi('rejectRequest(address)', [['address', viewerIdentityAddr]]);
+  },
+  publishItem({
+    title,
+    kind,
+    totalPlainBytes,
+    chunkSize = SLXVAULT_CHUNK_SIZE,
+    chunkCount,
+    ciphertextMerkleRoot,
+    externalUri = '',
+    adminWrappedItemCek,
+  }) {
+    return encodeAbi(
+      'publishItem(string,string,uint64,uint64,uint64,bytes32,string,bytes)',
+      [
+        ['string', String(title || 'Encrypted Item').slice(0, 128)],
+        ['string', String(kind || 'application/octet-stream').slice(0, 64)],
+        ['uint64', BigInt(totalPlainBytes || 0)],
+        ['uint64', BigInt(chunkSize || SLXVAULT_CHUNK_SIZE)],
+        ['uint64', BigInt(chunkCount || 1)],
+        ['bytes32', ciphertextMerkleRoot],
+        ['string', String(externalUri || '').slice(0, 256)],
+        ['bytes', asBytes(adminWrappedItemCek)],
+      ]
+    );
+  },
+  updateItem({
+    itemId,
+    title,
+    kind,
+    totalPlainBytes,
+    chunkSize = SLXVAULT_CHUNK_SIZE,
+    chunkCount,
+    ciphertextMerkleRoot,
+    externalUri = '',
+    adminWrappedItemCek,
+    active = true,
+  }) {
+    return encodeAbi(
+      'updateItem(uint64,string,string,uint64,uint64,uint64,bytes32,string,bytes,bool)',
+      [
+        ['uint64', BigInt(itemId)],
+        ['string', String(title || 'Encrypted Item').slice(0, 128)],
+        ['string', String(kind || 'application/octet-stream').slice(0, 64)],
+        ['uint64', BigInt(totalPlainBytes || 0)],
+        ['uint64', BigInt(chunkSize || SLXVAULT_CHUNK_SIZE)],
+        ['uint64', BigInt(chunkCount || 1)],
+        ['bytes32', ciphertextMerkleRoot],
+        ['string', String(externalUri || '').slice(0, 256)],
+        ['bytes', asBytes(adminWrappedItemCek)],
+        ['bool', Boolean(active)],
+      ]
+    );
+  },
+  requestItemAccess(itemId, encryptedMetaBytes) {
+    return encodeAbi('requestItemAccess(uint64,bytes)', [
+      ['uint64', BigInt(itemId)],
+      ['bytes', asBytes(encryptedMetaBytes)],
+    ]);
+  },
+  grantItemAccess(itemId, viewerIdentityAddr, sealedCekBytes, expiresAtUnix = 0) {
+    return encodeAbi('grantItemAccess(uint64,address,bytes,uint64)', [
+      ['uint64', BigInt(itemId)],
+      ['address', viewerIdentityAddr],
+      ['bytes', asBytes(sealedCekBytes)],
+      ['uint64', BigInt(expiresAtUnix || 0)],
+    ]);
+  },
+  revokeItemAccess(itemId, viewerIdentityAddr) {
+    return encodeAbi('revokeItemAccess(uint64,address)', [
+      ['uint64', BigInt(itemId)],
+      ['address', viewerIdentityAddr],
+    ]);
+  },
+  rejectItemRequest(itemId, viewerIdentityAddr) {
+    return encodeAbi('rejectItemRequest(uint64,address)', [
+      ['uint64', BigInt(itemId)],
+      ['address', viewerIdentityAddr],
+    ]);
+  },
+  itemCount() {
+    return encodeAbi('itemCount()', []);
+  },
+  getItem(itemId, viewerIdentityAddr = ZERO_ADDR) {
+    return encodeAbi('getItem(uint64,address)', [
+      ['uint64', BigInt(itemId)],
+      ['address', viewerIdentityAddr || ZERO_ADDR],
+    ]);
+  },
+  listItems(offset = 0, limit = 8, viewerIdentityAddr = ZERO_ADDR) {
+    return encodeAbi('listItems(uint64,uint64,address)', [
+      ['uint64', BigInt(offset)],
+      ['uint64', BigInt(limit)],
+      ['address', viewerIdentityAddr || ZERO_ADDR],
+    ]);
+  },
+  listItemRequests(itemId, offset = 0, limit = 16) {
+    return encodeAbi('listItemRequests(uint64,uint64,uint64)', [
+      ['uint64', BigInt(itemId)],
+      ['uint64', BigInt(offset)],
+      ['uint64', BigInt(limit)],
+    ]);
+  },
+  canReadItem(itemId, viewerIdentityAddr, nowUnix = Math.floor(Date.now() / 1000)) {
+    return encodeAbi('canReadItem(uint64,address,uint64)', [
+      ['uint64', BigInt(itemId)],
+      ['address', viewerIdentityAddr || ZERO_ADDR],
+      ['uint64', BigInt(nowUnix || 0)],
+    ]);
   },
   getVaultMeta(viewerIdentityAddr = ZERO_ADDR) {
     return encodeAbi('getVaultMeta(address)', [['address', viewerIdentityAddr || ZERO_ADDR]]);
@@ -399,8 +1308,31 @@ export function decodeDiligenceVaultMetaHex(hex) {
   pos += grantSealLen;
   const bootCiphertextBytes = b.slice(pos, pos + bootCtLen);
   pos += bootCtLen;
-  const sovereignCharterAddr =
-    pos + 20 <= b.length ? bytesToHex(b.slice(pos, pos + 20), true).toLowerCase() : ZERO_ADDR;
+  let sovereignCharterAddr = ZERO_ADDR;
+  if (pos + 20 <= b.length) {
+    sovereignCharterAddr = bytesToHex(b.slice(pos, pos + 20), true).toLowerCase();
+    pos += 20;
+  }
+
+  let itemCount = 0;
+  let ownerIdentityAddr = ZERO_ADDR;
+  let vaultTitle = '';
+  if (pos + 8 <= b.length) {
+    itemCount = Number(readU64BE(b, pos));
+    pos += 8;
+  }
+  if (pos + 20 <= b.length) {
+    ownerIdentityAddr = bytesToHex(b.slice(pos, pos + 20), true).toLowerCase();
+    pos += 20;
+  }
+  if (pos + 2 <= b.length) {
+    const tLen = readU16BE(b, pos);
+    pos += 2;
+    if (pos + tLen <= b.length) {
+      vaultTitle = bytesToUtf8(b.slice(pos, pos + tLen));
+      pos += tLen;
+    }
+  }
 
   return {
     cekEpoch,
@@ -419,7 +1351,102 @@ export function decodeDiligenceVaultMetaHex(hex) {
     viewerGrantSealBytes,
     bootCiphertextBytes,
     sovereignCharterAddr,
+    itemCount,
+    ownerIdentityAddr,
+    vaultTitle,
   };
+}
+
+export function decodeVaultItemRecordBytes(b, startOffset = 0) {
+  if (!b || startOffset + 156 > b.length) return null;
+  const o = startOffset;
+  const itemId = Number(readU64BE(b, o));
+  const itemEpoch = Number(readU64BE(b, o + 8));
+  const active = b[o + 16] === 1;
+  const totalPlainBytes = Number(readU64BE(b, o + 17));
+  const chunkSize = readU32BELocal(b, o + 25);
+  const chunkCount = Number(readU64BE(b, o + 29));
+  const createdBlock = Number(readU64BE(b, o + 37));
+  const updatedBlock = Number(readU64BE(b, o + 45));
+  const totalRequests = Number(readU64BE(b, o + 53));
+  const ciphertextMerkleRoot = bytesToHex(b.slice(o + 61, o + 93), true).toLowerCase();
+  const publisherIdentityAddr = bytesToHex(b.slice(o + 93, o + 113), true).toLowerCase();
+  const viewerStatus = b[o + 113];
+  const viewerGrantEpoch = Number(readU64BE(b, o + 114));
+  const viewerExpiresAtUnix = Number(readU64BE(b, o + 122));
+  const viewerReqBlock = Number(readU64BE(b, o + 130));
+  const viewerGrantBlock = Number(readU64BE(b, o + 138));
+  const titleLen = readU16BE(b, o + 146);
+  const kindLen = readU16BE(b, o + 148);
+  const uriLen = readU16BE(b, o + 150);
+  const adminWrapLen = readU16BE(b, o + 152);
+  const viewerSealLen = readU16BE(b, o + 154);
+
+  let pos = o + 156;
+  const endPos = pos + titleLen + kindLen + uriLen + adminWrapLen + viewerSealLen;
+  if (endPos > b.length) return null;
+
+  const title = bytesToUtf8(b.slice(pos, pos + titleLen));
+  pos += titleLen;
+  const kind = bytesToUtf8(b.slice(pos, pos + kindLen));
+  pos += kindLen;
+  const externalUri = bytesToUtf8(b.slice(pos, pos + uriLen));
+  pos += uriLen;
+  const adminWrappedItemCekBytes = b.slice(pos, pos + adminWrapLen);
+  pos += adminWrapLen;
+  const viewerGrantSealBytes = b.slice(pos, pos + viewerSealLen);
+  pos += viewerSealLen;
+
+  return {
+    nextOffset: pos,
+    item: {
+      itemId,
+      itemEpoch,
+      active,
+      totalPlainBytes,
+      chunkSize,
+      chunkCount,
+      createdBlock,
+      updatedBlock,
+      totalRequests,
+      ciphertextMerkleRoot,
+      publisherIdentityAddr,
+      viewerStatus,
+      viewerGrantEpoch,
+      viewerExpiresAtUnix,
+      viewerReqBlock,
+      viewerGrantBlock,
+      title,
+      kind,
+      isArchive: kind === SLXVAULT_KIND_ARCHIVE_ZIP || kind === 'application/zip',
+      externalUri,
+      adminWrappedItemCekBytes,
+      viewerGrantSealBytes,
+    },
+  };
+}
+
+export function decodeVaultItemHex(hex) {
+  if (!hex || hex === '0x') return null;
+  const parsed = decodeVaultItemRecordBytes(hexToBytes(hex), 0);
+  return parsed ? parsed.item : null;
+}
+
+export function decodeVaultItemsSliceHex(hex) {
+  if (!hex || hex === '0x') return { totalCount: 0, items: [] };
+  const b = hexToBytes(hex);
+  if (b.length < 10) return { totalCount: 0, items: [] };
+  const totalCount = Number(readU64BE(b, 0));
+  const returned = readU16BE(b, 8);
+  let pos = 10;
+  const items = [];
+  for (let i = 0; i < returned && pos + 156 <= b.length; i++) {
+    const parsed = decodeVaultItemRecordBytes(b, pos);
+    if (!parsed) break;
+    items.push(parsed.item);
+    pos = parsed.nextOffset;
+  }
+  return { totalCount, items };
 }
 
 export function decodeDiligenceRequestsSliceHex(hex) {
@@ -838,6 +1865,377 @@ export class DiligenceVaultClient {
       wallet,
       DiligenceVaultAbi.sealKeysForCharterAdmin(officerLow, officerSeal),
       `sealDiligenceCharterAdmin(${officerLow.slice(0, 8)})`
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // Multi-Item Personal & Corporate `.slxvault` File / Archive Methods (v3)
+  // -------------------------------------------------------------------------
+
+  async setVaultTitle(wallet, vaultTitle) {
+    return this.executeViaIdentity(
+      wallet,
+      DiligenceVaultAbi.setVaultTitle(vaultTitle),
+      'setVaultTitle'
+    );
+  }
+
+  async getItem(itemId, viewerIdentityAddr = ZERO_ADDR) {
+    const vault = await this.resolveAddress();
+    if (!vault) return null;
+    const rawHex = await slxNodeRpc(this.rpcUrl, 'eth_call', [
+      { to: vault, data: DiligenceVaultAbi.getItem(itemId, viewerIdentityAddr || ZERO_ADDR) },
+      'latest',
+    ]);
+    return decodeVaultItemHex(rawHex);
+  }
+
+  async listItems({ offset = 0, limit = 8, viewerIdentityAddr = ZERO_ADDR } = {}) {
+    const vault = await this.resolveAddress();
+    if (!vault) return { totalCount: 0, items: [] };
+    const rawHex = await slxNodeRpc(this.rpcUrl, 'eth_call', [
+      {
+        to: vault,
+        data: DiligenceVaultAbi.listItems(offset, limit, viewerIdentityAddr || ZERO_ADDR),
+      },
+      'latest',
+    ]);
+    return decodeVaultItemsSliceHex(rawHex);
+  }
+
+  async listAllItems(wallet = null, { maxItems = 64 } = {}) {
+    const idRec = wallet?.getIdentityRecord?.();
+    const viewer = idRec?.identityAddr ? idRec.identityAddr.toLowerCase() : ZERO_ADDR;
+    const all = [];
+    let totalCount = 0;
+    let offset = 0;
+    const pageSize = 8;
+    while (offset < maxItems) {
+      const page = await this.listItems({ offset, limit: pageSize, viewerIdentityAddr: viewer });
+      totalCount = page.totalCount;
+      if (!page.items.length) break;
+      all.push(...page.items);
+      offset += page.items.length;
+      if (offset >= totalCount) break;
+    }
+    return { totalCount, items: all };
+  }
+
+  async canReadItem(itemId, viewerIdentityAddr, nowUnix = Math.floor(Date.now() / 1000)) {
+    const vault = await this.resolveAddress();
+    if (!vault || !viewerIdentityAddr) return false;
+    const rawHex = await slxNodeRpc(this.rpcUrl, 'eth_call', [
+      {
+        to: vault,
+        data: DiligenceVaultAbi.canReadItem(itemId, viewerIdentityAddr, nowUnix),
+      },
+      'latest',
+    ]).catch(() => '0x');
+    const b = hexToBytes(rawHex || '0x');
+    return b.length >= 32 && b[31] === 1;
+  }
+
+  async unwrapAuthorizedItemCek(
+    wallet,
+    itemId,
+    { vaultState = null, itemRecord = null } = {}
+  ) {
+    const vault = await this.resolveAddress();
+    if (!vault) return { itemCek32: null, itemRecord: null, role: 'none', isExpired: false };
+    const idRec = wallet?.getIdentityRecord?.();
+    const myId = idRec?.identityAddr ? idRec.identityAddr.toLowerCase() : ZERO_ADDR;
+    const state = vaultState || (await this.inspectViewerAndAdminState(wallet));
+    const item = itemRecord || (await this.getItem(itemId, myId));
+    if (!item) return { itemCek32: null, itemRecord: null, role: 'none', isExpired: false };
+
+    const nowUnix = Math.floor(Date.now() / 1000);
+    const isExpired =
+      item.viewerStatus === DILIGENCE_STATUS.GRANTED &&
+      item.viewerExpiresAtUnix > 0 &&
+      nowUnix > item.viewerExpiresAtUnix;
+
+    if (
+      state?.isViewerAdmin &&
+      state?.unwrappedSlidesCek32 &&
+      item.adminWrappedItemCekBytes?.length >= 60
+    ) {
+      const cek = await unwrapItemCekForVaultAdmins(
+        state.unwrappedSlidesCek32,
+        vault,
+        item.ciphertextMerkleRoot,
+        item.adminWrappedItemCekBytes
+      );
+      if (cek) {
+        return { itemCek32: cek, itemRecord: item, role: 'admin', isExpired: false };
+      }
+    }
+
+    if (
+      myId !== ZERO_ADDR &&
+      wallet?.keypair?.privateKey &&
+      item.viewerStatus === DILIGENCE_STATUS.GRANTED &&
+      !isExpired &&
+      item.viewerGrantSealBytes?.length > 0
+    ) {
+      const myKeys = await resolveIdentityEncryptionKeys(
+        this.rpcUrl,
+        wallet.keypair.privateKey,
+        myId
+      ).catch(() => null);
+      if (myKeys) {
+        const cek = await openDiligenceEnvelope(
+          item.viewerGrantSealBytes,
+          myKeys,
+          buildItemViewerGrantAad(
+            vault,
+            item.itemId,
+            myId,
+            item.itemEpoch,
+            item.viewerExpiresAtUnix
+          )
+        );
+        if (cek && cek.length === 32) {
+          return { itemCek32: cek, itemRecord: item, role: 'viewer', isExpired: false };
+        }
+      }
+    }
+
+    return { itemCek32: null, itemRecord: item, role: 'none', isExpired };
+  }
+
+  async publishEncryptedContainer(
+    wallet,
+    {
+      containerBytes,
+      itemCek32,
+      title = '',
+      externalUri = '',
+      chainId = '',
+      chainUuid = '',
+    }
+  ) {
+    const vault = await this.resolveAddress();
+    if (!vault) throw new Error('Vault address not resolved on this subnet.');
+    const state = await this.inspectViewerAndAdminState(wallet);
+    if (!state?.isViewerAdmin || !state?.unwrappedSlidesCek32) {
+      throw new Error(
+        'Only an active Vault Owner or Corporate Charter Admin with unwrapped vault keys can publish items.'
+      );
+    }
+    const { header } = parseSlxVaultContainer(containerBytes);
+    const effTitle = String(title || header.title || 'Encrypted Vault Item').slice(0, 128);
+    const effUri = String(externalUri ?? header.externalUri ?? '').trim().slice(0, 256);
+
+    const adminWrappedItemCek = await wrapItemCekForVaultAdmins(
+      state.unwrappedSlidesCek32,
+      vault,
+      header.ciphertextMerkleRoot,
+      itemCek32
+    );
+
+    const txRes = await this.executeViaIdentity(
+      wallet,
+      DiligenceVaultAbi.publishItem({
+        title: effTitle,
+        kind: header.kind || 'application/octet-stream',
+        totalPlainBytes: header.totalPlainBytes,
+        chunkSize: header.chunkPlainSize || SLXVAULT_CHUNK_SIZE,
+        chunkCount: header.chunkCount,
+        ciphertextMerkleRoot: header.ciphertextMerkleRoot,
+        externalUri: effUri,
+        adminWrappedItemCek,
+      }),
+      `publishVaultItem(${effTitle.slice(0, 24)})`
+    );
+
+    // Extract assigned `itemId` from `VaultItemPublished` log (`topics[1]`) or fallback to `itemCount()`
+    let assignedItemId = 0;
+    const logs = Array.isArray(txRes.receipt?.logs) ? txRes.receipt.logs : [];
+    for (const lg of logs) {
+      if (
+        String(lg?.address || '').toLowerCase() === vault &&
+        Array.isArray(lg?.topics) &&
+        lg.topics.length >= 2
+      ) {
+        const tb = hexToBytes(lg.topics[1]);
+        if (tb.length === 32) {
+          const idNum = Number(readU64BE(tb, 24));
+          if (idNum > 0) {
+            assignedItemId = idNum;
+            break;
+          }
+        }
+      }
+    }
+    if (!assignedItemId) {
+      const cntHex = await slxNodeRpc(this.rpcUrl, 'eth_call', [
+        { to: vault, data: DiligenceVaultAbi.itemCount() },
+        'latest',
+      ]);
+      const cb = hexToBytes(cntHex || '0x');
+      if (cb.length >= 32) assignedItemId = Number(readU64BE(cb, 24));
+    }
+
+    const rebound = rebindSlxVaultHeader(containerBytes, {
+      vaultAddr: vault,
+      itemId: assignedItemId,
+      itemEpoch: 1,
+      chainId,
+      chainUuid,
+      externalUri: effUri,
+    });
+
+    return {
+      ...txRes,
+      vaultAddr: vault,
+      itemId: assignedItemId,
+      containerBytes: rebound.containerBytes,
+      header: rebound.header,
+    };
+  }
+
+  async submitItemAccessRequest(
+    wallet,
+    itemId,
+    { name = '', firm = '', email = '', note = '' } = {}
+  ) {
+    const vault = await this.resolveAddress();
+    if (!vault) throw new Error('Vault not found on-chain.');
+    const idRec = wallet.getIdentityRecord?.();
+    if (!idRec?.identityAddr) throw new Error('Create or sign in to your Identity first.');
+    const myId = idRec.identityAddr.toLowerCase();
+
+    const [metaHex, myKeys] = await Promise.all([
+      slxNodeRpc(this.rpcUrl, 'eth_call', [
+        { to: vault, data: DiligenceVaultAbi.getVaultMeta(myId) },
+        'latest',
+      ]),
+      resolveIdentityEncryptionKeys(this.rpcUrl, wallet.keypair.privateKey, myId),
+    ]);
+    const meta = decodeDiligenceVaultMetaHex(metaHex);
+    if (!meta?.inboxPub) throw new Error('Vault inbox public key unavailable.');
+
+    const payloadObj = {
+      v: 1,
+      itemId: Number(itemId),
+      name: String(name || '').trim().slice(0, 80),
+      firm: String(firm || '').trim().slice(0, 96),
+      email: String(email || '').trim().slice(0, 96),
+      note: String(note || '').trim().slice(0, 240),
+      handle: String(idRec.handle || idRec.nickname || '').slice(0, 48),
+      secpPub64Hex: myKeys.secpPub64Hex,
+      requestedAtUnix: Math.floor(Date.now() / 1000),
+    };
+
+    const sealedReq = await sealDiligenceEnvelope(
+      utf8ToBytes(JSON.stringify(payloadObj)),
+      meta.inboxPub,
+      buildItemRequestAad(vault, itemId, myId)
+    );
+    return this.executeViaIdentity(
+      wallet,
+      DiligenceVaultAbi.requestItemAccess(itemId, sealedReq),
+      `requestVaultItemAccess(#${itemId})`
+    );
+  }
+
+  async fetchDecryptedItemRequests(inboxKeys, itemId, { offset = 0, limit = 16 } = {}) {
+    const vault = await this.resolveAddress();
+    if (!vault) return { totalCount: 0, requests: [] };
+    const rawHex = await slxNodeRpc(this.rpcUrl, 'eth_call', [
+      { to: vault, data: DiligenceVaultAbi.listItemRequests(itemId, offset, limit) },
+      'latest',
+    ]);
+    const { totalCount, items } = decodeDiligenceRequestsSliceHex(rawHex);
+    const requests = [];
+    for (const req of items) {
+      let details = null;
+      if (inboxKeys && req.encryptedMetaBytes.length > 0) {
+        const pt = await openDiligenceEnvelope(
+          req.encryptedMetaBytes,
+          inboxKeys,
+          buildItemRequestAad(vault, itemId, req.identityAddr)
+        );
+        if (pt) {
+          try {
+            details = JSON.parse(bytesToUtf8(pt));
+          } catch (_) {}
+        }
+      }
+      requests.push({ ...req, details });
+    }
+    return { totalCount, requests };
+  }
+
+  async grantItemViewerAccess(
+    wallet,
+    {
+      itemId,
+      viewerIdentityAddr,
+      itemCek32 = null,
+      expiresAtUnix = 0,
+      requesterSecpPub64Hex = '',
+    }
+  ) {
+    const vault = await this.resolveAddress();
+    if (!vault) throw new Error('Vault not found on-chain.');
+    const viewerLow = String(viewerIdentityAddr || '').trim().toLowerCase();
+    if (!/^0x[0-9a-f]{40}$/.test(viewerLow) || viewerLow === ZERO_ADDR) {
+      throw new Error('Invalid viewer Identity address (0x…).');
+    }
+
+    const idRec = wallet.getIdentityRecord?.();
+    const myId = idRec?.identityAddr ? idRec.identityAddr.toLowerCase() : ZERO_ADDR;
+    const [item, onChainPubs] = await Promise.all([
+      this.getItem(itemId, myId),
+      this.fetchIdentityOnChainPubKeys(viewerLow),
+    ]);
+    if (!item) throw new Error(`Vault item #${itemId} not found.`);
+
+    let cek = itemCek32 ? asBytes(itemCek32) : null;
+    if (!cek || cek.length !== 32) {
+      const unwrapped = await this.unwrapAuthorizedItemCek(wallet, itemId, { itemRecord: item });
+      if (!unwrapped.itemCek32) {
+        throw new Error('Unable to unwrap item encryption key as Admin.');
+      }
+      cek = unwrapped.itemCek32;
+    }
+
+    const effPubs = {
+      hybridKemEk1600: onChainPubs.hybridKemEk1600,
+      secpPub64Bytes: requesterSecpPub64Hex
+        ? hexToBytes(requesterSecpPub64Hex).slice(-64)
+        : onChainPubs.secpPub64Bytes,
+    };
+
+    const expNum = Number(expiresAtUnix || 0);
+    const sealedCek = await sealDiligenceEnvelope(
+      cek,
+      effPubs,
+      buildItemViewerGrantAad(vault, itemId, viewerLow, item.itemEpoch, expNum)
+    );
+    return this.executeViaIdentity(
+      wallet,
+      DiligenceVaultAbi.grantItemAccess(itemId, viewerLow, sealedCek, expNum),
+      `grantVaultItemAccess(#${itemId},${viewerLow.slice(0, 8)})`
+    );
+  }
+
+  async revokeItemViewerAccess(wallet, itemId, viewerIdentityAddr) {
+    const viewerLow = String(viewerIdentityAddr || '').trim().toLowerCase();
+    return this.executeViaIdentity(
+      wallet,
+      DiligenceVaultAbi.revokeItemAccess(itemId, viewerLow),
+      `revokeVaultItemAccess(#${itemId},${viewerLow.slice(0, 8)})`
+    );
+  }
+
+  async rejectItemViewerRequest(wallet, itemId, viewerIdentityAddr) {
+    const viewerLow = String(viewerIdentityAddr || '').trim().toLowerCase();
+    return this.executeViaIdentity(
+      wallet,
+      DiligenceVaultAbi.rejectItemRequest(itemId, viewerLow),
+      `rejectVaultItemRequest(#${itemId},${viewerLow.slice(0, 8)})`
     );
   }
 }

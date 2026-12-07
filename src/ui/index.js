@@ -3743,6 +3743,15 @@ export const SLX_PLATFORM_APPS = [
     group: 'Institutional & Social HFS',
   },
   {
+    id: 'vault',
+    icon: '🗄️',
+    label: 'CipherVault — Encrypted Files & Archives',
+    shortLabel: 'CipherVault',
+    sub: 'Post-Quantum .slxvault Files, ZIP Archives & Per-User Grants',
+    href: '/vault.html',
+    group: 'Institutional & Social HFS',
+  },
+  {
     id: 'ballot',
     icon: '🗳️',
     label: 'CipherVote Secret Ballot',
@@ -3900,6 +3909,10 @@ const APP_ID_ALIASES = {
   superoracle: 'super-oracle',
   super_oracle: 'super-oracle',
   'oracle-registry': 'super-oracle',
+  ciphervault: 'vault',
+  'cipher-vault': 'vault',
+  'diligence-vault': 'vault',
+  diligence_vault: 'vault',
 };
 
 /**

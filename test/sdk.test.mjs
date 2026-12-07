@@ -3474,5 +3474,227 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
   assert.equal(decodedMeta.sovereignCharterAddr, sovChr);
 }
 
-console.log('✅ @superlexicon/sdk unit test suite passed (35/35 test groups)!');
+// 36. CipherVault v3: Pure-JS Multi-File ZIP Archiver, 16 KiB Chunked-Merkle `.slxvault` Container, Per-Chunk Radio-2 Proofs & Admin Key Wrap Isolation
+{
+  const {
+    randomBytes,
+    SLXVAULT_CHUNK_SIZE,
+    packFilesToZipBytes,
+    extractZipBytesToFiles,
+    isZipBytes,
+    encryptSlxVaultContainer,
+    parseSlxVaultContainer,
+    rebindSlxVaultHeader,
+    verifySlxVaultContainerMerkle,
+    buildSlxVaultMerkleProof,
+    verifySlxVaultChunkMerkleProof,
+    decryptSlxVaultContainer,
+    wrapItemCekForVaultAdmins,
+    unwrapItemCekForVaultAdmins,
+    decodeDiligenceVaultMetaHex,
+    decodeVaultItemHex,
+    DiligenceVaultAbi,
+  } = await import('../src/index.js');
+
+  assert.equal(SLXVAULT_CHUNK_SIZE, 16_384);
+
+  // 1. Pack 3 files (compressible text + incompressible random binary) into a standard ZIP archive
+  const file1 = utf8ToBytes('SuperLexicon Board Resolution & Cap Table\n'.repeat(650)); // ~27 KB compressible
+  const file2 = randomBytes(38_900); // ~38 KB incompressible -> spans multiple 16 KiB chunks!
+  const file3 = utf8ToBytes(JSON.stringify({ confidential: true, revenueTargetUsd: 125_000_000 }));
+
+  const zipBytes = await packFilesToZipBytes([
+    { path: 'governance/board-resolution.txt', bytes: file1 },
+    { path: 'telemetry/rf-capture.bin', bytes: file2 },
+    { path: 'financials/targets.json', bytes: file3 },
+  ]);
+  assert.equal(isZipBytes(zipBytes), true);
+  assert.ok(zipBytes.length > 38_900, 'ZIP should exceed 2+ chunks of 16 KiB');
+
+  // 2. Encrypt ZIP into a `16 KiB` chunked-Merkle `.slxvault` container
+  const enc = await encryptSlxVaultContainer({
+    plainBytes: zipBytes,
+    title: 'Q4 Board & RF Telemetry Bundle',
+    fileName: 'Q4-Board-Telemetry.zip',
+    isArchive: true,
+    archiveFileManifest: [
+      { path: 'governance/board-resolution.txt', size: file1.length },
+      { path: 'telemetry/rf-capture.bin', size: file2.length },
+      { path: 'financials/targets.json', size: file3.length },
+    ],
+  });
+  assert.ok(enc.chunkCount >= 3, 'Should split into >= 3 16 KiB AEAD chunks');
+
+  // 3. Rebind cleartext header after simulated on-chain `publishItem` -> Merkle root MUST remain identical!
+  const vaultAddr = '0x8888888888888888888888888888888888888888';
+  const rebound = rebindSlxVaultHeader(enc.containerBytes, {
+    vaultAddr,
+    itemId: 7,
+    itemEpoch: 1,
+    chainUuid: '6nevvmzampnbdcs0b4mzg2w0ya',
+  });
+  assert.equal(rebound.header.itemId, 7);
+  assert.equal(rebound.header.ciphertextMerkleRoot, enc.ciphertextMerkleRoot);
+
+  const merkleCheck = verifySlxVaultContainerMerkle(
+    rebound.containerBytes,
+    enc.ciphertextMerkleRoot
+  );
+  assert.equal(merkleCheck.valid, true);
+
+  // 4. Verify per-chunk Merkle proof (used by future Dual-Radio `Radio 2` chunk seeders/receivers!)
+  const parsed = parseSlxVaultContainer(rebound.containerBytes);
+  for (let c = 0; c < parsed.chunks.length; c++) {
+    const proof = buildSlxVaultMerkleProof(merkleCheck.leafHashes, c);
+    assert.equal(
+      verifySlxVaultChunkMerkleProof({
+        chunkIndex: c,
+        encryptedChunkBytes: parsed.chunks[c],
+        proof,
+        expectedRootHex: enc.ciphertextMerkleRoot,
+      }),
+      true
+    );
+    // Swapping chunk index or flipping 1 bit in chunk bytes MUST fail Merkle verification!
+    const badChunk = parsed.chunks[c].slice();
+    badChunk[0] ^= 0x01;
+    assert.equal(
+      verifySlxVaultChunkMerkleProof({
+        chunkIndex: c,
+        encryptedChunkBytes: badChunk,
+        proof,
+        expectedRootHex: enc.ciphertextMerkleRoot,
+      }),
+      false
+    );
+  }
+
+  // 5. Tampering with 1 byte inside `.slxvault` container MUST fail `decryptSlxVaultContainer`
+  const tamperedContainer = rebound.containerBytes.slice();
+  tamperedContainer[tamperedContainer.length - 10] ^= 0xff;
+  let tamperRejected = false;
+  try {
+    await decryptSlxVaultContainer(tamperedContainer, enc.itemCek32, {
+      expectedMerkleRootHex: enc.ciphertextMerkleRoot,
+    });
+  } catch {
+    tamperRejected = true;
+  }
+  assert.equal(tamperRejected, true);
+
+  // 6. Admin wrap & unwrap `itemCek32` under `vaultMasterKey32` (wrong vault or wrong Merkle root fails!)
+  const vaultMasterKey32 = randomBytes(32);
+  const adminWrap60 = await wrapItemCekForVaultAdmins(
+    vaultMasterKey32,
+    vaultAddr,
+    enc.ciphertextMerkleRoot,
+    enc.itemCek32
+  );
+  assert.equal(adminWrap60.length, 60);
+  const unwrappedCek = await unwrapItemCekForVaultAdmins(
+    vaultMasterKey32,
+    vaultAddr,
+    enc.ciphertextMerkleRoot,
+    adminWrap60
+  );
+  assert.equal(bytesToHex(unwrappedCek), bytesToHex(enc.itemCek32));
+  assert.equal(
+    await unwrapItemCekForVaultAdmins(
+      vaultMasterKey32,
+      '0x9999999999999999999999999999999999999999',
+      enc.ciphertextMerkleRoot,
+      adminWrap60
+    ),
+    null
+  );
+
+  // 7. Full decrypt + ZIP extraction roundtrip
+  const dec = await decryptSlxVaultContainer(rebound.containerBytes, unwrappedCek, {
+    expectedMerkleRootHex: enc.ciphertextMerkleRoot,
+  });
+  assert.equal(dec.manifest.fileName, 'Q4-Board-Telemetry.zip');
+  assert.equal(dec.manifest.isArchive, true);
+  const extracted = await extractZipBytesToFiles(dec.plainBytes);
+  assert.equal(extracted.length, 3);
+  assert.equal(extracted[0].path, 'governance/board-resolution.txt');
+  assert.equal(bytesToHex(extracted[0].bytes), bytesToHex(file1));
+  assert.equal(extracted[1].path, 'telemetry/rf-capture.bin');
+  assert.equal(bytesToHex(extracted[1].bytes), bytesToHex(file2));
+  assert.equal(extracted[2].path, 'financials/targets.json');
+  assert.equal(bytesToHex(extracted[2].bytes), bytesToHex(file3));
+
+  // 8. Verify v3 `DiligenceVaultAbi.publishItem` & `decodeVaultItemHex` + v3 trailing `getVaultMeta`
+  assert.ok(
+    DiligenceVaultAbi.publishItem({
+      title: 'Q4 Bundle',
+      kind: 'slx/archive-zip',
+      totalPlainBytes: zipBytes.length,
+      chunkCount: enc.chunkCount,
+      ciphertextMerkleRoot: enc.ciphertextMerkleRoot,
+      externalUri: '',
+      adminWrappedItemCek: adminWrap60,
+    }).startsWith('0x')
+  );
+
+  const titleBytes = utf8ToBytes('Mano Personal Vault');
+  const v3Meta = concatBytes(
+    u64BEBytes(1n),
+    u64BEBytes(0n),
+    new Uint8Array([1, 1, 1, 0]),
+    u64BEBytes(0n),
+    u64BEBytes(0n),
+    u64BEBytes(0n),
+    u64BEBytes(0n),
+    u16BEBytes(66),
+    u16BEBytes(0),
+    u16BEBytes(0),
+    u16BEBytes(0),
+    new Uint8Array(66),
+    new Uint8Array(20), // sovereignCharter == 0x0
+    u64BEBytes(5n), // itemCount == 5
+    hexToBytes('0x68dda756e6568b743d4001ac91a089640cc34840'),
+    u16BEBytes(titleBytes.length),
+    titleBytes
+  );
+  const dm3 = decodeDiligenceVaultMetaHex(bytesToHex(v3Meta, true));
+  assert.equal(dm3.itemCount, 5);
+  assert.equal(dm3.ownerIdentityAddr, '0x68dda756e6568b743d4001ac91a089640cc34840');
+  assert.equal(dm3.vaultTitle, 'Mano Personal Vault');
+
+  const itTitle = utf8ToBytes('Q4 Bundle');
+  const itKind = utf8ToBytes('slx/archive-zip');
+  const itWire = concatBytes(
+    u64BEBytes(7n),
+    u64BEBytes(1n),
+    new Uint8Array([1]),
+    u64BEBytes(BigInt(zipBytes.length)),
+    new Uint8Array([0, 0, 0x40, 0x00]), // 16384
+    u64BEBytes(BigInt(enc.chunkCount)),
+    u64BEBytes(100n),
+    u64BEBytes(100n),
+    u64BEBytes(2n),
+    hexToBytes(enc.ciphertextMerkleRoot),
+    hexToBytes('0x68dda756e6568b743d4001ac91a089640cc34840'),
+    new Uint8Array([2]), // GRANTED
+    u64BEBytes(1n),
+    u64BEBytes(0n),
+    u64BEBytes(99n),
+    u64BEBytes(101n),
+    u16BEBytes(itTitle.length),
+    u16BEBytes(itKind.length),
+    u16BEBytes(0),
+    u16BEBytes(adminWrap60.length),
+    u16BEBytes(0),
+    itTitle,
+    itKind,
+    adminWrap60
+  );
+  const decIt = decodeVaultItemHex(bytesToHex(itWire, true));
+  assert.equal(decIt.itemId, 7);
+  assert.equal(decIt.chunkSize, 16_384);
+  assert.equal(decIt.isArchive, true);
+  assert.equal(decIt.ciphertextMerkleRoot, enc.ciphertextMerkleRoot.toLowerCase());
+}
+
+console.log('✅ @superlexicon/sdk unit test suite passed (36/36 test groups)!'),
 process.exit(0);

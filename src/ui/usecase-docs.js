@@ -48,6 +48,10 @@ const DOC_APP_ALIASES = {
   'jones-in-the-blockchain': 'jones',
   jones_blockchain: 'jones',
   'fast-lane': 'jones',
+  ciphervault: 'vault',
+  'cipher-vault': 'vault',
+  'diligence-vault': 'vault',
+  diligence_vault: 'vault',
 };
 
 const GAME_GUIDE_IDS = new Set(['battleship', 'hegemony', 'cipher-noir', 'volatile-voles', 'jones']);
@@ -2010,6 +2014,69 @@ export const USECASE_DESCRIPTIONS = {
       `,
     },
   },
+  vault: {
+    id: 'vault',
+    icon: '🗄️',
+    title: 'CipherVault — Post-Quantum Encrypted Files, Archives & Data Rooms',
+    tagline:
+      'Zero-storage-bloat E2EE file & multi-file ZIP archive sharing with per-Identity ML-KEM-1024 + X25519 grants and Dual-Radio-ready 16 KiB Merkle chunks.',
+    featurePills: [
+      { label: 'ML-KEM-1024 + X25519', tone: 'violet' },
+      { label: '16 KiB Merkle Chunks', tone: 'cyan' },
+      { label: '0 File Bytes On-Chain', tone: 'emerald' },
+      { label: 'Natural & Corporate Vaults', tone: 'amber' },
+    ],
+    tabs: {
+      codification: `
+        <div class="slx-ucd-hero">
+          <div class="slx-ucd-hero-title">🛡️ Cloud Data Rooms &amp; Shared Passwords → Sovereign Per-Identity Grants</div>
+          <p>Traditional file sharing and VDRs rely on centralized cloud KMS Custodians or leakable shared passwords. <strong>CipherVault</strong> keeps <code>0</code> file bytes on-chain while enforcing non-transferable, revocable post-quantum key grants per file or multi-file ZIP archive.</p>
+        </div>
+        <div class="slx-ucd-grid">
+          <div class="slx-ucd-card">
+            <h4>📦 Off-Chain <code>.slxvault</code> + On-Chain Key Control Plane</h4>
+            <p>Encrypted files and folders live off-chain as portable <code>.slxvault</code> containers (shareable via email, web URL, drive, or future <strong>Radio 2</strong> mesh transfer), while only tiny 32-byte Merkle roots and ~1.7 KB PQ key envelopes touch consensus.</p>
+          </div>
+          <div class="slx-ucd-card">
+            <h4>🏛️ Personal OR Corporate Charter Ownership</h4>
+            <p>Deploy a <strong>Personal Vault</strong> owned by your Natural-Person <code>Identity</code>, or bind a <strong>Corporate Data Room</strong> directly to a <code>CorporateCharter</code> so active Directors &amp; C-Suite Officers inherit admin rights constitutionally.</p>
+          </div>
+        </div>
+      `,
+      primitives: `
+        <div class="slx-ucd-grid">
+          <div class="slx-ucd-card">
+            <h4>🔐 Per-Item <code>AES-256-GCM</code> + Hybrid PQ Envelopes</h4>
+            <p>Every published file or archive receives an independent random 256-bit <code>itemCek</code>. Granting Viewer A access to Item #1 seals only Item #1's key to Viewer A's <code>ML-KEM-1024 + X25519</code> keypair and never reveals any other item.</p>
+          </div>
+          <div class="slx-ucd-card">
+            <h4>📡 Dual-Radio Ready <code>16 KiB</code> Merkle Tree</h4>
+            <p>Containers split plaintext into <code>16,384</code>-byte AEAD chunks committed into an on-chain 32-byte <code>ciphertextMerkleRoot</code>, allowing future 2nd-radio data-plane peers to stream and verify individual chunks over RF without touching consensus.</p>
+          </div>
+        </div>
+      `,
+      topology: `
+        <table class="slx-ucd-table">
+          <thead><tr><th>HFS Subroutine</th><th>Role in CipherVault</th></tr></thead>
+          <tbody>
+            <tr><td><code>diligence_vault.wasm</code> (v3)</td><td>Stores E2EE request inboxes, per-item <code>ciphertextMerkleRoot</code> commitments, time-bounded <code>grantItemAccess</code> seals, instant <code>revokeItemAccess</code> wipes, and <code>canReadItem</code> gates.</td></tr>
+            <tr><td><code>identity.wasm</code> (v9)</td><td>Abstracted Legal-Person Identity (<code>NATURAL_PERSON</code> or <code>BODY_CORPORATE</code>) holding on-chain <code>ML-KEM-1024 + X25519</code> &amp; <code>secp256k1</code> encryption keys.</td></tr>
+            <tr><td><code>corporate_charter.wasm</code></td><td>Optional sovereign governance anchor automatically authorizing active Directors &amp; Executive Officers on Corporate Data Rooms.</td></tr>
+          </tbody>
+        </table>
+      `,
+      verification: `
+        <div class="slx-ucd-card">
+          <h4>🔬 Client-Side Cryptographic Guarantees</h4>
+          <ul>
+            <li><strong>Merkle Chunk Integrity:</strong> Every <code>16 KiB</code> chunk is verified against the on-chain <code>ciphertextMerkleRoot</code> before decryption; flipping or reordering a single byte aborts immediately.</li>
+            <li><strong>E2EE Request Privacy:</strong> Access request notes, names, and emails are encrypted to the vault's <code>inboxPub</code> so observers never see requester metadata in cleartext.</li>
+            <li><strong>Instant Revocation:</strong> Calling <code>revokeItemAccess</code> zeroes the recipient's on-chain key envelope in the next block.</li>
+          </ul>
+        </div>
+      `,
+    },
+  },
 };
 
 // ---------------------------------------------------------------------------
@@ -2598,6 +2665,46 @@ export const USECASE_INSTRUCTIONS = {
       tips: `
         <div class="slx-ucd-callout">
           <strong>💡 Secondary Reinsurance Requires $0 Extra Wallet Cash:</strong> Because your active underwriting position already has <code>$1.00 / lot</code> fully reserved in statutory escrow, ceding risk to a reinsurer on the secondary CLOB transfers the reserve obligation atomically without drawing additional <code>PUSD</code> from your wallet!
+        </div>
+      `,
+    },
+  },
+  vault: {
+    id: 'vault',
+    icon: '🗄️',
+    title: 'CipherVault — User Instructions',
+    tagline:
+      'Publish encrypted files or multi-file ZIP archives, request access with $0 gas, and grant or revoke per-user post-quantum keys in 1 click.',
+    tabs: {
+      quickstart: `
+        <div class="slx-ucd-steps">
+          <div class="slx-ucd-step"><span>STEP 1</span><h4>Select or Deploy Your Vault</h4><p>Pick an existing Vault from the top <strong>CipherVault Dropdown</strong>, or click <strong>+ New Vault</strong> to deploy your own Personal (<code>Identity</code>) or Corporate (<code>CorporateCharter</code>) Vault.</p></div>
+          <div class="slx-ucd-step"><span>STEP 2</span><h4>Publish a File or Multi-File Archive</h4><p>Drop 1 file (PDF, image, doc) or multiple files/folder into <strong>Publish Encrypted File / Archive</strong>. Multi-file drops auto-pack into a standard ZIP, encrypt into <code>16 KiB</code> Merkle chunks, anchor the Merkle root on-chain, and download your <code>.slxvault</code> file.</p></div>
+          <div class="slx-ucd-step"><span>STEP 3</span><h4>Share, Request &amp; Grant Access</h4><p>Send the <code>.slxvault</code> file (or URL) anywhere. Recipients drop it into <strong>Open &amp; Decrypt</strong>, click <strong>Request Access ($0 Gas)</strong>, and unlock automatically as soon as you click <strong>Grant &amp; Encrypt</strong>!</p></div>
+        </div>
+      `,
+      controls: `
+        <div class="slx-ucd-card">
+          <h4>🎛️ Workspace Tabs</h4>
+          <ul>
+            <li><strong>🔓 Open &amp; Decrypt <code>.slxvault</code>:</strong> Drop any <code>.slxvault</code> file or fetch a URL to verify its 32-byte Merkle root against on-chain state, request access if locked, or decrypt and extract archive entries in RAM.</li>
+            <li><strong>📦 Publish File / Archive:</strong> Encrypt single files or multi-file ZIP bundles locally in your browser; zero file bytes are uploaded to blockchain storage.</li>
+            <li><strong>🗂️ Vault Catalog &amp; Access Console:</strong> Browse published items in the active Vault, inspect E2EE access requests, pre-grant by <code>0x…</code> Identity address, set <code>7d / 30d / 90d / Unlimited</code> expiry, or revoke in 1 click.</li>
+          </ul>
+        </div>
+      `,
+      reference: `
+        <table class="slx-ucd-table">
+          <thead><tr><th>Layer</th><th>What Lives There</th><th>Size</th></tr></thead>
+          <tbody>
+            <tr><td><strong>On-Chain (Radio 1 Control Plane)</strong></td><td><code>ciphertextMerkleRoot</code>, chunk count, E2EE request envelope, per-viewer wrapped 256-bit key</td><td><code>~0.2 – 1.7 KB</code></td></tr>
+            <tr><td><strong>Off-Chain / Future Radio 2 Data Plane</strong></td><td>Portable <code>.slxvault</code> file containing <code>16 KiB</code> <code>AES-256-GCM</code> chunks</td><td>Arbitrary file / ZIP size</td></tr>
+          </tbody>
+        </table>
+      `,
+      tips: `
+        <div class="slx-ucd-callout">
+          <strong>💡 Multi-File Folder Drops Built In:</strong> Drop several files at once onto the Publish dropzone to automatically create an encrypted multi-file <code>.zip</code> inside <code>.slxvault</code> — authorized viewers can preview &amp; download individual files or save the whole <code>.zip</code>!
         </div>
       `,
     },
