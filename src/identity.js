@@ -22,6 +22,7 @@ import {
   generatePrivateKeyHex,
   deriveKeypairInfo,
   parseChainUuid,
+  encodeShortUuid,
   signSecp256k1,
   signOrderedLexiconTx,
   getSignedTxMetadata,
@@ -68,13 +69,69 @@ import {
   SlxHfsCache,
   slxNodeRpc,
   slxResolveSubnetChainInfo,
+  slxGetCachedChainInfoSync,
 } from './rpc.js';
 import { slxWaitForReceipt } from './events.js';
 
 const STORAGE_KEY_WALLET = 'slx_wallet_keypair_v1';
 const STORAGE_KEY_UNIFIED_IDENTITIES = 'slx_unified_identities_v1';
+const STORAGE_KEY_MULTI_SUBNET_IDENTITIES = 'slx_multi_subnet_identities_v1';
 const STORAGE_KEY_PREFERRED_NICKNAMES = 'slx_preferred_nicknames_v1';
 const STORAGE_KEY_TX_JOURNAL = 'slx_identity_tx_journal_v1';
+const SUBNET1_KNOWN_CHAIN_UUID = '6nevvmzampnbdcs0b4mzg2w0ya';
+const SUBNET2_KNOWN_CHAIN_UUID = '56h3rajq0dv4qbw2mnwmayqzwr';
+
+export function normalizeSubnetScopeKey({ chainUuid = '', rpcUrl = '' } = {}) {
+  const rawCu = String(chainUuid || '').trim();
+  if (rawCu) {
+    try {
+      const u16 = parseChainUuid(rawCu);
+      if (u16 && u16.some((b) => b !== 0)) {
+        return encodeShortUuid(u16);
+      }
+    } catch (_) {}
+    return rawCu.toLowerCase();
+  }
+  const effRpc = String(rpcUrl || '').trim();
+  if (effRpc) {
+    const cached = slxGetCachedChainInfoSync(effRpc);
+    if (cached?.chainUuid) {
+      return normalizeSubnetScopeKey({ chainUuid: cached.chainUuid });
+    }
+    if (isSubnet2RpcUrl(effRpc)) {
+      return SUBNET2_KNOWN_CHAIN_UUID;
+    }
+    if (
+      /node[1-9]\.superlexicon\.com|192\.168\.50\.(4|91|92)\b|:8545\b|:8546\b/i.test(effRpc) &&
+      !isSubnet2RpcUrl(effRpc)
+    ) {
+      return SUBNET1_KNOWN_CHAIN_UUID;
+    }
+    return `rpc:${effRpc.toLowerCase().replace(/\/+$/, '')}`;
+  }
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const actKey = localStorage.getItem('slx_active_subnet_v1');
+      if (actKey === 'subnet2') return SUBNET2_KNOWN_CHAIN_UUID;
+      if (actKey === 'subnet1') return SUBNET1_KNOWN_CHAIN_UUID;
+      const selRaw = localStorage.getItem('slx_selected_subnet_v1');
+      if (selRaw) {
+        const parsed = JSON.parse(selRaw);
+        const sid = parsed?.chainUuid || parsed?.subnetId || '';
+        if (sid) return normalizeSubnetScopeKey({ chainUuid: sid });
+      }
+    } catch (_) {}
+  }
+  const defRpc = getDefaultNodeWsUrl();
+  if (defRpc) {
+    const cachedDef = slxGetCachedChainInfoSync(defRpc);
+    if (cachedDef?.chainUuid) {
+      return normalizeSubnetScopeKey({ chainUuid: cachedDef.chainUuid });
+    }
+    if (isSubnet2RpcUrl(defRpc)) return SUBNET2_KNOWN_CHAIN_UUID;
+  }
+  return SUBNET1_KNOWN_CHAIN_UUID;
+}
 const IDENTITY_EXECUTE_SELECTOR = bytesToHex(selectorBytes('execute(address,bytes)'), true).toLowerCase();
 
 export function decodeIdentityExecuteCalldata(dataHex) {
@@ -337,8 +394,23 @@ export function isSubnet2RpcUrl(rpcUrl) {
   );
 }
 
+const _subnetRegistryOverrides = new Map();
+const _discoveredReplicaRegCache = new Map();
+
+export function registerSubnetRegistryOverrides(scopeOrChainUuid, overrides = {}) {
+  const key = normalizeSubnetScopeKey({
+    chainUuid: overrides?.chainUuid || scopeOrChainUuid,
+    rpcUrl: overrides?.rpcUrl || '',
+  });
+  if (!key) return;
+  const prev = _subnetRegistryOverrides.get(key) || {};
+  _subnetRegistryOverrides.set(key, { ...prev, ...overrides });
+}
+
 export async function resolveSovereignRegistryContext(rpcUrl, manifest = null) {
   const isS2 = isSubnet2RpcUrl(rpcUrl);
+  const scopeKey = normalizeSubnetScopeKey({ rpcUrl });
+  const ov = _subnetRegistryOverrides.get(scopeKey) || {};
   let resolvedManifest = manifest;
   if (!resolvedManifest) {
     const manifestUrl = isS2
@@ -347,26 +419,36 @@ export async function resolveSovereignRegistryContext(rpcUrl, manifest = null) {
     resolvedManifest = (await SlxHfsCache.hydrateWithManifest(manifestUrl).catch(() => ({})))
       ?.manifest || null;
   }
+  const manifestMatchesSubnet =
+    Boolean(manifest) ||
+    (isS2 && resolvedManifest?.chainUuid === SUBNET2_KNOWN_CHAIN_UUID) ||
+    (!isS2 && (!resolvedManifest?.chainUuid || resolvedManifest?.chainUuid === SUBNET1_KNOWN_CHAIN_UUID));
+  const safeManifest = manifestMatchesSubnet ? resolvedManifest : null;
 
   let uniqueIdentityRegistry = String(
-    resolvedManifest?.uniqueIdentityRegistry ||
-      resolvedManifest?.sovereignSuperlexicon?.identityRegistry ||
+    ov.uniqueIdentityRegistry ||
+      safeManifest?.uniqueIdentityRegistry ||
+      safeManifest?.sovereignSuperlexicon?.identityRegistry ||
       ''
   ).toLowerCase();
   let sovereignCharter = String(
-    resolvedManifest?.sovereignSuperlexicon?.corporateCharter || ''
+    ov.sovereignCharter || safeManifest?.sovereignSuperlexicon?.corporateCharter || ''
   ).toLowerCase();
   let corporateIdentity = String(
-    resolvedManifest?.sovereignSuperlexicon?.corporateIdentity || ''
+    ov.corporateIdentity || safeManifest?.sovereignSuperlexicon?.corporateIdentity || ''
   ).toLowerCase();
   let founderIdentity = String(
-    resolvedManifest?.sovereignSuperlexicon?.founderIdentity || ''
+    ov.founderIdentity || safeManifest?.sovereignSuperlexicon?.founderIdentity || ''
   ).toLowerCase();
   let hfsRegistry = String(
-    resolvedManifest?.hfsRegistry ||
+    ov.hfsRegistry ||
+      safeManifest?.hfsRegistry ||
       (isS2
         ? '0x2533a70cf9f41dcfc55560f7b28b86b97fdf3ef0'
         : SUBNET1_HFS_REGISTRY_ADDRESS)
+  ).toLowerCase();
+  let hfsReplicaRegistry = String(
+    ov.hfsReplicaRegistry || safeManifest?.hfsReplicaRegistry || ''
   ).toLowerCase();
 
   // Fallback 1: embedded `<script id="vc-vault-bundle">` on standalone presentation pages
@@ -423,9 +505,39 @@ export async function resolveSovereignRegistryContext(rpcUrl, manifest = null) {
     } catch (_) {}
   }
 
+  if (
+    (!hfsReplicaRegistry || hfsReplicaRegistry === ZERO_ADDR) &&
+    hfsRegistry &&
+    hfsRegistry !== ZERO_ADDR
+  ) {
+    const cacheHit = _discoveredReplicaRegCache.get(`${scopeKey}:${hfsRegistry}`);
+    if (cacheHit && Date.now() - cacheHit.at < 30_000) {
+      hfsReplicaRegistry = cacheHit.addr;
+    } else if (rpcUrl) {
+      try {
+        const repHex = await slxNodeRpc(rpcUrl, 'eth_call', [
+          { to: hfsRegistry, data: HfsRegistryAbi.getInstancesByType('HFS_REPLICA_REGISTRY', 0, 4) },
+          'latest',
+        ]);
+        const page = decodeHfsInstancesSliceHex(repHex);
+        const activeRep = (page.items || []).filter((it) => it.status === 1);
+        const latestRep = activeRep.length ? activeRep[activeRep.length - 1].primaryAddr : '';
+        hfsReplicaRegistry = latestRep ? latestRep.toLowerCase() : '';
+        _discoveredReplicaRegCache.set(`${scopeKey}:${hfsRegistry}`, {
+          at: Date.now(),
+          addr: hfsReplicaRegistry,
+        });
+      } catch (_) {}
+    }
+  }
+
   return {
-    manifest: resolvedManifest,
+    manifest: safeManifest || resolvedManifest,
     hfsRegistry,
+    hfsReplicaRegistry:
+      /^0x[0-9a-f]{40}$/.test(hfsReplicaRegistry) && hfsReplicaRegistry !== ZERO_ADDR
+        ? hfsReplicaRegistry
+        : '',
     uniqueIdentityRegistry:
       /^0x[0-9a-f]{40}$/.test(uniqueIdentityRegistry) && uniqueIdentityRegistry !== ZERO_ADDR
         ? uniqueIdentityRegistry
@@ -744,7 +856,7 @@ async function waitReceiptsChecked(rpcUrl, hashes, { timeoutMs = 56_000, fallbac
   );
   rcpts.forEach((r, idx) => {
     const h = hashes[idx];
-    if (!r) throw new Error(`Timed out waiting for Subnet 1 confirmation (${h.slice(0, 10)}…)`);
+    if (!r) throw new Error(`Timed out waiting for subnet block confirmation (${h.slice(0, 10)}…)`);
     if (r.status !== '0x1') {
       throw new Error(`On-chain transaction reverted (${h.slice(0, 10)}…)`);
     }
@@ -753,19 +865,59 @@ async function waitReceiptsChecked(rpcUrl, hashes, { timeoutMs = 56_000, fallbac
 }
 
 export class SlxWalletManager {
-  constructor({ privateKey = null } = {}) {
+  constructor({ privateKey = null, activeSubnet = null } = {}) {
     this.nonces = new Map();
     this.txHistory = [];
     this.listeners = new Set();
     this._pendingRegistrySeals = new Map();
     this._verifyInFlight = new Map();
     this._verifiedCache = new Map();
+    this._activeSubnetContext = {
+      chainUuid: String(activeSubnet?.chainUuid || '').trim(),
+      rpcUrl: String(activeSubnet?.rpcUrl || '').trim(),
+    };
     this.lastClearedIdentityNotice = null;
     this.keypair = privateKey
       ? { ...deriveKeypairInfo(privateKey), source: 'imported' }
       : this._loadOrCreate();
     this._receiptTrackers = new Set();
     this.txHistory = this._loadTxJournal(this.keypair.address);
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      this._onSubnetChanged = (ev) => {
+        const prof = ev?.detail || {};
+        this.setActiveSubnetContext({
+          chainUuid: prof.chainUuid || '',
+          rpcUrl: prof.rpcUrl || '',
+        });
+      };
+      window.addEventListener('slx:subnet-changed', this._onSubnetChanged);
+    }
+  }
+
+  setActiveSubnetContext({ chainUuid = '', rpcUrl = '' } = {}) {
+    const prevScope = this.getActiveSubnetScope();
+    this._activeSubnetContext = {
+      chainUuid: String(chainUuid || '').trim(),
+      rpcUrl: String(rpcUrl || '').trim(),
+    };
+    const nextScope = this.getActiveSubnetScope();
+    if (prevScope !== nextScope) {
+      this._emit();
+    }
+    return nextScope;
+  }
+
+  getActiveSubnetScope(opts = {}) {
+    if (opts && (opts.chainUuid || opts.rpcUrl)) {
+      return normalizeSubnetScopeKey({
+        chainUuid: opts.chainUuid || '',
+        rpcUrl: opts.rpcUrl || '',
+      });
+    }
+    if (this._activeSubnetContext.chainUuid || this._activeSubnetContext.rpcUrl) {
+      return normalizeSubnetScopeKey(this._activeSubnetContext);
+    }
+    return normalizeSubnetScopeKey();
   }
 
   async awaitRegistrySeal(
@@ -774,16 +926,26 @@ export class SlxWalletManager {
   ) {
     const low = String(identityAddr || '').toLowerCase();
     if (!low || low === '0x' + '00'.repeat(20)) return false;
+    const scopeKey = normalizeSubnetScopeKey({ rpcUrl });
+    const sealKey = `${scopeKey}:${low}`;
 
-    const existingPending = this._pendingRegistrySeals.get(low);
+    const existingPending = this._pendingRegistrySeals.get(sealKey);
     if (existingPending) {
       await existingPending.catch(() => false);
     }
 
-    const resolvedManifest = manifest || (await SlxHfsCache.hydrateWithManifest()).manifest;
+    const sovCtx = await resolveSovereignRegistryContext(rpcUrl, manifest);
+    const resolvedManifest = sovCtx.manifest;
     const inst = resolvedManifest?.institutional;
     const authCodeHash = resolvedManifest?.codeHashes?.authorization;
     if (!inst?.registry) return true;
+
+    const regCode = await slxNodeRpc(rpcUrl, 'eth_getCode', [inst.registry, 'latest']).catch(
+      () => '0x'
+    );
+    if (!regCode || regCode === '0x' || regCode === '0x0' || regCode.length <= 4) {
+      return true;
+    }
 
     const isSealedOnChain = async () => {
       const raw = await slxNodeRpc(rpcUrl, 'eth_call', [
@@ -799,10 +961,10 @@ export class SlxWalletManager {
 
     const chk = await checkIdentityDeployedOnChain(rpcUrl, low);
     if (!chk.reachable) {
-      throw new Error(`Cannot reach Subnet 1 RPC (${rpcUrl}) to verify Identity HFS.`);
+      throw new Error(`Cannot reach subnet RPC (${rpcUrl}) to verify Identity HFS.`);
     }
     if (!chk.deployed) {
-      const curRec = this.getIdentityRecord();
+      const curRec = this.getIdentityRecord(this.keypair.address, { rpcUrl });
       if (curRec?.identityAddr && String(curRec.identityAddr).toLowerCase() === low) {
         await this.resolveVerifiedIdentity(rpcUrl, { force: true }).catch(() => null);
       }
@@ -841,16 +1003,29 @@ export class SlxWalletManager {
     } = {}
   ) {
     const low = String(identityAddr || '').toLowerCase();
-    const inflight = this._pendingRegistrySeals.get(low);
+    const scopeKey = normalizeSubnetScopeKey({ rpcUrl });
+    const sealKey = `${scopeKey}:${low}`;
+    const inflight = this._pendingRegistrySeals.get(sealKey);
     if (inflight) return inflight;
 
     const ZERO_LB = '0x' + '00'.repeat(32);
     const sealPromise = (async () => {
-      const resolvedManifest = manifest || (await SlxHfsCache.hydrateWithManifest()).manifest;
+      const [chainInfo, sovCtx] = await Promise.all([
+        slxResolveSubnetChainInfo(rpcUrl),
+        resolveSovereignRegistryContext(rpcUrl, manifest),
+      ]);
+      const resolvedManifest = sovCtx.manifest;
       const inst = resolvedManifest?.institutional;
       const authCodeHash = resolvedManifest?.codeHashes?.authorization;
       if (!inst?.registry || !inst?.keeperPriv || !inst?.keeperIdentity || !authCodeHash) {
         return false;
+      }
+
+      const regCode = await slxNodeRpc(rpcUrl, 'eth_getCode', [inst.registry, 'latest']).catch(
+        () => '0x'
+      );
+      if (!regCode || regCode === '0x' || regCode === '0x0' || regCode.length <= 4) {
+        return true;
       }
 
       const checkSealed = async () => {
@@ -904,6 +1079,7 @@ export class SlxWalletManager {
               to: null,
               data: authCodeHash,
               gasLimit: 4_000_000n,
+              chainId: chainInfo.u53ChainId,
               extraTargets: [authAddr],
               lowerBoundHashHex: prevLb,
             });
@@ -926,6 +1102,7 @@ export class SlxWalletManager {
               ['uint64', 100],
             ]),
             gasLimit: 4_800_000n,
+            chainId: chainInfo.u53ChainId,
             extraTargets: targets,
             lowerBoundHashHex: prevLb,
           });
@@ -939,6 +1116,7 @@ export class SlxWalletManager {
             to: inst.keeperIdentity,
             data: encodeAbi('approveAndFinalizeAuth(address)', [['address', authAddr]]),
             gasLimit: 4_800_000n,
+            chainId: chainInfo.u53ChainId,
             extraTargets: targets,
             lowerBoundHashHex: prevLb,
           });
@@ -959,6 +1137,7 @@ export class SlxWalletManager {
               ['bytes', hexToBytes(regInner)],
             ]),
             gasLimit: 5_200_000n,
+            chainId: chainInfo.u53ChainId,
             extraTargets: targets,
             lowerBoundHashHex: prevLb,
           });
@@ -1006,10 +1185,10 @@ export class SlxWalletManager {
       }
       return await checkSealed().catch(() => false);
     })().finally(() => {
-      this._pendingRegistrySeals.delete(low);
+      this._pendingRegistrySeals.delete(sealKey);
     });
 
-    this._pendingRegistrySeals.set(low, sealPromise);
+    this._pendingRegistrySeals.set(sealKey, sealPromise);
     return sealPromise;
   }
 
@@ -1045,25 +1224,58 @@ export class SlxWalletManager {
     }
   }
 
-  _loadIdentityMap() {
+  _loadMultiSubnetIdentityMap() {
     if (typeof localStorage === 'undefined') {
-      return this._memIdentityMap || {};
+      return this._memMultiIdentityMap || {};
     }
     try {
-      const raw = localStorage.getItem(STORAGE_KEY_UNIFIED_IDENTITIES);
-      return raw ? JSON.parse(raw) : {};
-    } catch (_) {
-      return {};
+      const multiRaw = localStorage.getItem(STORAGE_KEY_MULTI_SUBNET_IDENTITIES);
+      if (multiRaw) {
+        const parsed = JSON.parse(multiRaw);
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+      // Transparent one-time migration from legacy flat `slx_unified_identities_v1` into Subnet 1 scope
+      const legacyRaw = localStorage.getItem(STORAGE_KEY_UNIFIED_IDENTITIES);
+      if (legacyRaw) {
+        const legacyMap = JSON.parse(legacyRaw);
+        if (legacyMap && typeof legacyMap === 'object' && Object.keys(legacyMap).length > 0) {
+          const migrated = { [SUBNET1_KNOWN_CHAIN_UUID]: {} };
+          for (const [eoaLow, rec] of Object.entries(legacyMap)) {
+            if (rec && typeof rec === 'object') {
+              migrated[SUBNET1_KNOWN_CHAIN_UUID][eoaLow.toLowerCase()] = {
+                ...rec,
+                chainUuid: rec.chainUuid || SUBNET1_KNOWN_CHAIN_UUID,
+              };
+            }
+          }
+          localStorage.setItem(STORAGE_KEY_MULTI_SUBNET_IDENTITIES, JSON.stringify(migrated));
+          return migrated;
+        }
+      }
+    } catch (_) {}
+    return {};
+  }
+
+  _saveMultiSubnetIdentityMap(multiMap) {
+    this._memMultiIdentityMap = multiMap;
+    if (typeof localStorage !== 'undefined') {
+      try {
+        localStorage.setItem(STORAGE_KEY_MULTI_SUBNET_IDENTITIES, JSON.stringify(multiMap));
+      } catch (_) {}
     }
   }
 
-  _saveIdentityMap(map) {
-    this._memIdentityMap = map;
-    if (typeof localStorage !== 'undefined') {
-      try {
-        localStorage.setItem(STORAGE_KEY_UNIFIED_IDENTITIES, JSON.stringify(map));
-      } catch (_) {}
-    }
+  _loadIdentityMap(opts = {}) {
+    const scope = this.getActiveSubnetScope(opts);
+    const multiMap = this._loadMultiSubnetIdentityMap();
+    return multiMap[scope] || {};
+  }
+
+  _saveIdentityMap(map, opts = {}) {
+    const scope = this.getActiveSubnetScope(opts);
+    const multiMap = this._loadMultiSubnetIdentityMap();
+    multiMap[scope] = map || {};
+    this._saveMultiSubnetIdentityMap(multiMap);
   }
 
   _loadPreferredNicknameMap() {
@@ -1087,10 +1299,14 @@ export class SlxWalletManager {
     }
   }
 
-  getPreferredNickname(eoaAddr = this.keypair.address) {
+  getPreferredNickname(eoaAddr = this.keypair.address, opts = {}) {
     const k = String(eoaAddr || '').toLowerCase();
-    const rec = this.getIdentityRecord(k);
+    const rec = this.getIdentityRecord(k, opts);
     if (rec?.nickname) return rec.nickname;
+    const allRecs = this.getAllSubnetIdentities(k);
+    for (const otherRec of Object.values(allRecs)) {
+      if (otherRec?.nickname) return otherRec.nickname;
+    }
     const map = this._loadPreferredNicknameMap();
     return map[k] || '';
   }
@@ -1104,15 +1320,13 @@ export class SlxWalletManager {
     this._savePreferredNicknameMap(map);
   }
 
-  getIdentityRecord(eoaAddr = this.keypair.address) {
-    const map = this._loadIdentityMap();
-    const k = String(eoaAddr || '').toLowerCase();
-    const raw = map[k];
+  _hydrateIdentityRecord(raw, eoaLow, scope) {
     if (!raw) return null;
-    const priv = k === this.keypair.address.toLowerCase() ? this.keypair.privateKey : '';
+    const priv = eoaLow === this.keypair.address.toLowerCase() ? this.keypair.privateKey : '';
     const idAddr = raw.identityAddr || '';
     return {
       ...raw,
+      chainUuid: raw.chainUuid || scope,
       fullName: raw.fullNameEnc
         ? openIdentityProfileField(raw.fullNameEnc, priv, idAddr)
         : String(raw.fullName || ''),
@@ -1125,8 +1339,35 @@ export class SlxWalletManager {
     };
   }
 
-  saveIdentityRecord(record, eoaAddr = this.keypair.address) {
-    const map = this._loadIdentityMap();
+  getIdentityRecord(eoaAddr = this.keypair.address, opts = {}) {
+    const scope = this.getActiveSubnetScope(opts);
+    const multiMap = this._loadMultiSubnetIdentityMap();
+    const k = String(eoaAddr || '').toLowerCase();
+    const raw = multiMap[scope]?.[k];
+    return this._hydrateIdentityRecord(raw, k, scope);
+  }
+
+  getAllSubnetIdentities(eoaAddr = this.keypair.address) {
+    const multiMap = this._loadMultiSubnetIdentityMap();
+    const k = String(eoaAddr || '').toLowerCase();
+    const out = {};
+    for (const [scope, subMap] of Object.entries(multiMap)) {
+      const raw = subMap?.[k];
+      if (raw?.identityAddr) {
+        out[scope] = this._hydrateIdentityRecord(raw, k, scope);
+      }
+    }
+    return out;
+  }
+
+  saveIdentityRecord(record, eoaAddr = this.keypair.address, opts = {}) {
+    const scope = this.getActiveSubnetScope({
+      chainUuid: opts?.chainUuid || record?.chainUuid || '',
+      rpcUrl: opts?.rpcUrl || '',
+    });
+    const multiMap = this._loadMultiSubnetIdentityMap();
+    if (!multiMap[scope]) multiMap[scope] = {};
+    const map = multiMap[scope];
     const k = String(eoaAddr || '').toLowerCase();
     const prev = map[k] || {};
     const idAddr = record.identityAddr || prev.identityAddr || '';
@@ -1152,10 +1393,13 @@ export class SlxWalletManager {
         : String(prev.shippingAddress || '');
 
     map[k] = {
+      chainUuid: scope,
       identityAddr: idAddr,
       nickname: record.nickname ?? prev.nickname ?? '',
       handle: record.handle || record.nickname || prev.handle || '',
       registryAddr: record.registryAddr ?? prev.registryAddr ?? '',
+      passkeyCustody: Boolean(record.passkeyCustody ?? prev.passkeyCustody ?? false),
+      passkeyLabel: record.passkeyLabel ?? prev.passkeyLabel ?? undefined,
       fullNameEnc: priv && idAddr ? sealIdentityProfileField(fullName, priv, idAddr, 'name') : '',
       billingAddressEnc: priv && idAddr ? sealIdentityProfileField(billingAddress, priv, idAddr, 'bill') : '',
       shippingAddressEnc: priv && idAddr ? sealIdentityProfileField(shippingAddress, priv, idAddr, 'ship') : '',
@@ -1164,49 +1408,85 @@ export class SlxWalletManager {
           ? computeIdentityProfileCommitment({ fullName, billingAddress, shippingAddress })
           : '',
     };
-    this._saveIdentityMap(map);
+    this._saveMultiSubnetIdentityMap(multiMap);
     if (map[k].nickname) {
       this.setPreferredNickname(map[k].nickname, k);
     }
-    this._verifiedCache.clear();
+    this._verifiedCache.delete(`${k}:${scope}`);
     this.lastClearedIdentityNotice = null;
     if (idAddr && map[k].nickname) {
       _writeSharedIdentityLabel(idAddr, `${map[k].nickname} · ${truncAddr4(k)}`);
     }
     this._emit();
-    return this.getIdentityRecord(k);
+    return this.getIdentityRecord(k, { chainUuid: scope });
   }
 
-  clearIdentityRecord(eoaAddr = this.keypair.address) {
-    const map = this._loadIdentityMap();
+  clearIdentityRecord(eoaAddr = this.keypair.address, opts = {}) {
+    const scope = this.getActiveSubnetScope(opts);
+    const multiMap = this._loadMultiSubnetIdentityMap();
     const k = String(eoaAddr || '').toLowerCase();
-    const prev = map[k];
+    const prev = multiMap[scope]?.[k];
     if (prev?.nickname) {
       this.setPreferredNickname(prev.nickname, k);
     }
-    delete map[k];
-    this._saveIdentityMap(map);
-    this._verifiedCache.clear();
+    if (multiMap[scope]) {
+      delete multiMap[scope][k];
+      this._saveMultiSubnetIdentityMap(multiMap);
+    }
+    this._verifiedCache.delete(`${k}:${scope}`);
     this._emit();
   }
 
-  async resolveVerifiedIdentity(rpcUrl = getDefaultNodeWsUrl(), { force = false } = {}) {
+  async resolveVerifiedIdentity(
+    rpcUrl = getDefaultNodeWsUrl(),
+    { force = false, chainUuid = '' } = {}
+  ) {
     const eoa = this.keypair.address.toLowerCase();
-    const cacheKey = `${eoa}:${String(rpcUrl || '').toLowerCase()}`;
+    const prelimScope = normalizeSubnetScopeKey({ chainUuid, rpcUrl });
+    const prelimCacheKey = `${eoa}:${prelimScope}`;
 
     if (!force) {
-      const memo = this._verifiedCache.get(cacheKey);
+      const memo = this._verifiedCache.get(prelimCacheKey);
       if (memo && Date.now() - memo.at < IDENTITY_VERIFY_TTL_MS) {
         return memo.record;
       }
     }
 
-    if (this._verifyInFlight.has(cacheKey)) {
-      return this._verifyInFlight.get(cacheKey);
+    const inFlightKey = `${eoa}:${String(rpcUrl || prelimScope).toLowerCase()}`;
+    if (this._verifyInFlight.has(inFlightKey)) {
+      return this._verifyInFlight.get(inFlightKey);
     }
 
     const task = (async () => {
-      const rec = this.getIdentityRecord(eoa);
+      let resolvedChainUuid = chainUuid;
+      if (!resolvedChainUuid && rpcUrl) {
+        const chainInfo = await slxResolveSubnetChainInfo(rpcUrl).catch(() => null);
+        if (chainInfo?.chainUuid) {
+          resolvedChainUuid = chainInfo.chainUuid;
+        }
+      }
+      const scope = normalizeSubnetScopeKey({ chainUuid: resolvedChainUuid, rpcUrl });
+      const cacheKey = `${eoa}:${scope}`;
+
+      // Upgrade any temporary `rpc:...` entry to canonical `chainUuid` once resolved
+      if (prelimScope.startsWith('rpc:') && scope !== prelimScope) {
+        const multiMap = this._loadMultiSubnetIdentityMap();
+        if (multiMap[prelimScope]?.[eoa] && !multiMap[scope]?.[eoa]) {
+          if (!multiMap[scope]) multiMap[scope] = {};
+          multiMap[scope][eoa] = { ...multiMap[prelimScope][eoa], chainUuid: scope };
+          delete multiMap[prelimScope][eoa];
+          this._saveMultiSubnetIdentityMap(multiMap);
+        }
+      }
+
+      if (!force && cacheKey !== prelimCacheKey) {
+        const memo = this._verifiedCache.get(cacheKey);
+        if (memo && Date.now() - memo.at < IDENTITY_VERIFY_TTL_MS) {
+          return memo.record;
+        }
+      }
+
+      const rec = this.getIdentityRecord(eoa, { chainUuid: scope, rpcUrl });
       if (rec && rec.identityAddr) {
         const chk = await checkIdentityDeployedOnChain(rpcUrl, rec.identityAddr);
         if (!chk.reachable) {
@@ -1249,27 +1529,31 @@ export class SlxWalletManager {
             ? this.saveIdentityRecord(
                 {
                   ...rec,
+                  chainUuid: scope,
                   nickname: liveNick || rec.nickname,
                   fullName: nextFullName,
                   billingAddress: nextBilling,
                   shippingAddress: nextShipping,
                 },
-                eoa
+                eoa,
+                { chainUuid: scope, rpcUrl }
               )
             : rec;
           this._verifiedCache.set(cacheKey, { at: Date.now(), record: verifiedRec });
           return verifiedRec;
         }
 
-        // Cached Identity HFS is NOT deployed on this blockchain (e.g. after chain reset) or owner mismatched:
+        // Cached Identity HFS is NOT deployed on THIS subnet (e.g. after subnet reset) or owner mismatched:
+        // Clear ONLY this subnet's entry — NEVER wipe identities cached for other subnets!
         this.lastClearedIdentityNotice = {
+          chainUuid: scope,
           identityAddr: rec.identityAddr,
           nickname: rec.nickname || '',
         };
-        this.clearIdentityRecord(eoa);
+        this.clearIdentityRecord(eoa, { chainUuid: scope, rpcUrl });
       }
 
-      // Probe deterministic CREATE slots (`nonce = 0..3`) if this EOA already transacted on the current chain
+      // Probe deterministic CREATE slots (`nonce = 0..3`) if this EOA already transacted on the current subnet
       // (recovers an already-deployed Identity HFS across tabs/browsers or after a cache reset!)
       try {
         const txCountHex = await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [eoa, 'latest']);
@@ -1292,10 +1576,11 @@ export class SlxWalletManager {
             );
             const foundNick =
               foundProf.nickname ||
-              this.getPreferredNickname(eoa) ||
+              this.getPreferredNickname(eoa, { chainUuid: scope, rpcUrl }) ||
               `Capt_${truncAddr4(eoa)}`;
             const recovered = this.saveIdentityRecord(
               {
+                chainUuid: scope,
                 identityAddr: foundAddr,
                 nickname: foundNick,
                 handle: foundNick,
@@ -1303,7 +1588,8 @@ export class SlxWalletManager {
                 billingAddress: foundProf.billingAddress || '',
                 shippingAddress: foundProf.shippingAddress || '',
               },
-              eoa
+              eoa,
+              { chainUuid: scope, rpcUrl }
             );
             this._verifiedCache.set(cacheKey, { at: Date.now(), record: recovered });
             return recovered;
@@ -1311,8 +1597,8 @@ export class SlxWalletManager {
         }
 
         // Also check manifest actor registry (for genesis/institutional identities deployed via factory/operator)
-        const { manifest } = await SlxHfsCache.hydrateWithManifest();
-        const manifestActor = (manifest?.institutional?.actors || []).find(
+        const sovCtx = await resolveSovereignRegistryContext(rpcUrl);
+        const manifestActor = (sovCtx.manifest?.institutional?.actors || []).find(
           (a) => String(a.eoa || '').toLowerCase() === eoa && a.identityAddr
         );
         if (manifestActor?.identityAddr) {
@@ -1323,6 +1609,7 @@ export class SlxWalletManager {
             const mNick = mProf.nickname || manifestActor.name || `Capt_${truncAddr4(eoa)}`;
             const recovered = this.saveIdentityRecord(
               {
+                chainUuid: scope,
                 identityAddr: mAddr,
                 nickname: mNick,
                 handle: manifestActor.handle || mNick,
@@ -1330,7 +1617,8 @@ export class SlxWalletManager {
                 billingAddress: mProf.billingAddress || '',
                 shippingAddress: mProf.shippingAddress || '',
               },
-              eoa
+              eoa,
+              { chainUuid: scope, rpcUrl }
             );
             this._verifiedCache.set(cacheKey, { at: Date.now(), record: recovered });
             return recovered;
@@ -1341,10 +1629,10 @@ export class SlxWalletManager {
       this._verifiedCache.set(cacheKey, { at: Date.now(), record: null });
       return null;
     })().finally(() => {
-      this._verifyInFlight.delete(cacheKey);
+      this._verifyInFlight.delete(inFlightKey);
     });
 
-    this._verifyInFlight.set(cacheKey, task);
+    this._verifyInFlight.set(inFlightKey, task);
     return task;
   }
 
@@ -1377,16 +1665,20 @@ export class SlxWalletManager {
 
     emitStatus(`Preparing "${nickname}" Identity deployment…`, {
       pct: 14,
-      sub: 'Loading Subnet 1 WASM code hashes & account nonce',
+      sub: 'Loading subnet WASM code hashes & account nonce',
     });
 
-    const sovCtx = await resolveSovereignRegistryContext(rpcUrl, manifest);
+    const [chainInfo, sovCtx] = await Promise.all([
+      slxResolveSubnetChainInfo(rpcUrl),
+      resolveSovereignRegistryContext(rpcUrl, manifest),
+    ]);
     const resolvedManifest = sovCtx.manifest;
     const idCodeHash = resolvedManifest?.codeHashes?.identity || IDENTITY_V9_CODE_HASH;
     const authCodeHash = resolvedManifest?.codeHashes?.authorization || AUTHORIZATION_V2_CODE_HASH;
     const inst = resolvedManifest?.institutional;
     const uniqueIdReg = sovCtx.uniqueIdentityRegistry;
     const isV5CodeHash = Boolean(idCodeHash);
+    const subnetChainId = chainInfo.u53ChainId;
 
     if (uniqueIdReg) {
       const nickChk = await checkNicknameAvailabilityOnChain(rpcUrl, nickname, {
@@ -1412,16 +1704,21 @@ export class SlxWalletManager {
         .slice(0, 20) || 'user';
     const handle = `${slug}.${truncAddr4(myEoa)}`;
 
-    const canRegisterInst = Boolean(
+    let canRegisterInst = Boolean(
       inst?.registry && inst?.keeperPriv && inst?.keeperIdentity && authCodeHash
     );
+    if (canRegisterInst && chainInfo.chainUuid !== SUBNET1_KNOWN_CHAIN_UUID) {
+      const instCode = await slxNodeRpc(rpcUrl, 'eth_getCode', [inst.registry, 'latest']).catch(
+        () => '0x'
+      );
+      canRegisterInst = Boolean(instCode && instCode !== '0x' && instCode !== '0x0' && instCode.length > 4);
+    }
 
-    // 1. Fetch user's uncontended nonce and precompute deterministic CREATE addresses!
+    // 1. Fetch user's uncontended nonce on target subnet and precompute deterministic CREATE addresses!
     const myNonce0 = BigInt(
       await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest'])
     );
     const newIdAddr = computeCreateAddress(myEoa, myNonce0);
-    const regAuthAddr = canRegisterInst ? computeCreateAddress(myEoa, myNonce0 + 2n) : '';
 
     emitStatus(`Signing 1-block Identity pipeline (${shortHex(newIdAddr)})…`, {
       pct: 38,
@@ -1431,13 +1728,14 @@ export class SlxWalletManager {
 
     const ZERO_LB = '0x' + '00'.repeat(32);
 
-    // 2. User EOA (0% background contention!) deploys Identity + initializes Nickname & Profile (+ Auth HFS) in ONE block!
+    // 2. User EOA deploys Identity + initializes Nickname & Profile (+ Auth HFS) in ONE block on target subnet!
     const idInstSigned = signOrderedLexiconTx({
       privateKey: myPriv,
       nonce: myNonce0,
       to: null,
       data: idCodeHash,
       gasLimit: 4_000_000n,
+      chainId: subnetChainId,
       extraTargets: [newIdAddr],
       lowerBoundHashHex: ZERO_LB,
     });
@@ -1482,6 +1780,7 @@ export class SlxWalletManager {
       to: newIdAddr,
       data: initCd,
       gasLimit: 5_200_000n,
+      chainId: subnetChainId,
       extraTargets: [newIdAddr],
       lowerBoundHashHex: idInstSigned.txHash,
     });
@@ -1499,6 +1798,7 @@ export class SlxWalletManager {
         to: newIdAddr,
         data: kemCd,
         gasLimit: 4_500_000n,
+        chainId: subnetChainId,
         extraTargets: [newIdAddr],
         lowerBoundHashHex: prevUserTxHash,
       });
@@ -1518,6 +1818,7 @@ export class SlxWalletManager {
         to: newIdAddr,
         data: selfRegCd,
         gasLimit: 5_000_000n,
+        chainId: subnetChainId,
         extraTargets: [newIdAddr, uniqueIdReg],
         lowerBoundHashHex: prevUserTxHash,
       });
@@ -1534,6 +1835,7 @@ export class SlxWalletManager {
         to: null,
         data: authCodeHash,
         gasLimit: 4_000_000n,
+        chainId: subnetChainId,
         extraTargets: [dynRegAuthAddr],
         lowerBoundHashHex: prevUserTxHash,
       });
@@ -1562,6 +1864,7 @@ export class SlxWalletManager {
         to: newIdAddr,
         data: profAssocCd,
         gasLimit: 4_500_000n,
+        chainId: subnetChainId,
         extraTargets: [newIdAddr, PROFILE_VAULT_HFS_SENTINEL],
         lowerBoundHashHex: prevUserTxHash,
       });
@@ -1569,7 +1872,7 @@ export class SlxWalletManager {
       profileSealTxInfo = { signed: profAssocSigned, dataHex: profAssocCd };
     }
 
-    emitStatus(`Broadcasting "${nickname}" (${shortHex(newIdAddr)}) to Subnet 1…`, {
+    emitStatus(`Broadcasting "${nickname}" (${shortHex(newIdAddr)}) to subnet…`, {
       pct: 60,
       identityAddr: newIdAddr,
       sub: `Submitting ${userRawTxs.length} atomic zero-gas HFS transactions in 1 block round`,
@@ -1613,7 +1916,7 @@ export class SlxWalletManager {
       });
     }
 
-    emitStatus(`Confirming "${nickname}" (${shortHex(newIdAddr)}) in next Subnet 1 block…`, {
+    emitStatus(`Confirming "${nickname}" (${shortHex(newIdAddr)}) in next block…`, {
       pct: 76,
       awaitingBlock: true,
       identityAddr: newIdAddr,
@@ -1649,24 +1952,26 @@ export class SlxWalletManager {
       }
     }
 
-    emitStatus(`✓ Identity "${nickname}" (${shortHex(confirmedAddr)}) Live on Subnet 1!`, {
+    emitStatus(`✓ Identity "${nickname}" (${shortHex(confirmedAddr)}) Live!`, {
       pct: 100,
       done: true,
       identityAddr: confirmedAddr,
-      sub: `Unified HFS Identity ready across all SuperLexicon apps`,
+      sub: `Unified HFS Identity anchored to subnet ${chainInfo.chainUuid}`,
     });
 
     return this.saveIdentityRecord(
       {
+        chainUuid: chainInfo.chainUuid,
         identityAddr: confirmedAddr,
         nickname,
         handle,
-        registryAddr: inst?.registry || '',
+        registryAddr: uniqueIdReg || (canRegisterInst ? inst?.registry || '' : ''),
         fullName: cleanFullName,
         billingAddress: cleanBilling,
         shippingAddress: cleanShipping,
       },
-      myEoa
+      myEoa,
+      { chainUuid: chainInfo.chainUuid, rpcUrl }
     );
   }
 
@@ -1731,16 +2036,17 @@ export class SlxWalletManager {
     const myPriv = this.keypair.privateKey;
     const idAddr = rec.identityAddr.toLowerCase();
 
-    let idVersion = 0;
-    try {
-      const verHex = await slxNodeRpc(rpcUrl, 'eth_call', [
+    const [chainInfo, verHex, txCntHex] = await Promise.all([
+      slxResolveSubnetChainInfo(rpcUrl),
+      slxNodeRpc(rpcUrl, 'eth_call', [
         { to: idAddr, data: bytesToHex(selectorBytes('identityVersion()')) },
         'latest',
-      ]);
-      idVersion = decodeUintWord(verHex);
-    } catch (_) {}
-
-    const baseNonce = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
+      ]).catch(() => '0x0'),
+      slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']),
+    ]);
+    const idVersion = decodeUintWord(verHex);
+    const subnetChainId = chainInfo.u53ChainId;
+    const baseNonce = BigInt(txCntHex);
     const ZERO_LB = '0x' + '00'.repeat(32);
 
     const piiTouched =
@@ -1785,6 +2091,7 @@ export class SlxWalletManager {
         to: idAddr,
         data: cd,
         gasLimit: 5_000_000n,
+        chainId: subnetChainId,
         extraTargets: [idAddr],
         lowerBoundHashHex: ZERO_LB,
       });
@@ -1802,6 +2109,7 @@ export class SlxWalletManager {
           to: idAddr,
           data: cdNick,
           gasLimit: 4_000_000n,
+          chainId: subnetChainId,
           extraTargets: [idAddr],
           lowerBoundHashHex: prevHash,
         });
@@ -1830,6 +2138,7 @@ export class SlxWalletManager {
           to: idAddr,
           data: cdAssoc,
           gasLimit: 4_500_000n,
+          chainId: subnetChainId,
           extraTargets: [idAddr, PROFILE_VAULT_HFS_SENTINEL],
           lowerBoundHashHex: prevHash,
         });
@@ -1856,6 +2165,7 @@ export class SlxWalletManager {
         to: idAddr,
         data: syncCd,
         gasLimit: 5_000_000n,
+        chainId: subnetChainId,
         extraTargets: [idAddr, uniqueIdReg],
         lowerBoundHashHex: prevBatchHash,
       });
@@ -1887,7 +2197,7 @@ export class SlxWalletManager {
         });
       }
       await waitReceiptsChecked(rpcUrl, hashes);
-      _invalidateIdentityAssocCache(idAddr);
+      _invalidateIdentityAssocCache(idAddr, rpcUrl);
     }
 
     emitStatus(`✓ Identity HFS profile updated (${shortHex(idAddr)})!`, {
@@ -1899,22 +2209,25 @@ export class SlxWalletManager {
     return this.saveIdentityRecord(
       {
         ...rec,
+        chainUuid: chainInfo.chainUuid,
         nickname: nextNick,
         fullName: nextFullName,
         billingAddress: nextBilling,
         shippingAddress: nextShipping,
       },
-      myEoa
+      myEoa,
+      { chainUuid: chainInfo.chainUuid, rpcUrl }
     );
   }
 
   /**
-   * 1-Block Seedless WebAuthn Passkey Onboarding (`Identity` v7):
-   *  1. Generates a fresh `nonce = 0` `SessionDelegate` EOA + independent `32B` `e2eeMasterKey` in RAM.
-   *  2. Pre-computes deterministic `newIdAddr = CREATE(sessionEoa, 0)` BEFORE prompting WebAuthn so
+   * 1-Block Seedless WebAuthn Passkey Onboarding (`Identity` v7+):
+   *  1. Reuses the unified wallet `SessionDelegate` keypair across subnets (or generates one if absent)
+   *     so deploying on Subnet B never invalidates the user's session key on Subnet A.
+   *  2. Pre-computes deterministic `newIdAddr = CREATE(sessionEoa, baseNonce)` BEFORE prompting WebAuthn so
    *     `user.id` (`userHandle`) embeds `newIdAddr` in a single FaceID / TouchID / Fingerprint scan.
    *  3. Seals `60B` `AES-256-GCM(PRF, e2eeMasterKey)` immediately if `create()` returned `PRF`.
-   *  4. Broadcasts `[instantiate Identity, initializeWithPasskey, instantiate Auth]` in 1 block at `$0.00` gas!
+   *  4. Broadcasts `[instantiate Identity, initializeWithPasskey, ...]` in 1 block at `$0.00` gas!
    */
   async deploySeedlessPasskeyIdentity(
     rawNickname,
@@ -1929,6 +2242,7 @@ export class SlxWalletManager {
       attachmentMode = 'platform',
       modalityTagOverride = null,
       deviceLabelOverride = '',
+      forceFreshSessionKey = false,
     } = {}
   ) {
     const nickname = String(rawNickname || '').trim().slice(0, 24);
@@ -1945,12 +2259,16 @@ export class SlxWalletManager {
       }
     };
 
-    const sovCtx = await resolveSovereignRegistryContext(rpcUrl, manifest);
+    const [chainInfo, sovCtx] = await Promise.all([
+      slxResolveSubnetChainInfo(rpcUrl),
+      resolveSovereignRegistryContext(rpcUrl, manifest),
+    ]);
     const resolvedManifest = sovCtx.manifest;
     const idCodeHash = resolvedManifest?.codeHashes?.identity || IDENTITY_V9_CODE_HASH;
     const authCodeHash = resolvedManifest?.codeHashes?.authorization || AUTHORIZATION_V2_CODE_HASH;
     const inst = resolvedManifest?.institutional;
     const uniqueIdReg = sovCtx.uniqueIdentityRegistry;
+    const subnetChainId = chainInfo.u53ChainId;
 
     if (uniqueIdReg) {
       const nickChk = await checkNicknameAvailabilityOnChain(rpcUrl, nickname, {
@@ -1966,15 +2284,24 @@ export class SlxWalletManager {
       }
     }
 
-    // Fresh uncontended `nonce = 0` SessionDelegate EOA
-    const sessPriv = generatePrivateKeyHex();
+    // Reuse unified SessionDelegate EOA across subnets (never overwrite active keypair unless requested!)
+    const reusingUnifiedKey = Boolean(!forceFreshSessionKey && this.keypair?.privateKey);
+    const sessPriv = reusingUnifiedKey ? this.keypair.privateKey : generatePrivateKeyHex();
     const sessKp = deriveKeypairInfo(sessPriv);
     const sessEoa = sessKp.address;
-    const newIdAddr = computeCreateAddress(sessEoa, 0n).toLowerCase();
-    const canRegisterInst = Boolean(
+    const baseNonce = BigInt(
+      await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [sessEoa, 'latest'])
+    );
+    const newIdAddr = computeCreateAddress(sessEoa, baseNonce).toLowerCase();
+    let canRegisterInst = Boolean(
       inst?.registry && inst?.keeperPriv && inst?.keeperIdentity && authCodeHash
     );
-    const regAuthAddr = canRegisterInst ? computeCreateAddress(sessEoa, 2n) : '';
+    if (canRegisterInst && chainInfo.chainUuid !== SUBNET1_KNOWN_CHAIN_UUID) {
+      const instCode = await slxNodeRpc(rpcUrl, 'eth_getCode', [inst.registry, 'latest']).catch(
+        () => '0x'
+      );
+      canRegisterInst = Boolean(instCode && instCode !== '0x' && instCode !== '0x0' && instCode.length > 4);
+    }
 
     const slug =
       nickname
@@ -2000,14 +2327,15 @@ export class SlxWalletManager {
       attachmentMode,
     });
 
-    // Generate independent 32-byte E2EE Master Key (zero custody power; shared across paired devices)
-    const e2eeMasterPrivHex = generatePrivateKeyHex();
+    // Reuse existing paired E2EE Master Key if newIdAddr matches another subnet's deterministic CREATE(eoa,0), or generate fresh
+    const existingPairedSeed = loadLocalPairedMasterSeed(newIdAddr);
+    const e2eeMasterPrivHex = existingPairedSeed || generatePrivateKeyHex();
     const e2eeMasterBytes32 = hexToBytes(e2eeMasterPrivHex).slice(0, 32);
     saveLocalPairedMasterSeed(newIdAddr, e2eeMasterPrivHex);
 
-    // Generate Identity v8 Option A Master Recovery Key `M` (cannot sign regular txs alone;
-    // pairs with 1 active Passkey for 0-timelock admin, or initiates timelocked recovery if all devices lost)
-    const masterRecoveryPrivHex = generatePrivateKeyHex();
+    const existingMasterRec = loadLocalMasterRecoveryKey(newIdAddr);
+    const masterRecoveryPrivHex =
+      existingMasterRec?.masterPrivateKey || generatePrivateKeyHex();
     const masterRecoveryKp = deriveKeypairInfo(masterRecoveryPrivHex);
     saveLocalMasterRecoveryKey(newIdAddr, masterRecoveryPrivHex);
     const masterWrapped60 = await wrapE2eeMasterSeedWithMasterKey(
@@ -2058,10 +2386,11 @@ export class SlxWalletManager {
     const ZERO_LB = '0x' + '00'.repeat(32);
     const idInstSigned = signOrderedLexiconTx({
       privateKey: sessPriv,
-      nonce: 0n,
+      nonce: baseNonce,
       to: null,
       data: idCodeHash,
       gasLimit: 4_500_000n,
+      chainId: subnetChainId,
       extraTargets: [newIdAddr],
       lowerBoundHashHex: ZERO_LB,
     });
@@ -2082,10 +2411,11 @@ export class SlxWalletManager {
 
     const initSigned = signOrderedLexiconTx({
       privateKey: sessPriv,
-      nonce: 1n,
+      nonce: baseNonce + 1n,
       to: newIdAddr,
       data: initCd,
       gasLimit: 5_800_000n,
+      chainId: subnetChainId,
       extraTargets: [newIdAddr],
       lowerBoundHashHex: idInstSigned.txHash,
     });
@@ -2098,10 +2428,11 @@ export class SlxWalletManager {
     if (derivedKeys.hybridKemEk1600?.length === 1600 && idCodeHash === IDENTITY_V9_CODE_HASH) {
       const kemSigned = signOrderedLexiconTx({
         privateKey: sessPriv,
-        nonce: pkNonceOffset,
+        nonce: baseNonce + pkNonceOffset,
         to: newIdAddr,
         data: IdentityLegalPersonAbi.setHybridKemKey(derivedKeys.hybridKemEk1600),
         gasLimit: 4_500_000n,
+        chainId: subnetChainId,
         extraTargets: [newIdAddr],
         lowerBoundHashHex: prevPkTxHash,
       });
@@ -2113,13 +2444,14 @@ export class SlxWalletManager {
     if (uniqueIdReg) {
       const selfRegSigned = signOrderedLexiconTx({
         privateKey: sessPriv,
-        nonce: pkNonceOffset,
+        nonce: baseNonce + pkNonceOffset,
         to: newIdAddr,
         data: encodeAbi('execute(address,bytes)', [
           ['address', uniqueIdReg],
           ['bytes', hexToBytes(UniqueIdentityRegistryAbi.selfRegisterIdentity())],
         ]),
         gasLimit: 5_000_000n,
+        chainId: subnetChainId,
         extraTargets: [newIdAddr, uniqueIdReg],
         lowerBoundHashHex: prevPkTxHash,
       });
@@ -2128,14 +2460,17 @@ export class SlxWalletManager {
       pkNonceOffset += 1n;
     }
 
-    const dynPkAuthAddr = canRegisterInst ? computeCreateAddress(sessEoa, pkNonceOffset).toLowerCase() : '';
+    const dynPkAuthAddr = canRegisterInst
+      ? computeCreateAddress(sessEoa, baseNonce + pkNonceOffset).toLowerCase()
+      : '';
     if (canRegisterInst) {
       const authInstSigned = signOrderedLexiconTx({
         privateKey: sessPriv,
-        nonce: pkNonceOffset,
+        nonce: baseNonce + pkNonceOffset,
         to: null,
         data: authCodeHash,
         gasLimit: 4_000_000n,
+        chainId: subnetChainId,
         extraTargets: [dynPkAuthAddr],
         lowerBoundHashHex: prevPkTxHash,
       });
@@ -2167,8 +2502,9 @@ export class SlxWalletManager {
         ? (rcpts[pkAuthCreateIdx]?.contractAddress || dynPkAuthAddr).toLowerCase()
         : '';
 
-    // Activate local SessionDelegate in wallet manager
-    this.importPrivateKey(sessPriv);
+    if (!reusingUnifiedKey) {
+      this.importPrivateKey(sessPriv);
+    }
 
     if (canRegisterInst && confirmedRegAuth) {
       const sealPromise = this._sealIdentityInRegistryOnChain(confirmedAddr, {
@@ -2191,17 +2527,19 @@ export class SlxWalletManager {
 
     return this.saveIdentityRecord(
       {
+        chainUuid: chainInfo.chainUuid,
         identityAddr: confirmedAddr,
         nickname,
         handle,
-        registryAddr: inst?.registry || '',
+        registryAddr: uniqueIdReg || (canRegisterInst ? inst?.registry || '' : ''),
         fullName: cleanFullName,
         billingAddress: cleanBilling,
         shippingAddress: cleanShipping,
         passkeyCustody: true,
         passkeyLabel: effLabel,
       },
-      sessEoa
+      sessEoa,
+      { chainUuid: chainInfo.chainUuid, rpcUrl }
     );
   }
 
@@ -2304,12 +2642,16 @@ export class SlxWalletManager {
 
     const onChainNick = decodeAbiStringHex(nickHex) || String(rawNicknameOrAddr || 'founder');
     const onChainFullName = decodeAbiStringHex(fnHex) || '';
+    const subnetChainId = chainInfo.u53ChainId;
 
-    const sessPriv = generatePrivateKeyHex();
+    // Reuse unified keypair across subnets so claiming on Subnet B never overwrites Subnet A's active session key!
+    const reusingUnifiedKey = Boolean(this.keypair?.privateKey);
+    const sessPriv = reusingUnifiedKey ? this.keypair.privateKey : generatePrivateKeyHex();
     const sessKp = deriveKeypairInfo(sessPriv);
     const sessEoa = sessKp.address;
 
-    const e2eeMasterPrivHex = generatePrivateKeyHex();
+    const existingPairedSeed = loadLocalPairedMasterSeed(targetIdAddr);
+    const e2eeMasterPrivHex = existingPairedSeed || generatePrivateKeyHex();
     const e2eeMasterBytes32 = hexToBytes(e2eeMasterPrivHex).slice(0, 32);
     saveLocalPairedMasterSeed(targetIdAddr, e2eeMasterPrivHex);
     const derivedKeys = deriveIdentityEncryptionKeys(e2eeMasterPrivHex, targetIdAddr);
@@ -2334,7 +2676,9 @@ export class SlxWalletManager {
         nickname: onChainNick,
         attachmentMode,
       });
-      const masterRecoveryPrivHex = generatePrivateKeyHex();
+      const existingMasterRec = loadLocalMasterRecoveryKey(targetIdAddr);
+      const masterRecoveryPrivHex =
+        existingMasterRec?.masterPrivateKey || generatePrivateKeyHex();
       const masterRecoveryKp = deriveKeypairInfo(masterRecoveryPrivHex);
       saveLocalMasterRecoveryKey(targetIdAddr, masterRecoveryPrivHex);
       masterAddr = masterRecoveryKp.address;
@@ -2395,7 +2739,9 @@ export class SlxWalletManager {
       takeoverSig65Bytes,
     });
 
-    let curNonce = 0n;
+    let curNonce = BigInt(
+      await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [sessEoa, 'latest'])
+    );
     let prevLb = ZERO_LB;
     const claimBatch = [];
 
@@ -2405,6 +2751,7 @@ export class SlxWalletManager {
       to: targetIdAddr,
       data: claimCd,
       gasLimit: 6_500_000n,
+      chainId: subnetChainId,
       extraTargets: [targetIdAddr],
       lowerBoundHashHex: prevLb,
     });
@@ -2428,6 +2775,7 @@ export class SlxWalletManager {
         to: targetIdAddr,
         data: profCd,
         gasLimit: 5_000_000n,
+        chainId: subnetChainId,
         extraTargets: [targetIdAddr],
         lowerBoundHashHex: prevLb,
       });
@@ -2443,6 +2791,7 @@ export class SlxWalletManager {
         to: uniqueIdReg,
         data: UniqueIdentityRegistryAbi.activateClaimedIdentity(targetIdAddr),
         gasLimit: 4_500_000n,
+        chainId: subnetChainId,
         extraTargets: [uniqueIdReg, targetIdAddr],
         lowerBoundHashHex: prevLb,
       });
@@ -2463,11 +2812,16 @@ export class SlxWalletManager {
     }
     await waitReceiptsChecked(rpcUrl, claimHashes);
 
-    // Activate local SessionDelegate in wallet manager
-    this.importPrivateKey(sessPriv);
+    if (!reusingUnifiedKey) {
+      this.importPrivateKey(sessPriv);
+    }
 
-    // Non-blocking seal in legacy S1 institutional registry if configured
-    if (resolvedManifest?.institutional?.registry && resolvedManifest?.institutional?.keeperPriv) {
+    // Non-blocking seal in legacy S1 institutional registry if configured on this subnet
+    if (
+      chainInfo.chainUuid === SUBNET1_KNOWN_CHAIN_UUID &&
+      resolvedManifest?.institutional?.registry &&
+      resolvedManifest?.institutional?.keeperPriv
+    ) {
       this._sealIdentityInRegistryOnChain(targetIdAddr, {
         rpcUrl,
         manifest: resolvedManifest,
@@ -2544,6 +2898,7 @@ export class SlxWalletManager {
             to: null,
             data: authCodeHash,
             gasLimit: 5_000_000n,
+            chainId: subnetChainId,
             extraTargets: [ratifyAuthAddr],
             lowerBoundHashHex: rLb,
           });
@@ -2571,6 +2926,7 @@ export class SlxWalletManager {
               ],
             ]),
             gasLimit: 6_500_000n,
+            chainId: subnetChainId,
             extraTargets: targets,
             lowerBoundHashHex: rLb,
           });
@@ -2587,6 +2943,7 @@ export class SlxWalletManager {
               ['bytes', hexToBytes(encodeAbi('approveAndFinalize()', []))],
             ]),
             gasLimit: 6_000_000n,
+            chainId: subnetChainId,
             extraTargets: targets,
             lowerBoundHashHex: rLb,
           });
@@ -2603,6 +2960,7 @@ export class SlxWalletManager {
               ['bytes', hexToBytes(encodeAbi('activateCharter(address)', [['address', ratifyAuthAddr]]))],
             ]),
             gasLimit: 7_500_000n,
+            chainId: subnetChainId,
             extraTargets: targets,
             lowerBoundHashHex: rLb,
           });
@@ -2617,6 +2975,7 @@ export class SlxWalletManager {
               to: chrReg,
               data: UniqueIdentityRegistryAbi.activateClaimedIdentity(corpId),
               gasLimit: 4_500_000n,
+              chainId: subnetChainId,
               extraTargets: [chrReg, corpId, effCharterAddr],
               lowerBoundHashHex: rLb,
             });
@@ -2640,6 +2999,7 @@ export class SlxWalletManager {
 
     const saved = this.saveIdentityRecord(
       {
+        chainUuid: chainInfo.chainUuid,
         identityAddr: targetIdAddr,
         nickname: onChainNick,
         handle: onChainNick,
@@ -2650,7 +3010,8 @@ export class SlxWalletManager {
         passkeyCustody: Boolean(usePasskey),
         passkeyLabel: passkeyLabel || undefined,
       },
-      sessEoa
+      sessEoa,
+      { chainUuid: chainInfo.chainUuid, rpcUrl }
     );
 
     emitStatus(
@@ -2678,9 +3039,13 @@ export class SlxWalletManager {
     innerCalldataHexOrBytes,
     { rpcUrl = getDefaultNodeWsUrl(), authObjAddr = '' } = {}
   ) {
-    const myRec = this.getIdentityRecord();
-    if (!myRec?.identityAddr) {
-      throw new Error('Sign in with an authorized Director or Officer Identity first.');
+    const [chainInfo, myRec] = await Promise.all([
+      slxResolveSubnetChainInfo(rpcUrl),
+      this.resolveVerifiedIdentity(rpcUrl),
+    ]);
+    const effRec = myRec || this.getIdentityRecord(this.keypair.address, { rpcUrl });
+    if (!effRec?.identityAddr) {
+      throw new Error('Sign in with an authorized Director or Officer Identity on this subnet first.');
     }
     const corpLow = String(corporateIdentityAddr || '').trim().toLowerCase();
     const targetLow = String(targetAddr || '').trim().toLowerCase();
@@ -2707,11 +3072,12 @@ export class SlxWalletManager {
     const signed = signOrderedLexiconTx({
       privateKey: this.keypair.privateKey,
       nonce,
-      to: myRec.identityAddr,
+      to: effRec.identityAddr,
       data: outerCd,
       gasLimit: 7_500_000n,
+      chainId: chainInfo.u53ChainId,
       extraTargets: [
-        myRec.identityAddr,
+        effRec.identityAddr,
         corpLow,
         targetLow,
         ...(authObjAddr && authObjAddr !== ZERO_ADDR ? [authObjAddr] : []),
@@ -2724,12 +3090,17 @@ export class SlxWalletManager {
 
   /**
    * 1-Scan Discoverable Passkey Sign-In on any wiped or fresh browser:
-   *  1. Generates a fresh `SessionDelegate` EOA and queries `(chainUuid, headBlock)`.
+   *  1. Reuses the unified wallet `SessionDelegate` EOA across subnets (or generates one if absent)
+   *     and queries `(chainUuid, headBlock)` on `rpcUrl`.
    *  2. Prompts `navigator.credentials.get()` with `PRF_GLOBAL_EVAL_SALT32` (zero username needed!).
    *  3. Discovers `identityAddr` from `userHandle`, unwraps `60B` `AES-256-GCM(PRF)` E2EE backup if present,
-   *     and authorizes the fresh `SessionDelegate` on-chain at `$0.00` gas!
+   *     and authorizes the `SessionDelegate` on-chain at `$0.00` gas!
    */
-  async signInWithPasskey({ rpcUrl = getDefaultNodeWsUrl(), onStatus = null } = {}) {
+  async signInWithPasskey({
+    rpcUrl = getDefaultNodeWsUrl(),
+    onStatus = null,
+    forceFreshSessionKey = false,
+  } = {}) {
     const emitStatus = (msg, meta = {}) => {
       if (typeof onStatus === 'function') {
         try {
@@ -2746,7 +3117,8 @@ export class SlxWalletManager {
     const headBlock = Number(BigInt(blkHex || '0x0'));
     const expiryBlock = headBlock + 90;
 
-    const newSessPriv = generatePrivateKeyHex();
+    const reusingUnifiedKey = Boolean(!forceFreshSessionKey && this.keypair?.privateKey);
+    const newSessPriv = reusingUnifiedKey ? this.keypair.privateKey : generatePrivateKeyHex();
     const newSessKp = deriveKeypairInfo(newSessPriv);
     const newSessEoa = newSessKp.address;
 
@@ -2775,10 +3147,14 @@ export class SlxWalletManager {
       pct: 68,
       identityAddr,
     });
-    const pkRawHex = await slxNodeRpc(rpcUrl, 'eth_call', [
-      { to: identityAddr, data: IdentityPasskeyAbi.getPasskeys() },
-      'latest',
+    const [pkRawHex, sessNonceHex] = await Promise.all([
+      slxNodeRpc(rpcUrl, 'eth_call', [
+        { to: identityAddr, data: IdentityPasskeyAbi.getPasskeys() },
+        'latest',
+      ]),
+      slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [newSessEoa, 'latest']),
     ]);
+    const sessNonce = BigInt(sessNonceHex || '0x0');
     const slots = decodeIdentityPasskeysHex(pkRawHex);
     const matchedSlot = slots.find(
       (s) => s.status === PASSKEY_STATUS_ACTIVE && s.credIdHashHex === assertion.credIdHashHex
@@ -2831,22 +3207,25 @@ export class SlxWalletManager {
     );
     const signedTx = signOrderedLexiconTx({
       privateKey: newSessPriv,
-      nonce: 0n,
+      nonce: sessNonce,
       to: identityAddr,
       data: authCd,
       gasLimit: 4_800_000n,
+      chainId: chainInfo.u53ChainId,
       extraTargets: [identityAddr],
       lowerBoundHashHex: '0x' + '00'.repeat(32),
     });
     const txHash = await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [signedTx.raw]);
     await waitReceiptsChecked(rpcUrl, [txHash]);
 
-    this.importPrivateKey(newSessPriv);
+    if (!reusingUnifiedKey) {
+      this.importPrivateKey(newSessPriv);
+    }
     const prof = await readOnChainIdentityProfile(rpcUrl, identityAddr, newSessPriv);
     const nickname = prof.nickname || `Capt_${truncAddr4(identityAddr)}`;
-    this._verifiedCache.clear();
     const rec = this.saveIdentityRecord(
       {
+        chainUuid: chainInfo.chainUuid,
         identityAddr,
         nickname,
         handle: nickname,
@@ -2856,7 +3235,8 @@ export class SlxWalletManager {
         passkeyCustody: true,
         passkeyLabel: matchedSlot?.label || 'Passkey',
       },
-      newSessEoa
+      newSessEoa,
+      { chainUuid: chainInfo.chainUuid, rpcUrl }
     );
     emitStatus(`✓ Signed in as "${nickname}" (${shortHex(identityAddr)}) via Passkey!`, {
       pct: 100,
@@ -2897,7 +3277,9 @@ export class SlxWalletManager {
     }
     if (existing) return existing;
     const fallbackNick =
-      defaultNickname || this.getPreferredNickname() || `Capt_${truncAddr4(this.keypair.address)}`;
+      defaultNickname ||
+      this.getPreferredNickname(this.keypair.address, { rpcUrl }) ||
+      `Capt_${truncAddr4(this.keypair.address)}`;
     return this.deployUnifiedIdentityWithNickname(fallbackNick, { rpcUrl });
   }
 
@@ -2928,25 +3310,35 @@ export class SlxWalletManager {
   importPrivateKey(inputStr) {
     let rawPriv = String(inputStr || '').trim();
     let importedIdentity = null;
+    let importedIdentitiesBySubnet = null;
     if (rawPriv.startsWith('{')) {
       const parsed = JSON.parse(rawPriv);
       rawPriv = parsed.privateKey || parsed.privKey || parsed.secretKey || '';
       importedIdentity = parsed.identity || null;
+      importedIdentitiesBySubnet =
+        parsed.identitiesBySubnet && typeof parsed.identitiesBySubnet === 'object'
+          ? parsed.identitiesBySubnet
+          : null;
     }
     const derived = deriveKeypairInfo(rawPriv);
     this.keypair = { ...derived, source: 'imported' };
     this._verifiedCache.clear();
     this.lastClearedIdentityNotice = null;
     this.txHistory = this._loadTxJournal(derived.address);
+    if (importedIdentitiesBySubnet) {
+      for (const [scope, rec] of Object.entries(importedIdentitiesBySubnet)) {
+        if (rec?.identityAddr) {
+          this.saveIdentityRecord(rec, derived.address, { chainUuid: scope });
+        }
+      }
+    }
     if (importedIdentity?.nickname) {
       this.setPreferredNickname(importedIdentity.nickname, derived.address);
     }
     if (importedIdentity?.identityAddr) {
-      this.saveIdentityRecord(importedIdentity, derived.address);
-    } else {
-      this._save(this.keypair);
-      this._emit();
-      return this.keypair;
+      this.saveIdentityRecord(importedIdentity, derived.address, {
+        chainUuid: importedIdentity.chainUuid || '',
+      });
     }
     this._save(this.keypair);
     this._emit();
@@ -3086,12 +3478,18 @@ export class SlxWalletManager {
     if (!meta) return;
 
     const myEoa = String(this.keypair?.address || '').toLowerCase();
-    const myId = String(this.getIdentityRecord()?.identityAddr || '').toLowerCase();
+    const knownIds = new Set(
+      [
+        this.getIdentityRecord(myEoa, { rpcUrl })?.identityAddr,
+        ...Object.values(this.getAllSubnetIdentities(myEoa)).map((r) => r?.identityAddr),
+      ]
+        .filter(Boolean)
+        .map((a) => String(a).toLowerCase())
+    );
     const touchesUser =
       meta.from === myEoa ||
-      (myId &&
-        myId !== ZERO_ADDR &&
-        (meta.to === myId || (meta.extraTargets || []).includes(myId)));
+      (meta.to && knownIds.has(meta.to)) ||
+      (meta.extraTargets || []).some((t) => knownIds.has(t));
     if (!touchesUser) return;
 
     const execDecoded = decodeIdentityExecuteCalldata(meta.dataHex);
@@ -3143,7 +3541,11 @@ export class SlxWalletManager {
   }
 
   async fetchHfsAssociations({ rpcUrl = getDefaultNodeWsUrl(), identityAddr = null } = {}) {
-    const idAddr = (identityAddr || this.getIdentityRecord()?.identityAddr || '').toLowerCase();
+    const idAddr = (
+      identityAddr ||
+      this.getIdentityRecord(this.keypair.address, { rpcUrl })?.identityAddr ||
+      ''
+    ).toLowerCase();
     if (!idAddr) {
       return { version: 2, items: [], byAddr: new Map() };
     }
@@ -3172,8 +3574,12 @@ export class SlxWalletManager {
     const typeIdHex = typeName ? encodeHfsTypeId(typeName) : ZERO_BYTES32;
     const safeLabel = String(label || '').slice(0, 64);
 
-    const { version, extAddr } = await resolveIdentityWhitelistTarget(rpcUrl, myId);
-    const nonce = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
+    const [chainInfo, { version, extAddr }, nonceHex] = await Promise.all([
+      slxResolveSubnetChainInfo(rpcUrl),
+      resolveIdentityWhitelistTarget(rpcUrl, myId),
+      slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']),
+    ]);
+    const nonce = BigInt(nonceHex);
 
     let dataHex;
     let extraTargets;
@@ -3182,7 +3588,7 @@ export class SlxWalletManager {
       extraTargets = [myId, cleanAddr];
     } else {
       if (!extAddr) {
-        throw new Error('Missing identityHfsExtension in subnet1-deployments.json for v1 Identity');
+        throw new Error('Missing identityHfsExtension for v1 Identity');
       }
       const inner = IdentityHfsWhitelistAbi.setDelegatedHfsAssociation(
         cleanAddr,
@@ -3203,11 +3609,12 @@ export class SlxWalletManager {
       to: myId,
       data: dataHex,
       gasLimit: 4_800_000n,
+      chainId: chainInfo.u53ChainId,
       extraTargets,
     });
     const txHash = await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [signed.raw]);
     const [rcpt] = await waitReceiptsChecked(rpcUrl, [txHash]);
-    _invalidateIdentityAssocCache(myId);
+    _invalidateIdentityAssocCache(myId, rpcUrl);
     this.recordExternalRpcTx({
       txHash,
       rawTx: signed.raw,
@@ -3233,9 +3640,13 @@ export class SlxWalletManager {
     const myEoa = this.keypair.address;
     const myPriv = this.keypair.privateKey;
 
-    const { version, extAddr } = await resolveIdentityWhitelistTarget(rpcUrl, myId);
+    const [chainInfo, { version, extAddr }, nonceHex] = await Promise.all([
+      slxResolveSubnetChainInfo(rpcUrl),
+      resolveIdentityWhitelistTarget(rpcUrl, myId),
+      slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']),
+    ]);
     const packed = packHfsAssociationBatch(valid);
-    const nonce = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
+    const nonce = BigInt(nonceHex);
     const hfsTargets = valid.map((e) => e.hfsAddr.toLowerCase());
 
     let dataHex;
@@ -3259,11 +3670,12 @@ export class SlxWalletManager {
       to: myId,
       data: dataHex,
       gasLimit: 5_200_000n,
+      chainId: chainInfo.u53ChainId,
       extraTargets,
     });
     const txHash = await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [signed.raw]);
     const [rcpt] = await waitReceiptsChecked(rpcUrl, [txHash]);
-    _invalidateIdentityAssocCache(myId);
+    _invalidateIdentityAssocCache(myId, rpcUrl);
     this.recordExternalRpcTx({
       txHash,
       rawTx: signed.raw,
@@ -3294,8 +3706,12 @@ export class SlxWalletManager {
     const typeIdHex = typeName ? encodeHfsTypeId(typeName) : ZERO_BYTES32;
     const safeLabel = String(label || '').slice(0, 64);
 
-    const { version, extAddr } = await resolveIdentityWhitelistTarget(rpcUrl, targetId);
-    const nonce = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
+    const [chainInfo, { version, extAddr }, nonceHex] = await Promise.all([
+      slxResolveSubnetChainInfo(rpcUrl),
+      resolveIdentityWhitelistTarget(rpcUrl, targetId),
+      slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']),
+    ]);
+    const nonce = BigInt(nonceHex);
 
     let toAddr;
     let dataHex;
@@ -3323,11 +3739,12 @@ export class SlxWalletManager {
       to: toAddr,
       data: dataHex,
       gasLimit: 4_200_000n,
+      chainId: chainInfo.u53ChainId,
       extraTargets,
     });
     const txHash = await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [signed.raw]);
     const [rcpt] = await waitReceiptsChecked(rpcUrl, [txHash]);
-    _invalidateIdentityAssocCache(targetId);
+    _invalidateIdentityAssocCache(targetId, rpcUrl);
     return rcpt;
   }
 }
@@ -3583,6 +4000,14 @@ export const HFS_TYPES = {
     modalTitle: 'Deploy Personal or Corporate CipherVault HFS',
     placeholder: 'e.g. Mano Personal Encrypted Archive Vault',
   },
+  HFS_REPLICA_REGISTRY: {
+    typeName: 'HFS_REPLICA_REGISTRY',
+    icon: '⇄',
+    shortLabel: 'HFS Replica Registry',
+    deployBtnText: null,
+    modalTitle: 'Select Subnet HfsReplicaRegistry HFS',
+    placeholder: '',
+  },
 };
 
 export function encodeHfsTypeId(typeName) {
@@ -3692,10 +4117,11 @@ export async function fetchRegisteredHfsByType(
 ) {
   let reg = registryAddr;
   if (!reg) {
-    const { manifest } = await SlxHfsCache.hydrateWithManifest();
-    reg = manifest?.hfsRegistry || SUBNET1_HFS_REGISTRY_ADDRESS;
+    const sovCtx = await resolveSovereignRegistryContext(rpcUrl);
+    reg = sovCtx.hfsRegistry || SUBNET1_HFS_REGISTRY_ADDRESS;
   }
   if (!reg) return [];
+  const scopeKey = normalizeSubnetScopeKey({ rpcUrl });
 
   const items = [];
   let offset = 0;
@@ -3715,15 +4141,17 @@ export async function fetchRegisteredHfsByType(
 
   await Promise.all(
     active.map(async (it) => {
+      it.subnetChainUuid = scopeKey;
       if (!it.creatorIdentity) {
         it.creatorTag = truncAddr4(it.creatorEoa);
         return;
       }
-      if (_creatorNickCache.has(it.creatorIdentity)) {
-        it.creatorNick = _creatorNickCache.get(it.creatorIdentity);
+      const nickCacheKey = `${scopeKey}:${it.creatorIdentity}`;
+      if (_creatorNickCache.has(nickCacheKey)) {
+        it.creatorNick = _creatorNickCache.get(nickCacheKey);
       } else {
         const nick = await readOnChainIdentityNickname(rpcUrl, it.creatorIdentity).catch(() => '');
-        if (nick) _creatorNickCache.set(it.creatorIdentity, nick);
+        if (nick) _creatorNickCache.set(nickCacheKey, nick);
         it.creatorNick = nick || '';
       }
       it.creatorTag = it.creatorNick
@@ -3744,9 +4172,12 @@ export async function registerHfsInstanceOnChain({
   label,
   meta = {},
 }) {
-  const { manifest } = await SlxHfsCache.hydrateWithManifest();
-  const reg = registryAddr || manifest?.hfsRegistry;
-  if (!reg) throw new Error('Missing hfsRegistry address in subnet1-deployments.json');
+  const [chainInfo, sovCtx] = await Promise.all([
+    slxResolveSubnetChainInfo(rpcUrl),
+    resolveSovereignRegistryContext(rpcUrl),
+  ]);
+  const reg = registryAddr || sovCtx.hfsRegistry;
+  if (!reg) throw new Error('Missing hfsRegistry address for target subnet');
 
   const idRec = await wallet.ensureIdentityWithPrompt({
     rpcUrl,
@@ -3763,6 +4194,7 @@ export async function registerHfsInstanceOnChain({
     to: reg,
     data: cd,
     gasLimit: 5_000_000n,
+    chainId: chainInfo.u53ChainId,
     extraTargets: [reg, primaryAddr, ...(creatorIdentity ? [creatorIdentity] : [])],
   });
 
@@ -4234,9 +4666,18 @@ export function onIdentityHfsAssociationsChanged(fn) {
   return () => _identityAssocListeners.delete(fn);
 }
 
-function _invalidateIdentityAssocCache(identityAddr) {
+function _invalidateIdentityAssocCache(identityAddr, rpcUrl = '') {
   if (identityAddr) {
-    _identityAssocMemCache.delete(String(identityAddr).toLowerCase());
+    const low = String(identityAddr).toLowerCase();
+    if (rpcUrl) {
+      _identityAssocMemCache.delete(`${normalizeSubnetScopeKey({ rpcUrl })}:${low}`);
+    } else {
+      for (const k of Array.from(_identityAssocMemCache.keys())) {
+        if (k === low || k.endsWith(`:${low}`)) {
+          _identityAssocMemCache.delete(k);
+        }
+      }
+    }
   } else {
     _identityAssocMemCache.clear();
   }
@@ -4252,15 +4693,19 @@ export const SUBNET1_IDENTITY_HFS_EXTENSION_ADDRESS =
 
 export async function resolveIdentityWhitelistTarget(rpcUrl, identityAddr, { manifest = null } = {}) {
   const low = String(identityAddr || '').toLowerCase();
-  const resolvedManifest = manifest || (await SlxHfsCache.hydrateWithManifest()).manifest;
+  const scopeKey = normalizeSubnetScopeKey({ rpcUrl });
+  const cacheKey = `${scopeKey}:${low}`;
+  const sovCtx = await resolveSovereignRegistryContext(rpcUrl, manifest);
+  const resolvedManifest = sovCtx.manifest;
   const extAddr = String(
-    resolvedManifest?.identityHfsExtension || SUBNET1_IDENTITY_HFS_EXTENSION_ADDRESS
+    resolvedManifest?.identityHfsExtension ||
+      (scopeKey === SUBNET1_KNOWN_CHAIN_UUID ? SUBNET1_IDENTITY_HFS_EXTENSION_ADDRESS : '')
   ).toLowerCase();
   if (!low || low === ZERO_ADDR) {
     return { version: 2, extAddr };
   }
-  if (_identityAbiVerCache.has(low)) {
-    return { version: _identityAbiVerCache.get(low), extAddr };
+  if (_identityAbiVerCache.has(cacheKey)) {
+    return { version: _identityAbiVerCache.get(cacheKey), extAddr };
   }
   let ver = 1;
   try {
@@ -4273,7 +4718,7 @@ export async function resolveIdentityWhitelistTarget(rpcUrl, identityAddr, { man
   } catch (_) {
     ver = 1;
   }
-  _identityAbiVerCache.set(low, ver);
+  _identityAbiVerCache.set(cacheKey, ver);
   return { version: ver, extAddr };
 }
 
@@ -4286,8 +4731,10 @@ export async function fetchIdentityHfsAssociations(
   if (!low || low === ZERO_ADDR) {
     return { version: 2, items: [], byAddr: new Map() };
   }
-  if (!forceRefresh && _identityAssocMemCache.has(low)) {
-    const cached = _identityAssocMemCache.get(low);
+  const scopeKey = normalizeSubnetScopeKey({ rpcUrl });
+  const cacheKey = `${scopeKey}:${low}`;
+  if (!forceRefresh && _identityAssocMemCache.has(cacheKey)) {
+    const cached = _identityAssocMemCache.get(cacheKey);
     if (Date.now() - cached.at < 4500) {
       return cached.value;
     }
@@ -4332,7 +4779,7 @@ export async function fetchIdentityHfsAssociations(
     byAddr.set(it.hfsAddr, it);
   }
   const value = { version, items, byAddr };
-  _identityAssocMemCache.set(low, { at: Date.now(), value });
+  _identityAssocMemCache.set(cacheKey, { at: Date.now(), value });
   return value;
 }
 

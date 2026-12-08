@@ -1419,6 +1419,7 @@ export declare function resolveSovereignRegistryContext(
 ): Promise<{
   manifest: any;
   hfsRegistry: string;
+  hfsReplicaRegistry: string;
   uniqueIdentityRegistry: string;
   sovereignCharter: string;
   corporateIdentity: string;
@@ -1440,4 +1441,87 @@ export declare function checkNicknameAvailabilityOnChain(
   registryAddr?: string;
   reason: string;
 }>;
+
+// Multi-Subnet Client Coordinator & HfsReplicaRegistry (`./multi-subnet.js`)
+export declare const HFS_REPLICA_CODE_HASH: string;
+export declare const HFS_REPLICA_WIRE_REC_LEN: number;
+export declare const ERR_HFS_NOT_ACTIVE_REPLICA: number;
+export declare const REPLICA_FLAGS: Readonly<{
+  UNSET: 0;
+  PRIMARY_ACTIVE: 1;
+  MIRROR_COPY: 2;
+  MIGRATED_OUT: 3;
+  CLONE_COPY: 4;
+}>;
+export declare const REPLICA_FLAG_NAMES: Readonly<Record<number, string>>;
+export declare const REPLICA_FLAG_LABELS: Readonly<Record<number, string>>;
+export declare function chainUuidToBytes16(chainUuid: string | Uint8Array): Uint8Array;
+export declare function chainUuidToWord32Hex(chainUuid: string | Uint8Array): string;
+export declare function chainUuidFromBytes16(bytes16: Uint8Array): string;
+export declare function decodeChainUuidWordHex(wordHex: string): string;
+export declare function computeHfsGenesisLineageId(
+  originChainUuid: string | Uint8Array,
+  originAddr: string
+): string;
+export declare function buildHfsReplicaAttestationPreimage(params: Record<string, any>): Uint8Array;
+export declare function signHfsReplicaAttestation(
+  privateKeyHex: string,
+  params: Record<string, any>
+): {
+  preimage175: Uint8Array;
+  digest32: Uint8Array;
+  sig65Bytes: Uint8Array;
+  sig65Hex: string;
+};
+export declare const HfsReplicaAbi: Record<string, (...args: any[]) => string>;
+export declare function decodeHfsReplicaHex(hex: string): Record<string, any> | null;
+export declare function decodeHfsReplicasBatchHex(hex: string): Record<string, any>[];
+export declare function decodeExplicitReplicasSliceHex(hex: string): {
+  totalCount: number;
+  items: Record<string, any>[];
+};
+export declare function buildImplicitPrimaryReplicaRecord(
+  params: Record<string, any>
+): Record<string, any>;
+export declare function fetchSubnetReplicasBatch(
+  rpcUrl: string,
+  contractAddrs: string[],
+  opts?: Record<string, any>
+): Promise<Map<string, Record<string, any>>>;
+export declare function reconcileCrossSubnetHfsCatalog(
+  subnetCatalogs: Record<string, any>[],
+  opts?: Record<string, any>
+): {
+  entries: Record<string, any>[];
+  lineages: Map<string, Record<string, any>>;
+  bySubnetAddr: Map<string, Record<string, any>>;
+  subnetByUuid: Map<string, Record<string, any>>;
+};
+export declare function registerPrimaryHfsOnChain(
+  opts: Record<string, any>
+): Promise<Record<string, any>>;
+export declare function registerCopyHfsOnChain(
+  opts: Record<string, any>
+): Promise<Record<string, any>>;
+export declare class SlxMultiSubnetManager {
+  wallet: any;
+  constructor(opts?: { wallet?: any; subnets?: any[] });
+  discoverConnectedSubnets(opts?: {
+    force?: boolean;
+    verifyIdentities?: boolean;
+  }): Promise<Record<string, any>[]>;
+  ensureIdentityOnSubnet(
+    targetSubnet: string | Record<string, any>,
+    opts?: { preferredNickname?: string; onStatus?: ((msg: string, meta?: any) => void) | null }
+  ): Promise<Record<string, any>>;
+  fetchMultiSubnetHfsCatalog(
+    typeName: string,
+    opts?: { forceSubnetDiscovery?: boolean }
+  ): Promise<Record<string, any>>;
+  copyHfsToSubnet(opts: Record<string, any>): Promise<Record<string, any>>;
+  mirrorHfsToSubnet(opts: Record<string, any>): Promise<Record<string, any>>;
+  cloneHfsToSubnet(opts: Record<string, any>): Promise<Record<string, any>>;
+  migrateHfsToSubnet(opts: Record<string, any>): Promise<Record<string, any>>;
+}
+
 

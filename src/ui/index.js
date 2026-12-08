@@ -10,12 +10,18 @@
  */
 
 import { shortHex, truncAddr4 } from '../abi.js';
-import { getDefaultNodeWsUrl, SlxHfsCache, SlxSubnetManager } from '../rpc.js';
+import {
+  getDefaultNodeWsUrl,
+  SlxHfsCache,
+  SlxSubnetManager,
+  slxResolveSubnetChainInfo,
+} from '../rpc.js';
 import { slxSubscribeStats, slxSubscribeNewHeads } from '../events.js';
 import {
   HFS_TYPES,
   HFS_ASSOC_STATUS,
   HFS_ASSOC_STATUS_LABELS,
+  normalizeSubnetScopeKey,
   fetchRegisteredHfsByType,
   fetchIdentityHfsAssociations,
   classifyHfsInstancesForIdentity,
@@ -25,6 +31,7 @@ import {
   registerIdentityPromptHandler,
   checkNicknameAvailabilityOnChain,
 } from '../identity.js';
+import { REPLICA_FLAGS, SlxMultiSubnetManager } from '../multi-subnet.js';
 import {
   PASSKEY_MODALITY,
   getWebAuthnEnvironmentSupport,
@@ -1593,6 +1600,9 @@ export function mountHfsRegistryDropdown({
   onSelectInstance = null,
   customDeployFn = null,
   onCustomDeployClick = null,
+  customReplicaDeployFn = null,
+  customReplicaSyncFn = null,
+  onReplicaStatusChange = null,
 }) {
   if (!mountContainer || typeof document === 'undefined') return null;
   if (typeof window !== 'undefined' && wallet) {
@@ -1610,17 +1620,20 @@ export function mountHfsRegistryDropdown({
   };
 
   const defaultDeployer = customDeployFn || _getRegisteredDeployers().get(typeName) || null;
+  const replicaDeployer = customReplicaDeployFn || defaultDeployer || null;
+  const multiSubnetMgr = new SlxMultiSubnetManager({ wallet });
 
   const bar = document.createElement('div');
   bar.className = 'slx-hfs-selector-bar';
   bar.innerHTML = `
-    <span title="Global On-Chain HfsRegistry (${escapeHtmlText(spec.typeName)})">${spec.icon}</span>
-    <select class="slx-hfs-select" id="slxHfsSelect_${escapeHtmlText(typeName)}" title="Switch active ${escapeHtmlText(spec.shortLabel)} (Valid Whitelisted &amp; Public Directory)">
+    <span title="Multi-Subnet On-Chain HfsRegistry &amp; HfsReplicaRegistry (${escapeHtmlText(spec.typeName)})">${spec.icon}</span>
+    <select class="slx-hfs-select" id="slxHfsSelect_${escapeHtmlText(typeName)}" title="Switch active ${escapeHtmlText(spec.shortLabel)} across connected subnets">
       <option value="">Loading ${escapeHtmlText(spec.shortLabel)}s…</option>
     </select>
+    <button type="button" class="slx-hfs-wl-pill" id="slxHfsReplica_${escapeHtmlText(typeName)}" title="Inspect cross-subnet lineage, Copy/Mirror flag, or Migrate active subnet" style="display:none;"></button>
     <button type="button" class="slx-hfs-wl-pill" id="slxHfsCurStatus_${escapeHtmlText(typeName)}" title="Whitelist or inspect association status for the active subroutine" style="display:none;"></button>
     <button type="button" class="slx-hfs-wl-btn" id="slxHfsManageWl_${escapeHtmlText(typeName)}" title="Open Identity HFS Whitelist &amp; Spam Section">🛡️ Whitelist</button>
-    <button type="button" class="slx-mini-btn" id="slxHfsRefresh_${escapeHtmlText(typeName)}" title="Refresh deployed ${escapeHtmlText(spec.typeName)} list from HfsRegistry" style="padding:0.12rem 0.36rem;font-size:0.66rem;">↻</button>
+    <button type="button" class="slx-mini-btn" id="slxHfsRefresh_${escapeHtmlText(typeName)}" title="Refresh deployed ${escapeHtmlText(spec.typeName)} list across connected subnets" style="padding:0.12rem 0.36rem;font-size:0.66rem;">↻</button>
     ${
       (defaultDeployer || onCustomDeployClick) && spec.deployBtnText
         ? `<button type="button" class="slx-hfs-deploy-btn" id="slxHfsDeploy_${escapeHtmlText(typeName)}">${escapeHtmlText(spec.deployBtnText)}</button>`
@@ -1630,12 +1643,16 @@ export function mountHfsRegistryDropdown({
   mountContainer.prepend(bar);
 
   const selectEl = bar.querySelector(`#slxHfsSelect_${typeName}`);
+  const replicaBtn = bar.querySelector(`#slxHfsReplica_${typeName}`);
   const curStatusBtn = bar.querySelector(`#slxHfsCurStatus_${typeName}`);
   const manageWlBtn = bar.querySelector(`#slxHfsManageWl_${typeName}`);
   const refreshBtn = bar.querySelector(`#slxHfsRefresh_${typeName}`);
   const deployBtn = bar.querySelector(`#slxHfsDeploy_${typeName}`);
 
   let instances = [];
+  let remoteInstances = [];
+  let connectedSubnets = [];
+  let multiCatalog = null;
   let whitelistedItems = [];
   let publicItems = [];
   let spamItems = [];
@@ -1643,6 +1660,27 @@ export function mountHfsRegistryDropdown({
   let activeSelection = null;
   let wlModalTab = 'valid';
   let wlModalFeedback = '';
+  let repModalFeedback = '';
+
+  function switchBrowserToSubnetAndHfs(subnetKeyOrUuid, targetHfsAddr = '') {
+    const subs = SlxSubnetManager.listSubnets();
+    const matched =
+      subs.find(
+        (s) =>
+          s.key === subnetKeyOrUuid ||
+          s.subnetId === subnetKeyOrUuid ||
+          normalizeSubnetScopeKey({ rpcUrl: s.rpcUrl }) === subnetKeyOrUuid
+      ) ||
+      connectedSubnets.find(
+        (s) => s.key === subnetKeyOrUuid || s.chainUuid === subnetKeyOrUuid
+      );
+    if (targetHfsAddr) {
+      setUrlHfsParam(targetHfsAddr);
+    }
+    if (matched?.key) {
+      SlxSubnetManager.setActiveSubnetKey(matched.key, { reload: true });
+    }
+  }
 
   function ensureQuarantineHost() {
     let qEl = document.getElementById(`slxHfsQuarantineBar_${typeName}`);
@@ -1660,6 +1698,22 @@ export function mountHfsRegistryDropdown({
     return qEl;
   }
 
+  function ensureReplicaBannerHost() {
+    let rEl = document.getElementById(`slxHfsReplicaBanner_${typeName}`);
+    if (!rEl) {
+      rEl = document.createElement('div');
+      rEl.id = `slxHfsReplicaBanner_${typeName}`;
+      rEl.style.display = 'none';
+      const sticky = document.querySelector('.slx-sticky-top-stack');
+      if (sticky && sticky.parentNode) {
+        sticky.insertAdjacentElement('afterend', rEl);
+      } else {
+        document.body.prepend(rEl);
+      }
+    }
+    return rEl;
+  }
+
   function findClassifiedByAddrOrKey(val) {
     if (!val) return null;
     const low = String(val).toLowerCase();
@@ -1671,11 +1725,127 @@ export function mountHfsRegistryDropdown({
     );
   }
 
+  function formatOptionReplicaTag(it) {
+    if (!it?.effectiveStatus) return '';
+    if (it.effectiveStatus === 'MIRROR_COPY') return ' [🪞 COPY · MIRROR]';
+    if (it.effectiveStatus === 'CLONE_COPY') return ' [📋 COPY · CLONE]';
+    if (it.effectiveStatus === 'MIGRATED_OUT') {
+      const tgtLbl = it.activeTarget?.shortLabel || 'OTHER SUBNET';
+      return ` [📦 MIGRATED → ${tgtLbl}]`;
+    }
+    if (it.effectiveStatus === 'UNVERIFIED_COPY_DIFF_KEY') return ' [⚠️ UNVERIFIED COPY]';
+    if (it.replica?.migrationEpoch > 0) return ` [🟢 EPOCH ${it.replica.migrationEpoch}]`;
+    return '';
+  }
+
+  function renderReplicaControlsAndBanner(curItem) {
+    try {
+      onReplicaStatusChange?.(curItem || null);
+    } catch (_) {}
+
+    if (replicaBtn) {
+      if (!curItem) {
+        replicaBtn.style.display = 'none';
+      } else {
+        replicaBtn.style.display = 'inline-flex';
+        const st = curItem.effectiveStatus || 'PRIMARY_ACTIVE';
+        if (st === 'MIRROR_COPY') {
+          replicaBtn.className = 'slx-hfs-wl-pill spam';
+          replicaBtn.textContent = '🪞 Copy · Mirror';
+          replicaBtn.title =
+            curItem.badge?.bannerBody ||
+            'Read-only Mirror Copy — click to inspect lineage or switch to Active Subnet';
+        } else if (st === 'MIGRATED_OUT') {
+          replicaBtn.className = 'slx-hfs-wl-pill';
+          replicaBtn.textContent = '📦 Migrated';
+          replicaBtn.title =
+            curItem.badge?.bannerBody ||
+            'Retired deployment — click to switch to the Active Subnet';
+        } else if (st === 'CLONE_COPY') {
+          replicaBtn.className = 'slx-hfs-wl-pill valid';
+          replicaBtn.textContent = '📋 Clone Copy';
+          replicaBtn.title = 'Independent Clone Copy — click to view origin provenance';
+        } else if (st === 'UNVERIFIED_COPY_DIFF_KEY') {
+          replicaBtn.className = 'slx-hfs-wl-pill spam';
+          replicaBtn.textContent = '⚠️ Unverified Copy';
+          replicaBtn.title =
+            curItem.badge?.bannerBody ||
+            'Duplicate HFS deployed on this subnet by a different controlling keypair';
+        } else {
+          replicaBtn.className = 'slx-hfs-wl-pill valid';
+          replicaBtn.textContent = curItem.isControlledByWallet
+            ? '⇄ Active · Mirror / Migrate'
+            : '🟢 Active';
+          replicaBtn.title = curItem.isControlledByWallet
+            ? 'Sole Active Subnet for this HFS — click to Copy, Mirror, or Migrate to another subnet'
+            : 'Sole Active Subnet for this HFS lineage';
+        }
+      }
+    }
+
+    const existingBanner = document.getElementById(`slxHfsReplicaBanner_${typeName}`);
+    const st = curItem?.effectiveStatus || 'PRIMARY_ACTIVE';
+    if (!curItem || st === 'PRIMARY_ACTIVE' || st === 'CLONE_COPY') {
+      if (existingBanner) existingBanner.style.display = 'none';
+      return;
+    }
+
+    const host = ensureReplicaBannerHost();
+    const isDanger = st === 'UNVERIFIED_COPY_DIFF_KEY';
+    host.className = `slx-quarantine-banner${isDanger ? ' blocked' : ''}`;
+    host.style.display = 'flex';
+
+    const switchTarget =
+      st === 'UNVERIFIED_COPY_DIFF_KEY' ? curItem.originTarget : curItem.activeTarget;
+    const canSwitch = Boolean(
+      switchTarget?.chainUuid &&
+        switchTarget.chainUuid !== curItem.subnetChainUuid &&
+        switchTarget.contractAddr
+    );
+
+    host.innerHTML = `
+      <div style="display:flex;flex-direction:column;gap:2px;max-width:780px;">
+        <div style="font-weight:800;font-size:0.82rem;">
+          ${escapeHtmlText(curItem.badge?.bannerTitle || '🪞 Secondary HFS Copy')}
+        </div>
+        <div style="font-size:0.73rem;opacity:0.93;">
+          ${escapeHtmlText(curItem.badge?.bannerBody || '')}
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
+        ${
+          canSwitch
+            ? `<button type="button" class="slx-mini-btn emerald" data-repbar-switch="1">⚡ Switch to ${
+                st === 'UNVERIFIED_COPY_DIFF_KEY' ? 'Original' : 'Active'
+              } Subnet (${escapeHtmlText(switchTarget.shortLabel || 'Active')}) →</button>`
+            : ''
+        }
+        <button type="button" class="slx-mini-btn" data-repbar-modal="1">
+          ⇄ Lineage &amp; Replicas
+        </button>
+      </div>
+    `;
+
+    host.querySelector('[data-repbar-switch]')?.addEventListener('click', () => {
+      if (switchTarget) {
+        switchBrowserToSubnetAndHfs(
+          switchTarget.subnetKey || switchTarget.chainUuid,
+          switchTarget.contractAddr
+        );
+      }
+    });
+    host.querySelector('[data-repbar-modal]')?.addEventListener('click', () => {
+      openReplicaModal();
+    });
+  }
+
   function renderStatusControlsAndQuarantine() {
     const curAddr = String(
       activeSelection?.primaryAddr || getCurrentPrimaryAddr() || ''
     ).toLowerCase();
     const curItem = findClassifiedByAddrOrKey(activeSelection?.selectionKey || curAddr);
+
+    renderReplicaControlsAndBanner(curItem);
 
     if (manageWlBtn) {
       if (spamItems.length > 0) {
@@ -1801,10 +1971,14 @@ export function mountHfsRegistryDropdown({
   }
 
   function renderSelectOptions(chosen) {
+    const curSub = SlxSubnetManager.getActiveSubnetProfile();
+    const curSubLabel = curSub?.shortLabel || 'Current Subnet';
+
     const renderOpt = (it, prefix = '') => {
       const sel = chosen && it.selectionKey === chosen.selectionKey ? 'selected' : '';
       const byStr = it.creatorTag ? ` · by ${it.creatorTag}` : '';
-      return `<option value="${escapeHtmlText(it.selectionKey)}" ${sel}>${prefix}${escapeHtmlText(it.label)} (${shortHex(it.primaryAddr, 6, 4)})${escapeHtmlText(byStr)}</option>`;
+      const repTag = formatOptionReplicaTag(it);
+      return `<option value="${escapeHtmlText(it.selectionKey)}" ${sel}>${prefix}${escapeHtmlText(it.label)}${escapeHtmlText(repTag)} (${shortHex(it.primaryAddr, 6, 4)})${escapeHtmlText(byStr)}</option>`;
     };
 
     const groups = [];
@@ -1815,15 +1989,26 @@ export function mountHfsRegistryDropdown({
     }
     if (whitelistedItems.length > 0) {
       groups.push(
-        `<optgroup label="✅ Valid Whitelisted for Your Identity (${whitelistedItems.length})">${whitelistedItems
+        `<optgroup label="✅ Your Identity on ${escapeHtmlText(curSubLabel)} (${whitelistedItems.length})">${whitelistedItems
           .map((it) => renderOpt(it, '✓ '))
           .join('')}</optgroup>`
       );
     }
     if (publicItems.length > 0) {
       groups.push(
-        `<optgroup label="🌐 Public Subnet 1 Directory (${publicItems.length})">${publicItems
+        `<optgroup label="📡 ${escapeHtmlText(curSubLabel)} Directory (${publicItems.length})">${publicItems
           .map((it) => renderOpt(it, ''))
+          .join('')}</optgroup>`
+      );
+    }
+    if (remoteInstances.length > 0) {
+      groups.push(
+        `<optgroup label="🌐 Other Connected Subnets (${remoteInstances.length})">${remoteInstances
+          .map((it) => {
+            const repTag = formatOptionReplicaTag(it);
+            const val = `remote::${it.subnetKey || it.subnetChainUuid}::${it.primaryAddr}`;
+            return `<option value="${escapeHtmlText(val)}">[${escapeHtmlText(it.subnetShortLabel)}] ${escapeHtmlText(it.label)}${escapeHtmlText(repTag)} (${shortHex(it.primaryAddr, 6, 4)})</option>`;
+          })
           .join('')}</optgroup>`
       );
     }
@@ -1838,11 +2023,35 @@ export function mountHfsRegistryDropdown({
   async function refreshList({ selectKey = null, triggerCallbackIfUrlMatched = false } = {}) {
     try {
       const rpcUrl = rpcUrlFn();
-      const rawInstances = await fetchRegisteredHfsByType(typeName, { rpcUrl });
-      instances = rawInstances;
+      const chainInfo = await slxResolveSubnetChainInfo(rpcUrl).catch(() => null);
+      const curScope = normalizeSubnetScopeKey({
+        chainUuid: chainInfo?.chainUuid || '',
+        rpcUrl,
+      });
 
-      const idRec = wallet?.getIdentityRecord?.() || null;
-      const classified = await classifyHfsInstancesForIdentity(rawInstances, {
+      let localRaw = [];
+      try {
+        const cat = await multiSubnetMgr.fetchMultiSubnetHfsCatalog(typeName);
+        multiCatalog = cat;
+        connectedSubnets = cat.subnets || [];
+        localRaw = (cat.entries || []).filter((e) => e.subnetChainUuid === curScope);
+        remoteInstances = (cat.entries || []).filter((e) => e.subnetChainUuid !== curScope);
+      } catch (_) {
+        localRaw = await fetchRegisteredHfsByType(typeName, { rpcUrl });
+        remoteInstances = [];
+      }
+
+      if (!localRaw.length) {
+        // Fallback direct query on current rpcUrl in case `curScope` differed from discovery list
+        localRaw = await fetchRegisteredHfsByType(typeName, { rpcUrl }).catch(() => []);
+      }
+      instances = localRaw;
+
+      const idRec = wallet?.getIdentityRecord?.(wallet?.keypair?.address, {
+        chainUuid: curScope,
+        rpcUrl,
+      }) || null;
+      const classified = await classifyHfsInstancesForIdentity(localRaw, {
         typeName,
         identityAddr: idRec?.identityAddr || '',
         myEoa: wallet?.keypair?.address || '',
@@ -1853,7 +2062,7 @@ export function mountHfsRegistryDropdown({
       spamItems = classified.spamItems;
 
       const validPool = [...whitelistedItems, ...publicItems];
-      if (!validPool.length && !spamItems.length) {
+      if (!validPool.length && !spamItems.length && !remoteInstances.length) {
         const cur = getCurrentPrimaryAddr();
         selectEl.innerHTML = `<option value="">${cur ? `${spec.shortLabel} · ${shortHex(cur)}` : `No ${spec.shortLabel}s registered`}</option>`;
         renderStatusControlsAndQuarantine();
@@ -1878,13 +2087,18 @@ export function mountHfsRegistryDropdown({
       }
       if (!chosen && curAddr) {
         const curMatch = findClassifiedByAddrOrKey(curAddr);
-        // Never auto-default to a quarantined spam item unless explicitly requested via URL/selectKey!
         if (curMatch && (curMatch.assocCategory !== 'spam' || urlAddr === curAddr)) {
           chosen = curMatch;
         }
       }
       if (!chosen) {
-        chosen = whitelistedItems[0] || publicItems[0] || spamItems[0] || null;
+        chosen =
+          whitelistedItems.find((x) => x.isWritable !== false) ||
+          whitelistedItems[0] ||
+          publicItems.find((x) => x.isWritable !== false) ||
+          publicItems[0] ||
+          spamItems[0] ||
+          null;
       }
 
       activeSelection = chosen;
@@ -1893,12 +2107,20 @@ export function mountHfsRegistryDropdown({
       if (document.getElementById('slxHfsWhitelistModalBackdrop')?.classList.contains('is-open')) {
         renderWhitelistModal();
       }
+      if (document.getElementById('slxHfsReplicaModalBackdrop')?.classList.contains('is-open')) {
+        renderReplicaModal();
+      }
     } catch (_) {}
     return instances;
   }
 
   selectEl?.addEventListener('change', async () => {
     const key = selectEl.value;
+    if (String(key).startsWith('remote::')) {
+      const [, subKey, remoteAddr] = String(key).split('::');
+      switchBrowserToSubnetAndHfs(subKey, remoteAddr);
+      return;
+    }
     const picked = findClassifiedByAddrOrKey(key);
     if (!picked) return;
     activeSelection = picked;
@@ -1907,6 +2129,10 @@ export function mountHfsRegistryDropdown({
     if (onSelectInstance) {
       await onSelectInstance(picked);
     }
+  });
+
+  replicaBtn?.addEventListener('click', () => {
+    openReplicaModal();
   });
 
   curStatusBtn?.addEventListener('click', async () => {
@@ -1945,6 +2171,292 @@ export function mountHfsRegistryDropdown({
   refreshBtn?.addEventListener('click', () => {
     refreshList();
   });
+
+  function renderReplicaModal() {
+    const backdrop = document.getElementById('slxHfsReplicaModalBackdrop');
+    if (!backdrop || !backdrop.classList.contains('is-open')) return;
+
+    const curAddr = String(
+      activeSelection?.primaryAddr || getCurrentPrimaryAddr() || ''
+    ).toLowerCase();
+    const curItem = findClassifiedByAddrOrKey(activeSelection?.selectionKey || curAddr);
+    const lineageInfo =
+      curItem?.lineageIdHex && multiCatalog?.lineages
+        ? multiCatalog.lineages.get(curItem.lineageIdHex)
+        : null;
+    const replicas = lineageInfo?.replicas || (curItem ? [curItem] : []);
+    const otherOnlineSubnets = (connectedSubnets || []).filter(
+      (s) => s.online && s.chainUuid && s.chainUuid !== curItem?.subnetChainUuid
+    );
+    const allWalletIds = wallet?.getAllSubnetIdentities?.() || {};
+
+    backdrop.innerHTML = `
+      <div class="slx-modal-card" style="width:min(700px,96vw);" onclick="event.stopPropagation()">
+        <div class="slx-modal-header">
+          <div>
+            <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
+              <strong style="font-size:0.96rem;color:#f8fafc;">⇄ ${spec.icon} Cross-Subnet HFS Provenance, Copy Flags &amp; Migration</strong>
+              <span style="padding:0.14rem 0.48rem;border-radius:999px;background:rgba(16,185,129,0.18);border:1px solid rgba(52,211,153,0.5);color:#6ee7b7;font-family:monospace;font-size:0.65rem;font-weight:700;">Single Active Subnet Invariant</span>
+            </div>
+            <div style="font-size:0.71rem;color:#94a3b8;margin-top:2px;">
+              One unified keypair (<code>${shortHex(wallet?.keypair?.address || '')}</code>) controls your Identities &amp; HFS deployments across all subnets — with at most <strong>one active subnet</strong> per lineage and explicit <code>isCopy</code> flags on secondary copies.
+            </div>
+          </div>
+          <button type="button" class="slx-mini-btn" id="slxRepModalClose">✕</button>
+        </div>
+
+        <div class="slx-modal-body">
+          ${
+            repModalFeedback
+              ? `<div style="padding:0.48rem 0.7rem;border-radius:0.5rem;background:rgba(14,165,233,0.16);border:1px solid rgba(56,189,248,0.48);color:#bae6fd;font-family:monospace;font-size:0.72rem;">${escapeHtmlText(repModalFeedback)}</div>`
+              : ''
+          }
+
+          ${
+            !curItem
+              ? `<div class="slx-panel-box"><div style="color:#94a3b8;font-size:0.76rem;">Select an HFS deployment first to inspect its cross-subnet lineage.</div></div>`
+              : `
+            <div class="slx-panel-box">
+              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:0.5rem;flex-wrap:wrap;">
+                <div>
+                  <strong style="color:#f8fafc;font-size:0.86rem;">${spec.icon} ${escapeHtmlText(curItem.label)}</strong>
+                  <div style="font-family:monospace;font-size:0.68rem;color:#94a3b8;margin-top:3px;">
+                    Lineage ID: <code>${escapeHtmlText(curItem.lineageIdHex || '—')}</code><br/>
+                    Origin: <strong>${escapeHtmlText(curItem.originTarget?.shortLabel || curItem.subnetShortLabel || '—')}</strong> (<code>${escapeHtmlText(curItem.originTarget?.contractAddr || curItem.primaryAddr)}</code>)<br/>
+                    Sole Active Subnet: <strong style="color:#6ee7b7;">${escapeHtmlText(curItem.activeTarget?.shortLabel || curItem.subnetShortLabel || '—')}</strong> (<code>${escapeHtmlText(curItem.activeTarget?.contractAddr || curItem.primaryAddr)}</code> • Epoch #${Number(curItem.replica?.migrationEpoch || 0)})
+                  </div>
+                </div>
+                <span class="slx-hfs-wl-pill ${curItem.isWritable ? 'valid' : 'spam'}">
+                  ${escapeHtmlText(curItem.badge?.icon || '🟢')} ${escapeHtmlText(curItem.badge?.shortText || 'ACTIVE')}
+                </span>
+              </div>
+            </div>
+
+            <div class="slx-panel-box">
+              <strong style="color:#7dd3fc;font-size:0.8rem;">🌐 Deployments in This Lineage Across Connected Subnets (${replicas.length})</strong>
+              <div style="display:flex;flex-direction:column;gap:0.42rem;margin-top:0.35rem;">
+                ${replicas
+                  .map((r) => {
+                    const isLocal =
+                      r.subnetChainUuid === curItem.subnetChainUuid &&
+                      r.primaryAddr === curItem.primaryAddr;
+                    return `
+                      <div class="slx-hfs-row ${r.isWritable ? 'valid' : ''}">
+                        <div style="display:flex;flex-direction:column;gap:2px;">
+                          <div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;">
+                            <strong>${escapeHtmlText(r.subnetShortLabel || r.subnetName)}</strong>
+                            <span style="font-family:monospace;font-size:0.65rem;color:${r.isWritable ? '#6ee7b7' : '#fcd34d'};">
+                              ${escapeHtmlText(r.badge?.icon || '')} ${escapeHtmlText(r.badge?.shortText || r.replica?.replicaFlagName || 'ACTIVE')}${r.isCopy ? ' • isCopy=true' : ''}
+                            </span>
+                            ${isLocal ? '<span style="font-family:monospace;font-size:0.62rem;color:#38bdf8;">(Viewing)</span>' : ''}
+                          </div>
+                          <div style="font-family:monospace;font-size:0.68rem;color:#94a3b8;">
+                            <code>${escapeHtmlText(r.primaryAddr)}</code> • Controller <code>${shortHex(r.controllerEoa || '')}</code>
+                          </div>
+                        </div>
+                        <div>
+                          ${
+                            !isLocal
+                              ? `<button type="button" class="slx-mini-btn sky" data-rep-jump-sub="${escapeHtmlText(r.subnetKey || r.subnetChainUuid)}" data-rep-jump-addr="${escapeHtmlText(r.primaryAddr)}">Switch Subnet →</button>`
+                              : ''
+                          }
+                        </div>
+                      </div>
+                    `;
+                  })
+                  .join('')}
+              </div>
+            </div>
+
+            <div class="slx-panel-box">
+              <strong style="color:#c4b5fd;font-size:0.79rem;">🔑 Unified Keypair Identities Across Subnets (${Object.keys(allWalletIds).length} Cached)</strong>
+              <div style="font-family:monospace;font-size:0.68rem;color:#cbd5e1;margin-top:2px;">
+                Controlling Keypair EOA: <code>${escapeHtmlText(wallet?.keypair?.address || '')}</code>
+                ${
+                  connectedSubnets.length
+                    ? `<div style="display:flex;gap:0.4rem;flex-wrap:wrap;margin-top:0.35rem;">` +
+                      connectedSubnets
+                        .map((s) => {
+                          const idOnSub = s.identityRecord || allWalletIds[s.chainUuid];
+                          return `<span style="padding:0.16rem 0.48rem;border-radius:0.4rem;background:rgba(15,23,42,0.85);border:1px solid rgba(71,85,105,0.6);">${escapeHtmlText(s.shortLabel || s.name)}: ${
+                            idOnSub?.identityAddr
+                              ? `<strong style="color:#6ee7b7;">@${escapeHtmlText(idOnSub.nickname || 'id')}</strong> (${shortHex(idOnSub.identityAddr)})`
+                              : '<span style="color:#94a3b8;">Auto-created on first tx</span>'
+                          }</span>`;
+                        })
+                        .join('') +
+                      `</div>`
+                    : ''
+                }
+              </div>
+            </div>
+
+            ${
+              curItem.isControlledByWallet && replicaDeployer && otherOnlineSubnets.length > 0
+                ? `
+              <div class="slx-panel-box" style="border-color:rgba(52,211,153,0.45);">
+                <strong style="color:#6ee7b7;font-size:0.81rem;">🚀 Copy, Mirror, or Migrate "${escapeHtmlText(curItem.label)}" to Another Subnet</strong>
+                <div style="font-size:0.71rem;color:#cbd5e1;margin-top:2px;">
+                  Uses your exact same keypair across subnets. <strong>Mirror Copy</strong> keeps this subnet active and flags the target <code>MIRROR_COPY (isCopy=true)</code>; <strong>Migrate Active Subnet</strong> atomically retires this deployment (<code>MIGRATED_OUT</code>) and activates the target subnet at <code>Epoch #${Number(curItem.replica?.migrationEpoch || 0) + 1}</code>.
+                </div>
+                <div style="display:flex;gap:0.45rem;align-items:center;flex-wrap:wrap;margin-top:0.45rem;">
+                  <label style="font-size:0.72rem;font-weight:700;color:#7dd3fc;">Target Subnet:</label>
+                  <select id="slxRepTargetSubnet" class="slx-input-field" style="max-width:310px;padding:0.34rem 0.55rem;font-size:0.73rem;">
+                    ${otherOnlineSubnets
+                      .map(
+                        (s) =>
+                          `<option value="${escapeHtmlText(s.chainUuid)}">${escapeHtmlText(s.name)} (${escapeHtmlText(s.chainUuid.slice(0, 8))}…)</option>`
+                      )
+                      .join('')}
+                  </select>
+                </div>
+                <div id="slxRepProgress" style="display:none;margin-top:0.45rem;"></div>
+                <div style="display:flex;gap:0.45rem;flex-wrap:wrap;margin-top:0.5rem;">
+                  ${
+                    curItem.effectiveStatus === 'PRIMARY_ACTIVE'
+                      ? `
+                    <button type="button" class="slx-mini-btn sky" data-rep-op="mirror">🪞 Mirror Copy (Read-Only Standby)</button>
+                    <button type="button" class="slx-mini-btn emerald" data-rep-op="migrate">⚡ Migrate Active Subnet →</button>
+                  `
+                      : ''
+                  }
+                  <button type="button" class="slx-mini-btn" data-rep-op="clone">📋 Clone Independent Copy</button>
+                </div>
+              </div>
+            `
+                : !otherOnlineSubnets.length
+                  ? `<div class="slx-panel-box"><div style="color:#94a3b8;font-size:0.73rem;">Connect a second online subnet in the top Subnet Bar to Mirror, Clone, or Migrate HFSes across subnets.</div></div>`
+                  : !curItem.isControlledByWallet
+                    ? `<div class="slx-panel-box"><div style="color:#94a3b8;font-size:0.73rem;">Only the controlling keypair (<code>${shortHex(curItem.controllerEoa || '')}</code>) can Mirror or Migrate this HFS lineage.</div></div>`
+                    : ''
+            }
+          `
+          }
+        </div>
+      </div>
+    `;
+
+    backdrop.querySelector('#slxRepModalClose')?.addEventListener('click', () => {
+      backdrop.classList.remove('is-open');
+    });
+
+    backdrop.querySelectorAll('[data-rep-jump-sub]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const subK = btn.getAttribute('data-rep-jump-sub');
+        const addr = btn.getAttribute('data-rep-jump-addr');
+        backdrop.classList.remove('is-open');
+        switchBrowserToSubnetAndHfs(subK, addr);
+      });
+    });
+
+    backdrop.querySelectorAll('[data-rep-op]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const op = btn.getAttribute('data-rep-op');
+        const tgtUuid = backdrop.querySelector('#slxRepTargetSubnet')?.value || '';
+        const tgtSub = otherOnlineSubnets.find((s) => s.chainUuid === tgtUuid);
+        const srcSub =
+          connectedSubnets.find((s) => s.chainUuid === curItem.subnetChainUuid) || {
+            rpcUrl: rpcUrlFn(),
+            chainUuid: curItem.subnetChainUuid,
+            name: curItem.subnetName || 'Current Subnet',
+          };
+        if (!tgtSub || !curItem || !replicaDeployer) return;
+
+        const progEl = backdrop.querySelector('#slxRepProgress');
+        const prog = createModalProgressController(progEl);
+        backdrop.querySelectorAll('[data-rep-op]').forEach((b) => (b.disabled = true));
+
+        try {
+          if (op === 'mirror' || op === 'clone') {
+            const isMirror = op === 'mirror';
+            prog.start(
+              `${isMirror ? 'Mirroring' : 'Cloning'} "${curItem.label}" to ${tgtSub.shortLabel || tgtSub.name}…`,
+              'Using unified keypair & sealing on-chain Copy Flag in HfsReplicaRegistry',
+              15
+            );
+            const res = await multiSubnetMgr.copyHfsToSubnet({
+              typeName,
+              sourceSubnet: srcSub,
+              targetSubnet: tgtSub,
+              sourceInstance: curItem,
+              copyFlag: isMirror ? REPLICA_FLAGS.MIRROR_COPY : REPLICA_FLAGS.CLONE_COPY,
+              label: isMirror ? curItem.label : `${curItem.label} (Clone)`,
+              deployTargetFn: async (ctx) =>
+                replicaDeployer({
+                  wallet: ctx.wallet,
+                  label: ctx.label,
+                  rpcUrl: ctx.rpcUrl,
+                  metaExtra: ctx.metaExtra,
+                  sourceInstance: ctx.sourceInstance,
+                  sourceRpcUrl: srcSub.rpcUrl,
+                  mode: ctx.mode,
+                  onStatus: ctx.onStatus,
+                }),
+              onStatus: (msg, m) => prog.update(msg, m),
+            });
+            prog.complete(
+              `✓ ${isMirror ? 'Mirror Copy (flag=2, isCopy=true)' : 'Clone Copy (flag=4, isCopy=true)'} deployed at ${shortHex(res.targetAddr)}!`
+            );
+            repModalFeedback = `✓ Deployed ${isMirror ? 'Mirror Copy' : 'Clone Copy'} (${shortHex(res.targetAddr)}) on ${tgtSub.shortLabel || tgtSub.name}!`;
+            await refreshList({ selectKey: curItem.selectionKey });
+          } else if (op === 'migrate') {
+            prog.start(
+              `Migrating Active Subnet of "${curItem.label}" to ${tgtSub.shortLabel || tgtSub.name}…`,
+              'Atomically retiring source (MIGRATED_OUT) & activating target at Epoch + 1',
+              15
+            );
+            const existingMirror = replicas.find(
+              (r) =>
+                r.subnetChainUuid === tgtSub.chainUuid &&
+                r.replica?.replicaFlag === REPLICA_FLAGS.MIRROR_COPY
+            );
+            const res = await multiSubnetMgr.migrateHfsToSubnet({
+              typeName,
+              sourceSubnet: srcSub,
+              targetSubnet: tgtSub,
+              sourceInstance: curItem,
+              existingTargetAddr: existingMirror?.primaryAddr || '',
+              syncTargetStateFn: customReplicaSyncFn || null,
+              deployTargetFn: async (ctx) =>
+                replicaDeployer({
+                  wallet: ctx.wallet,
+                  label: ctx.label,
+                  rpcUrl: ctx.rpcUrl,
+                  metaExtra: ctx.metaExtra,
+                  sourceInstance: ctx.sourceInstance,
+                  sourceRpcUrl: srcSub.rpcUrl,
+                  mode: 'MIGRATE',
+                  onStatus: ctx.onStatus,
+                }),
+              onStatus: (msg, m) => prog.update(msg, m),
+            });
+            prog.complete(
+              `✓ Active Subnet migrated to ${tgtSub.shortLabel || tgtSub.name} (Epoch #${res.migrationEpoch})!`
+            );
+            repModalFeedback = `✓ Source retired (MIGRATED_OUT) and ${tgtSub.shortLabel || tgtSub.name} (${shortHex(res.activeTarget.contractAddr)}) is now the sole PRIMARY_ACTIVE @ Epoch #${res.migrationEpoch}!`;
+            await refreshList({ selectKey: curItem.selectionKey });
+          }
+        } catch (err) {
+          prog.fail(err?.message || String(err));
+          backdrop.querySelectorAll('[data-rep-op]').forEach((b) => (b.disabled = false));
+        }
+      });
+    });
+  }
+
+  function openReplicaModal() {
+    repModalFeedback = '';
+    let backdrop = document.getElementById('slxHfsReplicaModalBackdrop');
+    if (!backdrop) {
+      backdrop = document.createElement('div');
+      backdrop.id = 'slxHfsReplicaModalBackdrop';
+      backdrop.className = 'slx-modal-backdrop';
+      backdrop.onclick = () => backdrop.classList.remove('is-open');
+      document.body.appendChild(backdrop);
+    }
+    backdrop.classList.add('is-open');
+    renderReplicaModal();
+  }
 
   function renderWhitelistModal() {
     const backdrop = document.getElementById('slxHfsWhitelistModalBackdrop');
@@ -2199,20 +2711,39 @@ export function mountHfsRegistryDropdown({
       backdrop.className = 'slx-modal-backdrop';
       document.body.appendChild(backdrop);
     }
+    const subnetChoices =
+      connectedSubnets.filter((s) => s.online && s.rpcUrl).length > 0
+        ? connectedSubnets.filter((s) => s.online && s.rpcUrl)
+        : SlxSubnetManager.listSubnets().filter((s) => Boolean(s.rpcUrl));
+    const curSubKey = SlxSubnetManager.getActiveSubnetKey();
+
     backdrop.classList.add('is-open');
     backdrop.innerHTML = `
-      <div class="slx-modal-card" style="width:min(490px,95vw);" onclick="event.stopPropagation()">
+      <div class="slx-modal-card" style="width:min(510px,95vw);" onclick="event.stopPropagation()">
         <div class="slx-modal-header">
           <div>
             <strong style="font-size:0.95rem;color:#f8fafc;">${spec.icon} ${escapeHtmlText(spec.modalTitle)}</strong>
             <div style="font-size:0.71rem;color:#94a3b8;margin-top:2px;">
-              Instantiates a live WASM HFS on Subnet 1 and registers it in <code>HfsRegistry</code> under your Unified Identity.
+              Choose any connected subnet to anchor this HFS deployment using your unified keypair (<code>${shortHex(wallet?.keypair?.address || '')}</code>).
             </div>
           </div>
           <button type="button" class="slx-mini-btn" id="slxHfsDeployClose">✕</button>
         </div>
         <form id="slxHfsDeployForm" class="slx-modal-body">
           <div class="slx-panel-box">
+            <label style="font-size:0.75rem;font-weight:700;color:#6ee7b7;" for="slxHfsDeployTargetSubnet">
+              Target Subnet (Anchored Active Primary)
+            </label>
+            <select id="slxHfsDeployTargetSubnet" class="slx-input-field" style="margin-bottom:0.55rem;">
+              ${subnetChoices
+                .map(
+                  (s) =>
+                    `<option value="${escapeHtmlText(s.key || s.chainUuid)}" ${
+                      s.key === curSubKey ? 'selected' : ''
+                    }>${escapeHtmlText(s.name)} (${escapeHtmlText((s.chainUuid || s.subnetId || '').slice(0, 8))})</option>`
+                )
+                .join('')}
+            </select>
             <label style="font-size:0.75rem;font-weight:700;color:#7dd3fc;" for="slxHfsDeployLabel">
               Instance Display Name (shown in Global Dropdown)
             </label>
@@ -2229,7 +2760,7 @@ export function mountHfsRegistryDropdown({
           <div style="display:flex;justify-content:flex-end;gap:0.45rem;">
             <button type="button" class="slx-mini-btn" id="slxHfsDeployCancel">Cancel</button>
             <button type="submit" id="slxHfsDeploySubmit" style="padding:0.5rem 1rem;" class="slx-mini-btn emerald">
-              🚀 Deploy &amp; Register on Subnet 1
+              🚀 Deploy &amp; Register Primary HFS
             </button>
           </div>
         </form>
@@ -2244,6 +2775,7 @@ export function mountHfsRegistryDropdown({
       backdrop.classList.remove('is-open');
     });
 
+    const subSel = backdrop.querySelector('#slxHfsDeployTargetSubnet');
     const inp = backdrop.querySelector('#slxHfsDeployLabel');
     const statusEl = backdrop.querySelector('#slxHfsDeployStatus');
     const submitBtn = backdrop.querySelector('#slxHfsDeploySubmit');
@@ -2254,26 +2786,37 @@ export function mountHfsRegistryDropdown({
       ev.preventDefault();
       const label = String(inp?.value || '').trim();
       if (!label) return;
+      const pickedSubVal = subSel?.value || curSubKey;
+      const pickedSub =
+        subnetChoices.find((s) => (s.key || s.chainUuid) === pickedSubVal) || subnetChoices[0];
+      const targetRpcUrl = pickedSub?.rpcUrl || rpcUrlFn();
+      const targetSubLabel = pickedSub?.shortLabel || pickedSub?.name || 'selected subnet';
+
       inp.disabled = true;
+      if (subSel) subSel.disabled = true;
       submitBtn.disabled = true;
-      submitBtn.textContent = '⏳ Deploying on Subnet 1…';
+      submitBtn.textContent = `⏳ Deploying on ${targetSubLabel}…`;
       deployProg.start(
-        `Deploying "${label}" on Subnet 1…`,
-        'Instantiating WASM HFS & registering in HfsRegistry',
+        `Deploying "${label}" on ${targetSubLabel}…`,
+        'Instantiating WASM HFS & registering in HfsRegistry under your unified keypair',
         16
       );
       try {
         const created = await defaultDeployer({
           wallet,
           label,
-          rpcUrl: rpcUrlFn(),
+          rpcUrl: targetRpcUrl,
           onStatus: (s, meta) => {
             deployProg.update(s, meta);
           },
         });
-        deployProg.complete(`✓ "${label}" Live on Subnet 1!`);
+        deployProg.complete(`✓ "${label}" Live on ${targetSubLabel}!`);
         await new Promise((r) => setTimeout(r, 240));
         backdrop.classList.remove('is-open');
+        if (pickedSub?.key && pickedSub.key !== curSubKey) {
+          switchBrowserToSubnetAndHfs(pickedSub.key, created.primaryAddr);
+          return;
+        }
         setUrlHfsParam(created.primaryAddr);
         await refreshList({ selectKey: created.selectionKey });
         if (onSelectInstance) {
@@ -2283,6 +2826,7 @@ export function mountHfsRegistryDropdown({
         }
       } catch (err) {
         inp.disabled = false;
+        if (subSel) subSel.disabled = false;
         submitBtn.disabled = false;
         submitBtn.textContent = '🚀 Retry Deploy & Register';
         deployProg.fail(err?.message || String(err));
@@ -2319,12 +2863,16 @@ export function mountHfsRegistryDropdown({
   }
 
   return {
+    refresh: refreshList,
     refreshList,
     getInstances: () => instances,
+    getRemoteInstances: () => remoteInstances,
     getWhitelistedInstances: () => whitelistedItems,
     getSpamInstances: () => spamItems,
+    getActiveSelection: () => activeSelection,
     openDeployModal,
     openWhitelistModal,
+    openReplicaModal,
     setSelectedAddr,
   };
 }

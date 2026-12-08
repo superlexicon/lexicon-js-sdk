@@ -1538,7 +1538,7 @@ export class DiligenceVaultClient {
   async executeViaIdentity(wallet, innerCalldataHex, fnLabel = 'DiligenceVault') {
     const vault = await this.resolveAddress();
     if (!vault) throw new Error('DiligenceVault HFS address not resolved on this subnet.');
-    const idRec = wallet.getIdentityRecord?.();
+    const idRec = wallet.getIdentityRecord?.(wallet.keypair?.address, { rpcUrl: this.rpcUrl });
     if (!idRec?.identityAddr) {
       throw new Error('Create or sign in to your Passkey Identity first.');
     }
@@ -1583,7 +1583,7 @@ export class DiligenceVaultClient {
   async inspectViewerAndAdminState(wallet) {
     const vault = await this.resolveAddress();
     if (!vault) return null;
-    const idRec = wallet?.getIdentityRecord?.();
+    const idRec = wallet?.getIdentityRecord?.(wallet?.keypair?.address, { rpcUrl: this.rpcUrl });
     const myId = idRec?.identityAddr ? idRec.identityAddr.toLowerCase() : ZERO_ADDR;
     const rawHex = await slxNodeRpc(this.rpcUrl, 'eth_call', [
       { to: vault, data: DiligenceVaultAbi.getVaultMeta(myId) },
@@ -1648,7 +1648,7 @@ export class DiligenceVaultClient {
   async submitAccessRequest(wallet, { name = '', firm = '', email = '', note = '' } = {}) {
     const vault = await this.resolveAddress();
     if (!vault) throw new Error('DiligenceVault not found on-chain.');
-    const idRec = wallet.getIdentityRecord?.();
+    const idRec = wallet.getIdentityRecord?.(wallet.keypair?.address, { rpcUrl: this.rpcUrl });
     if (!idRec?.identityAddr) throw new Error('Create or sign in to your Identity first.');
     const myId = idRec.identityAddr.toLowerCase();
 
@@ -1688,7 +1688,7 @@ export class DiligenceVaultClient {
   async claimBootstrapAdmin(wallet, rawBootstrapCode) {
     const vault = await this.resolveAddress();
     if (!vault) throw new Error('DiligenceVault not found on-chain.');
-    const idRec = wallet.getIdentityRecord?.();
+    const idRec = wallet.getIdentityRecord?.(wallet.keypair?.address, { rpcUrl: this.rpcUrl });
     if (!idRec?.identityAddr) throw new Error('Sign in or create your Passkey Identity first.');
     const myId = idRec.identityAddr.toLowerCase();
 
@@ -1830,7 +1830,7 @@ export class DiligenceVaultClient {
     if (!/^0x[0-9a-f]{40}$/.test(officerLow) || officerLow === ZERO_ADDR) {
       throw new Error('Invalid Charter Officer Identity address (0x…).');
     }
-    const idRec = wallet.getIdentityRecord?.();
+    const idRec = wallet.getIdentityRecord?.(wallet.keypair?.address, { rpcUrl: this.rpcUrl });
     if (!idRec?.identityAddr) throw new Error('Sign in with your Charter Admin Identity first.');
     const myId = idRec.identityAddr.toLowerCase();
 
@@ -1904,7 +1904,7 @@ export class DiligenceVaultClient {
   }
 
   async listAllItems(wallet = null, { maxItems = 64 } = {}) {
-    const idRec = wallet?.getIdentityRecord?.();
+    const idRec = wallet?.getIdentityRecord?.(wallet?.keypair?.address, { rpcUrl: this.rpcUrl });
     const viewer = idRec?.identityAddr ? idRec.identityAddr.toLowerCase() : ZERO_ADDR;
     const all = [];
     let totalCount = 0;
@@ -1942,7 +1942,7 @@ export class DiligenceVaultClient {
   ) {
     const vault = await this.resolveAddress();
     if (!vault) return { itemCek32: null, itemRecord: null, role: 'none', isExpired: false };
-    const idRec = wallet?.getIdentityRecord?.();
+    const idRec = wallet?.getIdentityRecord?.(wallet?.keypair?.address, { rpcUrl: this.rpcUrl });
     const myId = idRec?.identityAddr ? idRec.identityAddr.toLowerCase() : ZERO_ADDR;
     const state = vaultState || (await this.inspectViewerAndAdminState(wallet));
     const item = itemRecord || (await this.getItem(itemId, myId));
@@ -2101,7 +2101,7 @@ export class DiligenceVaultClient {
   ) {
     const vault = await this.resolveAddress();
     if (!vault) throw new Error('Vault not found on-chain.');
-    const idRec = wallet.getIdentityRecord?.();
+    const idRec = wallet.getIdentityRecord?.(wallet.keypair?.address, { rpcUrl: this.rpcUrl });
     if (!idRec?.identityAddr) throw new Error('Create or sign in to your Identity first.');
     const myId = idRec.identityAddr.toLowerCase();
 
@@ -2184,7 +2184,7 @@ export class DiligenceVaultClient {
       throw new Error('Invalid viewer Identity address (0x…).');
     }
 
-    const idRec = wallet.getIdentityRecord?.();
+    const idRec = wallet.getIdentityRecord?.(wallet.keypair?.address, { rpcUrl: this.rpcUrl });
     const myId = idRec?.identityAddr ? idRec.identityAddr.toLowerCase() : ZERO_ADDR;
     const [item, onChainPubs] = await Promise.all([
       this.getItem(itemId, myId),

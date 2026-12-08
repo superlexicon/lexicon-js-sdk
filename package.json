@@ -50,6 +50,7 @@
     "./ifrs-human-gl": "./src/ifrs-human-gl.js",
     "./fleet-social": "./src/fleet-social.js",
     "./diligence-vault": "./src/diligence-vault.js",
+    "./multi-subnet": "./src/multi-subnet.js",
     "./ui": {
       "types": "./src/ui/index.d.ts",
       "default": "./src/ui/index.js"

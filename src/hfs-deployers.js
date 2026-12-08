@@ -42,6 +42,7 @@ import {
   decodeEntityProfileHex,
   decodeCompanySocialOverviewHex,
   resolveSovereignSuperlexiconCharter,
+  resolveSovereignRegistryContext,
   checkSuperlexiconDeveloperStanding,
   resolveIdentityEncryptionKeys,
   DiligenceVaultAbi,
@@ -75,6 +76,7 @@ export {
   decodeEntityProfileHex,
   decodeCompanySocialOverviewHex,
   resolveSovereignSuperlexiconCharter,
+  resolveSovereignRegistryContext,
   checkSuperlexiconDeveloperStanding,
 };
 
@@ -2897,6 +2899,9 @@ export async function deployNewDiligenceVaultHfs({
   label = '',
   sovereignCharterAddr = '',
   rpcUrl = getDefaultNodeWsUrl(),
+  metaExtra = {},
+  vaultMasterKey32Override = null,
+  inboxSeed32Override = null,
   onStatus = null,
 }) {
   const idRec = await wallet.ensureIdentityWithPrompt({ rpcUrl, appName: 'CipherVault' });
@@ -2907,13 +2912,11 @@ export async function deployNewDiligenceVaultHfs({
   const myEoa = wallet.keypair.address;
   const myPriv = wallet.keypair.privateKey;
 
-  const sovInfo = await resolveSovereignSuperlexiconCharter({ rpcUrl }).catch(() => null);
-  const { manifest } = await SlxHfsCache.hydrateWithManifest({ rpcUrl }).catch(() => ({
-    manifest: null,
-  }));
+  const sovCtx = await resolveSovereignRegistryContext(rpcUrl);
+  const manifest = sovCtx.manifest;
   const vaultCodeHash =
     manifest?.codeHashes?.diligence_vault || DILIGENCE_VAULT_V3_CODE_HASH;
-  const reg = (manifest?.hfsRegistry || sovInfo?.hfsRegistry || '').toLowerCase();
+  const reg = (sovCtx.hfsRegistry || manifest?.hfsRegistry || '').toLowerCase();
   if (!reg) throw new Error('Unable to resolve HfsRegistry address on this subnet.');
 
   const charterLow = String(sovereignCharterAddr || '').trim().toLowerCase();
@@ -2924,7 +2927,7 @@ export async function deployNewDiligenceVaultHfs({
       ? 'Corporate Encrypted Data Room'
       : `${idRec.handle || '@user'} Personal CipherVault`);
 
-  if (!isCorporate || charterLow !== String(sovInfo?.sovereignCharter || '').toLowerCase()) {
+  if (!isCorporate || charterLow !== String(sovCtx.sovereignCharter || '').toLowerCase()) {
     assertNotConfusableSuperlexiconName(cleanLabel);
   }
 
@@ -2955,8 +2958,14 @@ export async function deployNewDiligenceVaultHfs({
     );
   }
 
-  const vaultMasterKey32 = randomBytes(32);
-  const inboxSeed32 = randomBytes(32);
+  const vaultMasterKey32 =
+    vaultMasterKey32Override instanceof Uint8Array && vaultMasterKey32Override.length === 32
+      ? new Uint8Array(vaultMasterKey32Override)
+      : randomBytes(32);
+  const inboxSeed32 =
+    inboxSeed32Override instanceof Uint8Array && inboxSeed32Override.length === 32
+      ? new Uint8Array(inboxSeed32Override)
+      : randomBytes(32);
   const inboxKeys = deriveIdentityEncryptionKeys(bytesToHex(inboxSeed32, true), newVaultAddr);
   const inboxPub = packInboxPublicKeys({
     secpPub64Bytes: inboxKeys.secpPub64Bytes,
@@ -2985,6 +2994,7 @@ export async function deployNewDiligenceVaultHfs({
     mode: isCorporate ? 'corporate' : 'personal',
     ownerIdentity: isCorporate ? '' : myId,
     sovereignCharter: isCorporate ? charterLow : '',
+    ...(metaExtra && typeof metaExtra === 'object' ? metaExtra : {}),
   };
   const regCd = HfsRegistryAbi.registerInstance(
     'DILIGENCE_VAULT',
@@ -3040,6 +3050,7 @@ export async function deployNewDiligenceVaultHfs({
     primaryAddr: newVaultAddr,
     label: cleanLabel,
     meta: metaObj,
+    registeredInHfsRegistry: true,
     selectionKey: makeHfsSelectionKey(newVaultAddr, {}),
   };
 }

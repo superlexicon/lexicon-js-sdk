@@ -1429,6 +1429,20 @@ export async function slxNodeRpc(endpointUrl, method, params = [], timeoutMs = 1
 
 const _chainInfoByRpcCache = new Map();
 
+export function slxPrimeSubnetChainInfoCache(rpcUrl, info) {
+  const key = String(rpcUrl || '').trim();
+  if (!key || !info) return;
+  _chainInfoByRpcCache.set(key, {
+    chainUuid: String(info.chainUuid || '').trim(),
+    u53ChainId: BigInt(info.u53ChainId ?? 1337n),
+  });
+}
+
+export function slxGetCachedChainInfoSync(rpcUrl) {
+  const key = String(rpcUrl || '').trim();
+  return _chainInfoByRpcCache.get(key) || null;
+}
+
 export async function slxResolveSubnetChainInfo(rpcUrl) {
   const key = String(rpcUrl || '').trim();
   if (_chainInfoByRpcCache.has(key)) {
@@ -1477,13 +1491,20 @@ export class SlxNonceQueue {
       return;
     }
     const low = String(addrHex).toLowerCase();
-    this.nextNonceByAddr.delete(low);
-    this.inFlightByAddr.delete(low);
+    for (const k of Array.from(this.nextNonceByAddr.keys())) {
+      if (k === low || k.endsWith(`::${low}`)) this.nextNonceByAddr.delete(k);
+    }
+    for (const k of Array.from(this.inFlightByAddr.keys())) {
+      if (k === low || k.endsWith(`::${low}`)) this.inFlightByAddr.delete(k);
+    }
   }
 
-  release(addrHex, nonceBig) {
+  release(addrHex, nonceBig, rpcUrl = '') {
     if (!addrHex) return;
     const low = String(addrHex).toLowerCase();
+    const targetRpc = String(rpcUrl || this.rpcUrlFn() || '').trim().toLowerCase();
+    const scopedKey = `${targetRpc}::${low}`;
+    this.inFlightByAddr.get(scopedKey)?.delete(BigInt(nonceBig));
     this.inFlightByAddr.get(low)?.delete(BigInt(nonceBig));
   }
 
@@ -1501,7 +1522,8 @@ export class SlxNonceQueue {
     label = 'tx',
   }) {
     const senderAddr = sovereignAccount ? sovereignAccount.address : computeAddress(privateKey);
-    const key = senderAddr.toLowerCase();
+    const rpcUrlNow = String(this.rpcUrlFn() || '').trim();
+    const key = `${rpcUrlNow.toLowerCase()}::${senderAddr.toLowerCase()}`;
     const prevLock = this.mutexByAddr.get(key) || Promise.resolve();
 
     let releaseLock;
@@ -1515,7 +1537,7 @@ export class SlxNonceQueue {
 
     await prevLock.catch(() => {});
     try {
-      const rpcUrl = this.rpcUrlFn();
+      const rpcUrl = rpcUrlNow || this.rpcUrlFn();
       const [chainNonceHex, chainInfo] = await Promise.all([
         slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [senderAddr, 'latest']),
         chainId === null || sovereignAccount ? slxResolveSubnetChainInfo(rpcUrl) : Promise.resolve(null),
