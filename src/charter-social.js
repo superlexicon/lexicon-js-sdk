@@ -24,7 +24,7 @@ import {
   decodeUintWord,
   decodeAddrWord,
 } from './abi.js';
-import { getDefaultNodeWsUrl, SlxHfsCache, slxNodeRpc } from './rpc.js';
+import { getDefaultNodeWsUrl, SlxHfsCache, SlxSubnetManager, slxNodeRpc } from './rpc.js';
 
 export const SUBGROUP_ALL_MEMBERS_SLUG =
   '0x2d6fd82dccd40f16639bc58f11cdac93aa27f4dca7ba174e4232571848422afc';
@@ -466,16 +466,52 @@ export function decodeCompanySocialOverviewHex(hex) {
 // 3. Sovereign `Superlexicon Pte. Ltd.` & Developer Standing Resolver
 // ---------------------------------------------------------------------------
 
-export async function resolveSovereignSuperlexiconCharter(rpcUrl = getDefaultNodeWsUrl()) {
+export async function resolveSovereignSuperlexiconCharterRoute(rpcUrl = getDefaultNodeWsUrl()) {
   try {
-    const { manifest } = await SlxHfsCache.hydrateWithManifest();
+    const { manifest } = await SlxHfsCache.hydrateWithManifest(rpcUrl);
+    const sovObj = manifest?.sovereignSuperlexicon || manifest?.superlexiconCharter || null;
+
+    // If this subnet's manifest redirects `Superlexicon Pte. Ltd.` to its single active subnet (Subnet 1),
+    // route sovereign Charter queries directly to that active subnet rather than maintaining a local copy!
+    const activeCharter = sovObj?.activeCorporateCharter || '';
+    const activeChainUuid = sovObj?.activeChainUuid || sovObj?.redirectToChainUuid || '';
+    if (
+      activeCharter &&
+      /^0x[0-9a-f]{40}$/i.test(activeCharter) &&
+      activeCharter !== ZERO_ADDR
+    ) {
+      let routedRpc = '';
+      if (Array.isArray(manifest?.subnet1WsUrls) && manifest.subnet1WsUrls[0]) {
+        routedRpc = manifest.subnet1WsUrls[0];
+      } else if (Array.isArray(manifest?.subnet1RpcUrls) && manifest.subnet1RpcUrls[0]) {
+        routedRpc = manifest.subnet1RpcUrls[0];
+      } else {
+        const matchSub = SlxSubnetManager.listSubnets().find(
+          (s) =>
+            (activeChainUuid && s.chainUuid === activeChainUuid) ||
+            s.key === 'subnet1'
+        );
+        routedRpc = matchSub?.rpcUrl || getDefaultNodeWsUrl();
+      }
+      return {
+        charterAddr: activeCharter.toLowerCase(),
+        rpcUrl: routedRpc || rpcUrl,
+        chainUuid: activeChainUuid,
+        redirected: true,
+      };
+    }
+
     const explicitSov =
-      manifest?.sovereignSuperlexicon?.corporateCharter ||
-      manifest?.superlexiconCharter?.corporateCharter ||
+      sovObj?.corporateCharter ||
       manifest?.sovereignCharter ||
       '';
     if (explicitSov && /^0x[0-9a-f]{40}$/i.test(explicitSov) && explicitSov !== ZERO_ADDR) {
-      return explicitSov.toLowerCase();
+      return {
+        charterAddr: explicitSov.toLowerCase(),
+        rpcUrl,
+        chainUuid: manifest?.chainUuid || '',
+        redirected: false,
+      };
     }
     const hfsReg = manifest?.institutional?.hfsRegistry || manifest?.hfsRegistry;
     if (hfsReg && hfsReg !== ZERO_ADDR) {
@@ -484,10 +520,22 @@ export async function resolveSovereignSuperlexiconCharter(rpcUrl = getDefaultNod
         'latest',
       ]);
       const addr = decodeAddrWord(sovHex);
-      if (addr && addr !== ZERO_ADDR) return addr.toLowerCase();
+      if (addr && addr !== ZERO_ADDR) {
+        return {
+          charterAddr: addr.toLowerCase(),
+          rpcUrl,
+          chainUuid: manifest?.chainUuid || '',
+          redirected: false,
+        };
+      }
     }
   } catch (_) {}
-  return '';
+  return { charterAddr: '', rpcUrl, chainUuid: '', redirected: false };
+}
+
+export async function resolveSovereignSuperlexiconCharter(rpcUrl = getDefaultNodeWsUrl()) {
+  const route = await resolveSovereignSuperlexiconCharterRoute(rpcUrl);
+  return route.charterAddr;
 }
 
 export async function checkSuperlexiconDeveloperStanding({
@@ -497,12 +545,14 @@ export async function checkSuperlexiconDeveloperStanding({
   storeAddr = '',
 } = {}) {
   const isDirectRf = !isPublicWebsiteRpcUrl(rpcUrl);
-  const sovCharter = await resolveSovereignSuperlexiconCharter(rpcUrl);
+  const sovRoute = await resolveSovereignSuperlexiconCharterRoute(rpcUrl);
+  const sovCharter = sovRoute.charterAddr;
+  const sovRpcUrl = sovRoute.rpcUrl || rpcUrl;
   const candidates = [identityAddr, eoaAddr].filter(
     (a) => a && /^0x[0-9a-f]{40}$/i.test(a) && a.toLowerCase() !== ZERO_ADDR
   );
 
-  // 1. Check AppStore.canPublish(actor) if AppStore is deployed and gated
+  // 1. Check AppStore.canPublish(actor) if AppStore is deployed and gated on `rpcUrl`
   if (storeAddr && storeAddr !== ZERO_ADDR && candidates.length > 0) {
     try {
       const gateHex = await slxNodeRpc(rpcUrl, 'eth_call', [
@@ -540,11 +590,11 @@ export async function checkSuperlexiconDeveloperStanding({
     } catch (_) {}
   }
 
-  // 2. Check sovereign Superlexicon CorporateCharter directly
+  // 2. Route Developer-standing query directly to the subnet where `Superlexicon Pte. Ltd.` is anchored!
   if (sovCharter && candidates.length > 0) {
     try {
       for (const cand of candidates) {
-        const okHex = await slxNodeRpc(rpcUrl, 'eth_call', [
+        const okHex = await slxNodeRpc(sovRpcUrl, 'eth_call', [
           {
             to: sovCharter,
             data: CharterSocialAbi.isSubgroupAuthorizedActor(SUBGROUP_DEVELOPERS_SLUG, cand),
@@ -565,10 +615,9 @@ export async function checkSuperlexiconDeveloperStanding({
     } catch (_) {}
   }
 
-  // 3. If connected via direct local LR2021 RF node (non-website gateway), subnet deploy is open;
-  //    on public website RPC, fail closed until user joins Superlexicon · Developers!
+  // 3. Direct local LR2021 RF / LAN nodes allow subnet deploys; public website RPC fails closed!
   return {
-    authorized: isDirectRf && !sovCharter,
+    authorized: isDirectRf,
     inDevelopersGroup: false,
     isDirectRf,
     sovereignCharter: sovCharter || '',

@@ -1442,16 +1442,14 @@ export declare function checkNicknameAvailabilityOnChain(
   reason: string;
 }>;
 
-// Multi-Subnet Client Coordinator & HfsReplicaRegistry (`./multi-subnet.js`)
+// Multi-Subnet Client Coordinator & Cross-Subnet Request Router (`./multi-subnet.js`)
 export declare const HFS_REPLICA_CODE_HASH: string;
 export declare const HFS_REPLICA_WIRE_REC_LEN: number;
 export declare const ERR_HFS_NOT_ACTIVE_REPLICA: number;
 export declare const REPLICA_FLAGS: Readonly<{
   UNSET: 0;
   PRIMARY_ACTIVE: 1;
-  MIRROR_COPY: 2;
   MIGRATED_OUT: 3;
-  CLONE_COPY: 4;
 }>;
 export declare const REPLICA_FLAG_NAMES: Readonly<Record<number, string>>;
 export declare const REPLICA_FLAG_LABELS: Readonly<Record<number, string>>;
@@ -1493,14 +1491,13 @@ export declare function reconcileCrossSubnetHfsCatalog(
   opts?: Record<string, any>
 ): {
   entries: Record<string, any>[];
+  activeEntries: Record<string, any>[];
+  redirectedEntries: Record<string, any>[];
   lineages: Map<string, Record<string, any>>;
   bySubnetAddr: Map<string, Record<string, any>>;
   subnetByUuid: Map<string, Record<string, any>>;
 };
 export declare function registerPrimaryHfsOnChain(
-  opts: Record<string, any>
-): Promise<Record<string, any>>;
-export declare function registerCopyHfsOnChain(
   opts: Record<string, any>
 ): Promise<Record<string, any>>;
 export declare class SlxMultiSubnetManager {
@@ -1518,9 +1515,40 @@ export declare class SlxMultiSubnetManager {
     typeName: string,
     opts?: { forceSubnetDiscovery?: boolean }
   ): Promise<Record<string, any>>;
-  copyHfsToSubnet(opts: Record<string, any>): Promise<Record<string, any>>;
-  mirrorHfsToSubnet(opts: Record<string, any>): Promise<Record<string, any>>;
-  cloneHfsToSubnet(opts: Record<string, any>): Promise<Record<string, any>>;
+  resolveHfsRoute(opts: {
+    chainUuid?: string;
+    rpcUrl?: string;
+    contractAddr: string;
+    typeName?: string;
+    forceSubnetDiscovery?: boolean;
+  }): Promise<Record<string, any>>;
+  routeCall(opts: {
+    chainUuid?: string;
+    rpcUrl?: string;
+    contractAddr: string;
+    dataHex: string;
+    from?: string;
+    blockTag?: string;
+    typeName?: string;
+  }): Promise<{ resultHex: string; route: Record<string, any> }>;
+  routeTransaction(opts: {
+    chainUuid?: string;
+    rpcUrl?: string;
+    localRpcUrl?: string;
+    contractAddr: string;
+    dataHex: string;
+    value?: bigint;
+    gasLimit?: bigint;
+    extraTargets?: string[];
+    typeName?: string;
+    fnLabel?: string;
+    nonceOverride?: bigint | number | null;
+  }): Promise<{
+    txHash: string;
+    receipt: Record<string, any> | null;
+    route: Record<string, any>;
+    routedMode: 'direct' | 'rf-foreign-relay';
+  }>;
   migrateHfsToSubnet(opts: Record<string, any>): Promise<Record<string, any>>;
 }
 

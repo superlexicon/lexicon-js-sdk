@@ -3696,7 +3696,7 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
   assert.equal(decIt.ciphertextMerkleRoot, enc.ciphertextMerkleRoot.toLowerCase());
 }
 
-// 37. Multi-Subnet Unified-Keypair Wallet State, HfsReplicaRegistry 268B Wire Codec & Single-Active-Subnet Reconciliation
+// 37. Multi-Subnet Unified-Keypair Wallet State & Pure Cross-Subnet Request Routing (Zero Copies)
 {
   const {
     SlxWalletManager,
@@ -3718,9 +3718,12 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
 
   assert.equal(
     HFS_REPLICA_CODE_HASH,
-    '0x7beeb2b6f90de167bf697565fefe26d3222c8d9fb8041b557c19f0c172b4db52'
+    '0x211d02a56bf34f747737a90ae7215d831e2de544ed0db5eedf44aa170dba3e97'
   );
   assert.equal(HFS_REPLICA_WIRE_REC_LEN, 268);
+  assert.equal(REPLICA_FLAGS.MIRROR_COPY, undefined);
+  assert.equal(REPLICA_FLAGS.CLONE_COPY, undefined);
+  assert.equal(HfsReplicaAbi.registerCopy, undefined);
 
   const s1Uuid = '6nevvmzampnbdcs0b4mzg2w0ya';
   const s2Uuid = '56h3rajq0dv4qbw2mnwmayqzwr';
@@ -3764,14 +3767,14 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
   assert.equal(w.getIdentityRecord().identityAddr, s2IdAddr);
   assert.equal(Object.keys(w.getAllSubnetIdentities()).length, 2);
 
-  // Clearing Subnet 2 record MUST NEVER wipe Subnet 1's IdentityRecord!
+  // Clearing Subnet 2 record MUST NEVER wipe Subnet 1's IdentityRecord or unified keypair!
   w.clearIdentityRecord(myEoa, { chainUuid: s2Uuid });
   assert.equal(w.getIdentityRecord(myEoa, { chainUuid: s2Uuid }), null);
   assert.equal(w.getIdentityRecord(myEoa, { chainUuid: s1Uuid }).identityAddr, s1IdAddr);
   assert.equal(w.getIdentityRecord(myEoa, { chainUuid: s1Uuid }).fullName, 'Mano Subnet One');
   assert.equal(w.keypair.privateKey, deriveKeypairInfo(unifiedPriv).privateKey);
 
-  // 2. ChainUuid word32 & 175-byte `SLX_HFS_REPLICA_ATTEST_V1:` controller signature verification
+  // 2. ChainUuid word32 & 175-byte `SLX_HFS_REPLICA_ATTEST_V1:` migration attestation
   const w32 = chainUuidToWord32Hex(s1Uuid);
   assert.equal(decodeChainUuidWordHex(w32), s1Uuid);
 
@@ -3782,7 +3785,7 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
   assert.equal(lid.length, 66);
 
   const att = signHfsReplicaAttestation(unifiedPriv, {
-    replicaFlag: REPLICA_FLAGS.MIRROR_COPY,
+    replicaFlag: REPLICA_FLAGS.PRIMARY_ACTIVE,
     lineageIdHex: lid,
     originChainUuid: s1Uuid,
     originAddr: s1Vault,
@@ -3790,7 +3793,7 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
     prevOrActiveAddr: s1Vault,
     targetChainUuid: s2Uuid,
     targetAddr: s2Vault,
-    migrationEpoch: 0,
+    migrationEpoch: 1,
   });
   assert.equal(att.preimage175.length, 175);
   assert.equal(att.sig65Bytes.length, 65);
@@ -3801,10 +3804,10 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
     );
   }
 
-  // 3. 268-byte Wire Encoder/Decoder Roundtrip (`decodeHfsReplicaHex` + `decodeHfsReplicasBatchHex`)
+  // 3. 268-byte Wire Decoder normalizes legacy byte `2` & `MIGRATED_OUT (3)` into `isRedirected = true`
   const buildWire268 = ({
     explicit = true,
-    flag = REPLICA_FLAGS.MIRROR_COPY,
+    flag = REPLICA_FLAGS.MIGRATED_OUT,
     contractAddr,
     localUuid,
     lineageIdHex,
@@ -3823,7 +3826,7 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
     const b = new Uint8Array(268);
     b[0] = explicit ? 1 : 0;
     b[1] = flag;
-    b[2] = flag === 2 || flag === 4 ? 1 : 0;
+    b[2] = 0;
     b.set(hexToBytes(contractAddr), 4);
     b.set(chainUuidToBytes16(localUuid), 24);
     b.set(hexToBytes(lineageIdHex), 40);
@@ -3841,20 +3844,21 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
     return b;
   };
 
+  // Legacy byte `2` (deprecated duplicate on Subnet 2) decodes cleanly as `isRedirected = true` -> Subnet 1!
   const w268 = buildWire268({
-    flag: REPLICA_FLAGS.MIRROR_COPY,
+    flag: 2,
     contractAddr: s2Vault,
     localUuid: s2Uuid,
     lineageIdHex: lid,
   });
   const decSingle = decodeHfsReplicaHex(bytesToHex(w268, true));
   assert.equal(decSingle.explicit, true);
-  assert.equal(decSingle.replicaFlag, REPLICA_FLAGS.MIRROR_COPY);
-  assert.equal(decSingle.isCopy, true);
+  assert.equal(decSingle.replicaFlag, REPLICA_FLAGS.MIGRATED_OUT);
+  assert.equal(decSingle.isRedirected, true);
   assert.equal(decSingle.isWritable, false);
   assert.equal(decSingle.localChainUuid, s2Uuid);
-  assert.equal(decSingle.originChainUuid, s1Uuid);
   assert.equal(decSingle.activeChainUuid, s1Uuid);
+  assert.equal(decSingle.activeAddr, s1Vault);
   assert.equal(decSingle.typeName, 'DILIGENCE_VAULT');
 
   const batchHdr = new Uint8Array([0, 0, 0, 1]);
@@ -3862,24 +3866,7 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
   assert.equal(decBatch.length, 1);
   assert.equal(decBatch[0].contractAddr, s2Vault);
 
-  // Verify ABI builders produce non-empty 4B-selector calldata
   assert.ok(HfsReplicaAbi.registerPrimary(s1Vault, 'DILIGENCE_VAULT', s1IdAddr).startsWith('0x'));
-  assert.ok(
-    HfsReplicaAbi.registerCopy({
-      contractAddr: s2Vault,
-      typeIdOrName: 'DILIGENCE_VAULT',
-      copyFlag: REPLICA_FLAGS.MIRROR_COPY,
-      lineageIdHex: lid,
-      originChainUuid: s1Uuid,
-      originAddr: s1Vault,
-      activeChainUuid: s1Uuid,
-      activeAddr: s1Vault,
-      migrationEpoch: 0,
-      controllerEoa: myEoa,
-      controllerIdentity: s2IdAddr,
-      sig65Bytes: att.sig65Bytes,
-    }).startsWith('0x')
-  );
   assert.ok(
     HfsReplicaAbi.migrateOut({
       contractAddr: s1Vault,
@@ -3889,7 +3876,7 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
     }).startsWith('0x')
   );
 
-  // 4. Single-Active-Subnet Lineage Reconciliation + Split-Brain Guard + Fake Duplicate Detection
+  // 4. Single-Subnet Routing Reconciliation + Split-Brain Guard + Redirect Hiding + Fake Key Detection
   const s1PrimaryRec = decodeHfsReplicaHex(
     bytesToHex(
       buildWire268({
@@ -3920,7 +3907,7 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
     )
   );
 
-  // 4a. While S1 is still PRIMARY_ACTIVE, S2 claiming epoch=1 is demoted to UNFINALIZED_MIGRATION!
+  // 4a. While S1 is still PRIMARY_ACTIVE, S2 claiming epoch=1 is demoted & hidden from `activeEntries`
   const splitCheck = reconcileCrossSubnetHfsCatalog(
     [
       {
@@ -3938,16 +3925,16 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
     ],
     { walletEoa: myEoa }
   );
-  assert.equal(splitCheck.bySubnetAddr.get(`${s1Uuid}:${s1Vault}`).effectiveStatus, 'PRIMARY_ACTIVE');
-  assert.equal(splitCheck.bySubnetAddr.get(`${s1Uuid}:${s1Vault}`).isWritable, true);
+  assert.equal(splitCheck.activeEntries.length, 1);
+  assert.equal(splitCheck.activeEntries[0].primaryAddr, s1Vault);
   assert.equal(
     splitCheck.bySubnetAddr.get(`${s2Uuid}:${s2Vault}`).effectiveStatus,
     'UNFINALIZED_MIGRATION'
   );
-  assert.equal(splitCheck.bySubnetAddr.get(`${s2Uuid}:${s2Vault}`).isWritable, false);
+  assert.equal(splitCheck.bySubnetAddr.get(`${s2Uuid}:${s2Vault}`).hiddenFromSelector, true);
 
-  // 4b. Once S1 executes `migrateOut` (MIGRATED_OUT = 3), S2 becomes sole PRIMARY_ACTIVE,
-  //     S3 MIRROR_COPY automatically points to S2, and an unflagged S3 duplicate by a stranger key is flagged!
+  // 4b. Once S1 executes `migrateOut` (MIGRATED_OUT = 3), S1 & legacy S3 duplicate hide into
+  //     `redirectedEntries` pointing to S2, S2 is sole `PRIMARY_ACTIVE`, and a stranger duplicate is flagged!
   const s1MigratedRec = decodeHfsReplicaHex(
     bytesToHex(
       buildWire268({
@@ -3962,15 +3949,15 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
       true
     )
   );
-  const s3MirrorRec = decodeHfsReplicaHex(
+  const s3DeprecatedDupRec = decodeHfsReplicaHex(
     bytesToHex(
       buildWire268({
-        flag: REPLICA_FLAGS.MIRROR_COPY,
+        flag: 2,
         contractAddr: s3Vault,
         localUuid: s3Uuid,
         lineageIdHex: lid,
         epoch: 0,
-        activeUuid: s1Uuid, // stale pointer on S3 resolved to S2 automatically!
+        activeUuid: s1Uuid,
         activeAddr: s1Vault,
       }),
       true
@@ -4000,7 +3987,7 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
           { primaryAddr: s3Vault, label: 'Mano Sovereign Archive', creatorEoa: myEoa, createdBlock: 25 },
           { primaryAddr: fakeAddr, label: 'Mano Sovereign Archive', creatorEoa: strangerEoa, createdBlock: 99 },
         ],
-        replicasByAddr: new Map([[s3Vault, s3MirrorRec]]),
+        replicasByAddr: new Map([[s3Vault, s3DeprecatedDupRec]]),
       },
     ],
     { walletEoa: myEoa }
@@ -4011,21 +3998,22 @@ assert.ok(SlxSocialAbi.sendDirectMessage(idB, 'Hello ally').startsWith(selectorH
   const eS3 = migCheck.bySubnetAddr.get(`${s3Uuid}:${s3Vault}`);
   const eFake = migCheck.bySubnetAddr.get(`${s3Uuid}:${fakeAddr}`);
 
-  assert.equal(eS1.effectiveStatus, 'MIGRATED_OUT');
-  assert.equal(eS1.isWritable, false);
+  assert.equal(eS1.effectiveStatus, 'REDIRECTED');
+  assert.equal(eS1.hiddenFromSelector, true);
   assert.equal(eS1.activeTarget.chainUuid, s2Uuid);
 
   assert.equal(eS2.effectiveStatus, 'PRIMARY_ACTIVE');
   assert.equal(eS2.isWritable, true);
-  assert.equal(eS2.isCopy, false);
+  assert.equal(eS2.hiddenFromSelector, false);
 
-  assert.equal(eS3.effectiveStatus, 'MIRROR_COPY');
-  assert.equal(eS3.isCopy, true);
-  assert.equal(eS3.isWritable, false);
+  assert.equal(eS3.effectiveStatus, 'REDIRECTED');
+  assert.equal(eS3.hiddenFromSelector, true);
   assert.equal(eS3.activeTarget.chainUuid, s2Uuid);
   assert.equal(eS3.activeTarget.contractAddr, s2Vault);
 
-  assert.equal(eFake.effectiveStatus, 'UNVERIFIED_COPY_DIFF_KEY');
+  assert.equal(eFake.effectiveStatus, 'UNVERIFIED_DIFF_KEY');
+  assert.equal(migCheck.redirectedEntries.length, 2); // S1 + S3 hidden redirects
+  assert.equal(migCheck.activeEntries.length, 2); // S2 sole active + stranger fake (flagged UNVERIFIED_DIFF_KEY)
 }
 
 console.log('✅ @superlexicon/sdk unit test suite passed (37/37 test groups)!'),

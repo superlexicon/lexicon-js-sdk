@@ -1,21 +1,20 @@
 /**
  * @superlexicon/sdk/multi-subnet
  *
- * Multi-Subnet Client State Coordinator (`SlxMultiSubnetManager`), On-Chain `HfsReplicaRegistry`
- * Codec & Attestation Signer (`HfsReplicaAbi`), Single-Active-Subnet Lineage Reconciliation,
- * and 1-Keypair Cross-Subnet Copy / Mirror / Migrate Workflows.
+ * Multi-Subnet Client State Coordinator & Cross-Subnet Request Router (`SlxMultiSubnetManager`).
  *
  * Design Guarantees:
- *  1. **No Privileged "Home Subnet":** Any subnet is a first-class deployment target; the client
- *     connects concurrently to multiple subnets using the user's single unified secp256k1 keypair.
- *  2. **Strictly One Active Subnet Per HFS Lineage (`REPLICA_PRIMARY_ACTIVE = 1`):** At most one
- *     subnet holds active execution authority for a `lineageId` at any time. Migrating an HFS
- *     atomically tombstones the source deployment (`REPLICA_MIGRATED_OUT = 3`) at `epoch + 1`
- *     before activating the target deployment.
- *  3. **Explicit On-Chain Copy Flags (`REPLICA_MIRROR_COPY = 2`, `REPLICA_CLONE_COPY = 4`):**
- *     Every mirror or template copy carries `isCopy = true` on-chain with a secp256k1 controller
- *     attestation (`SLX_HFS_REPLICA_ATTEST_V1:`), while unflagged duplicates deployed on another
- *     subnet by a different keypair are automatically flagged as unverified copies.
+ *  1. **No Privileged "Home Subnet" & Single Unified Keypair:** Any subnet is a first-class
+ *     deployment target; the client connects concurrently to multiple subnets using the user's
+ *     single unified secp256k1 keypair (`SlxWalletManager`) with per-subnet nonces & `Identity`s.
+ *  2. **Strictly One Subnet Per HFS (Zero Copies / Zero Forks):** Mutable HFS contracts are NEVER
+ *     copied or mirrored across subnets. Instead, every HFS lives on its single anchored subnet
+ *     and clients route reads (`routeCall`) and transactions (`routeTransaction`) directly to that
+ *     subnet (or via RF roamer/repeater `ForeignSubnetTxn` relay when off-grid on a single radio).
+ *  3. **Automatic Redirect & Impersonation Detection:** Retired/migrated deployments and deprecated
+ *     accidental duplicates (`MIGRATED_OUT`) are hidden from selectors and automatically redirect
+ *     callers to `(activeChainUuid, activeAddr)`, while unverified cross-subnet duplicates deployed
+ *     by a different controlling keypair are flagged `UNVERIFIED_DIFF_KEY`.
  */
 
 import {
@@ -38,9 +37,9 @@ import {
   readU32BE,
   readU64BE,
   encodeAbi,
-  decodeAddrWord,
 } from './abi.js';
 import {
+  SlxHfsCache,
   SlxSubnetManager,
   slxNodeRpc,
   slxResolveSubnetChainInfo,
@@ -59,7 +58,7 @@ import {
 import { fetchOnChainSubnets } from './subnet-registry.js';
 
 export const HFS_REPLICA_CODE_HASH =
-  '0x7beeb2b6f90de167bf697565fefe26d3222c8d9fb8041b557c19f0c172b4db52';
+  '0x211d02a56bf34f747737a90ae7215d831e2de544ed0db5eedf44aa170dba3e97';
 
 export const HFS_REPLICA_WIRE_REC_LEN = 268;
 export const ERR_HFS_NOT_ACTIVE_REPLICA = -120;
@@ -67,26 +66,22 @@ export const ERR_HFS_NOT_ACTIVE_REPLICA = -120;
 export const REPLICA_FLAGS = Object.freeze({
   UNSET: 0,
   PRIMARY_ACTIVE: 1,
-  MIRROR_COPY: 2,
   MIGRATED_OUT: 3,
-  CLONE_COPY: 4,
 });
 
 export const REPLICA_FLAG_NAMES = Object.freeze({
   0: 'UNSET',
   1: 'PRIMARY_ACTIVE',
-  2: 'MIRROR_COPY',
   3: 'MIGRATED_OUT',
-  4: 'CLONE_COPY',
 });
 
 export const REPLICA_FLAG_LABELS = Object.freeze({
   0: 'Unregistered',
-  1: 'Active Primary',
-  2: 'Mirror Copy (Read-Only)',
-  3: 'Migrated Out (Retired)',
-  4: 'Clone Copy (Independent)',
+  1: 'Active Subnet',
+  3: 'Redirected to Active Subnet',
 });
+
+const LEGACY_DEPRECATED_MIRROR_BYTE = 2;
 
 function _u64BEBytes(val) {
   let n = BigInt(val || 0);
@@ -110,6 +105,13 @@ function _isNonZeroBytes(u8) {
   return false;
 }
 
+function _normalizeTypeIdHex(typeIdOrName) {
+  const s = String(typeIdOrName || '').trim();
+  if (!s) return ZERO_BYTES32;
+  if (/^0x[0-9a-fA-F]{64}$/.test(s)) return s.toLowerCase();
+  return encodeHfsTypeId(s);
+}
+
 /**
  * Convert a 26-char `ChainUuid` (or 16-byte hex/UUID) into its 16-byte binary form.
  */
@@ -127,8 +129,7 @@ export function chainUuidToBytes16(chainUuid) {
 }
 
 /**
- * Pack a 16-byte `ChainUuid` into a right-padded `bytes32` ABI word (`word[0..16] = uuid16`),
- * matching `hps_sdk::replica::word_from_chain_uuid16`.
+ * Pack a 16-byte `ChainUuid` into a right-padded `bytes32` ABI word (`word[0..16] = uuid16`).
  */
 export function chainUuidToWord32Hex(chainUuid) {
   const u16 = chainUuidToBytes16(chainUuid);
@@ -158,30 +159,21 @@ export function decodeChainUuidWordHex(wordHex) {
 }
 
 /**
- * Compute the permanent 32-byte `lineageId` of an HFS deployment from its birth
- * `(originChainUuid, originAddr)`, matching `hps_sdk::replica::compute_genesis_lineage_id`:
- *   `keccak256("SLX_HFS_LINEAGE_V1:" || originChainUuid16 || originAddr20)`
+ * Compute deterministic `lineageId = keccak256("SLX_HFS_LINEAGE_V1:" || originChainUuid16 || originAddr20)`.
  */
 export function computeHfsGenesisLineageId(originChainUuid, originAddr) {
-  const cid16 = chainUuidToBytes16(originChainUuid);
-  const addr20 = hexToBytes(_normAddr(originAddr)).slice(-20);
-  const pre = concatBytes(utf8ToBytes('SLX_HFS_LINEAGE_V1:'), cid16, addr20);
+  const u16 = chainUuidToBytes16(originChainUuid);
+  const a20 = hexToBytes(_normAddr(originAddr)).slice(-20);
+  const pre = concatBytes(utf8ToBytes('SLX_HFS_LINEAGE_V1:'), u16, a20);
   return bytesToHex(keccak256Bytes(pre), true);
 }
 
-function _normalizeTypeIdHex(typeIdOrName) {
-  const s = String(typeIdOrName || '').trim();
-  if (!s) return ZERO_BYTES32;
-  if (/^0x[0-9a-fA-F]{64}$/.test(s)) return s.toLowerCase();
-  return encodeHfsTypeId(s);
-}
-
 /**
- * Build the canonical 175-byte preimage for cross-subnet Copy / Mirror / Migration controller
- * attestations (`SLX_HFS_REPLICA_ATTEST_V1:`), matching `hps_sdk::replica::build_replica_attestation_preimage`.
+ * Build the 175-byte canonical preimage for cross-subnet Redirect / Migration controller
+ * attestations (`SLX_HFS_REPLICA_ATTEST_V1:`).
  */
 export function buildHfsReplicaAttestationPreimage({
-  replicaFlag,
+  replicaFlag = REPLICA_FLAGS.PRIMARY_ACTIVE,
   lineageIdHex,
   originChainUuid,
   originAddr,
@@ -191,11 +183,9 @@ export function buildHfsReplicaAttestationPreimage({
   targetAddr,
   migrationEpoch = 0,
 }) {
-  const flagByte = new Uint8Array([Number(replicaFlag) & 0xff]);
-  const lid32 = hexToBytes(lineageIdHex || ZERO_BYTES32);
-  if (lid32.length !== 32) {
-    throw new Error('lineageIdHex must be a 32-byte hex value');
-  }
+  const prefix26 = utf8ToBytes('SLX_HFS_REPLICA_ATTEST_V1:');
+  const flag1 = new Uint8Array([Number(replicaFlag) & 0xff]);
+  const lid32 = hexToBytes(lineageIdHex || ZERO_BYTES32).slice(0, 32);
   const origCid16 = chainUuidToBytes16(originChainUuid);
   const origAddr20 = hexToBytes(_normAddr(originAddr)).slice(-20);
   const prevCid16 = chainUuidToBytes16(prevOrActiveChainUuid);
@@ -203,10 +193,9 @@ export function buildHfsReplicaAttestationPreimage({
   const tgtCid16 = chainUuidToBytes16(targetChainUuid);
   const tgtAddr20 = hexToBytes(_normAddr(targetAddr)).slice(-20);
   const epoch8 = _u64BEBytes(migrationEpoch);
-
-  const pre = concatBytes(
-    utf8ToBytes('SLX_HFS_REPLICA_ATTEST_V1:'),
-    flagByte,
+  return concatBytes(
+    prefix26,
+    flag1,
     lid32,
     origCid16,
     origAddr20,
@@ -216,17 +205,8 @@ export function buildHfsReplicaAttestationPreimage({
     tgtAddr20,
     epoch8
   );
-  if (pre.length !== 175) {
-    throw new Error(`Invalid replica attestation preimage length: ${pre.length}`);
-  }
-  return pre;
 }
 
-/**
- * Sign a 65-byte recoverable secp256k1 controller attestation (`[r(32) || s(32) || v(1)]`)
- * authorizing a cross-subnet Copy (`MIRROR_COPY = 2` or `CLONE_COPY = 4`) or Migration Target
- * Activation (`PRIMARY_ACTIVE = 1` at `migrationEpoch >= 1`).
- */
 export function signHfsReplicaAttestation(privateKeyHex, params) {
   const pre = buildHfsReplicaAttestationPreimage(params);
   const digest = keccak256Bytes(pre);
@@ -240,7 +220,7 @@ export function signHfsReplicaAttestation(privateKeyHex, params) {
 }
 
 /**
- * ABI encoders for `hfs_replica.wasm` (`HfsReplicaRegistry`).
+ * ABI encoders for `hfs_replica.wasm` (`HfsReplicaRegistry` — Single-Subnet Anchor & Redirect Registry).
  */
 export const HfsReplicaAbi = {
   initialize(adminAddr, hfsRegistryAddr = ZERO_ADDR) {
@@ -276,41 +256,6 @@ export const HfsReplicaAbi = {
       ['bytes32', _normalizeTypeIdHex(typeIdOrName)],
       ['address', _normAddr(controllerIdentity)],
     ]);
-  },
-
-  registerCopy({
-    contractAddr,
-    typeIdOrName,
-    copyFlag = REPLICA_FLAGS.MIRROR_COPY,
-    lineageIdHex,
-    originChainUuid,
-    originAddr,
-    activeChainUuid,
-    activeAddr,
-    migrationEpoch = 0,
-    controllerEoa,
-    controllerIdentity = ZERO_ADDR,
-    sig65Bytes = new Uint8Array(65),
-  }) {
-    const sigBytes =
-      sig65Bytes instanceof Uint8Array ? sig65Bytes : hexToBytes(sig65Bytes || '0x');
-    return encodeAbi(
-      'registerCopy(address,bytes32,uint64,bytes32,bytes32,address,bytes32,address,uint64,address,address,bytes)',
-      [
-        ['address', _normAddr(contractAddr)],
-        ['bytes32', _normalizeTypeIdHex(typeIdOrName)],
-        ['uint64', BigInt(copyFlag)],
-        ['bytes32', lineageIdHex || ZERO_BYTES32],
-        ['bytes32', chainUuidToWord32Hex(originChainUuid)],
-        ['address', _normAddr(originAddr)],
-        ['bytes32', chainUuidToWord32Hex(activeChainUuid)],
-        ['address', _normAddr(activeAddr)],
-        ['uint64', BigInt(migrationEpoch || 0)],
-        ['address', _normAddr(controllerEoa)],
-        ['address', _normAddr(controllerIdentity)],
-        ['bytes', sigBytes],
-      ]
-    );
   },
 
   migrateOut({ contractAddr, typeIdOrName = '', targetChainUuid, targetAddr }) {
@@ -355,15 +300,6 @@ export const HfsReplicaAbi = {
     );
   },
 
-  syncMirrorActivePointer({ contractAddr, activeChainUuid, activeAddr, migrationEpoch }) {
-    return encodeAbi('syncMirrorActivePointer(address,bytes32,address,uint64)', [
-      ['address', _normAddr(contractAddr)],
-      ['bytes32', chainUuidToWord32Hex(activeChainUuid)],
-      ['address', _normAddr(activeAddr)],
-      ['uint64', BigInt(migrationEpoch)],
-    ]);
-  },
-
   getReplica(contractAddr) {
     return encodeAbi('getReplica(address)', [['address', _normAddr(contractAddr)]]);
   },
@@ -393,11 +329,13 @@ function _decodeWireRecordAt(b, offset = 0) {
   if (!b || offset + HFS_REPLICA_WIRE_REC_LEN > b.length) return null;
   const s = b.subarray(offset, offset + HFS_REPLICA_WIRE_REC_LEN);
   const explicit = s[0] === 1;
-  const replicaFlag = s[1];
-  const isCopy =
-    s[2] === 1 ||
-    replicaFlag === REPLICA_FLAGS.MIRROR_COPY ||
-    replicaFlag === REPLICA_FLAGS.CLONE_COPY;
+  const rawFlag = s[1];
+  // Any legacy byte `2` (deprecated duplicate) or `3` (`MIGRATED_OUT`) is treated uniformly as
+  // a retired redirect pointer (`MIGRATED_OUT`) forwarding requests to `(activeChainUuid, activeAddr)`.
+  const isRedirected =
+    rawFlag === REPLICA_FLAGS.MIGRATED_OUT || rawFlag === LEGACY_DEPRECATED_MIRROR_BYTE;
+  const replicaFlag = isRedirected ? REPLICA_FLAGS.MIGRATED_OUT : rawFlag;
+
   const contractAddr = bytesToHex(s.subarray(4, 24), true).toLowerCase();
   const localChainUuid = chainUuidFromBytes16(s.subarray(24, 40));
   const lineageIdHex = bytesToHex(s.subarray(40, 72), true).toLowerCase();
@@ -421,13 +359,12 @@ function _decodeWireRecordAt(b, offset = 0) {
 
   return {
     explicit,
+    rawFlag,
     replicaFlag,
     replicaFlagName: REPLICA_FLAG_NAMES[replicaFlag] || 'UNSET',
     replicaFlagLabel: REPLICA_FLAG_LABELS[replicaFlag] || 'Unregistered',
-    isCopy,
-    isWritable:
-      replicaFlag === REPLICA_FLAGS.PRIMARY_ACTIVE ||
-      replicaFlag === REPLICA_FLAGS.CLONE_COPY,
+    isRedirected,
+    isWritable: replicaFlag === REPLICA_FLAGS.PRIMARY_ACTIVE,
     contractAddr,
     localChainUuid,
     lineageIdHex: lineageIdHex === ZERO_BYTES32 ? '' : lineageIdHex,
@@ -494,8 +431,8 @@ export function decodeExplicitReplicasSliceHex(hex) {
 }
 
 /**
- * Synthesize the deterministic implicit `PRIMARY_ACTIVE` replica record for an HFS contract
- * when a subnet has not yet explicitly registered a replica entry for `contractAddr`.
+ * Synthesize the deterministic implicit `PRIMARY_ACTIVE` anchor record for an HFS contract
+ * when a subnet has no explicit redirect/migration entry for `contractAddr`.
  */
 export function buildImplicitPrimaryReplicaRecord({
   chainUuid,
@@ -509,10 +446,11 @@ export function buildImplicitPrimaryReplicaRecord({
   const lid = normCid && addr !== ZERO_ADDR ? computeHfsGenesisLineageId(normCid, addr) : '';
   return {
     explicit: false,
+    rawFlag: REPLICA_FLAGS.PRIMARY_ACTIVE,
     replicaFlag: REPLICA_FLAGS.PRIMARY_ACTIVE,
     replicaFlagName: 'PRIMARY_ACTIVE',
     replicaFlagLabel: REPLICA_FLAG_LABELS[REPLICA_FLAGS.PRIMARY_ACTIVE],
-    isCopy: false,
+    isRedirected: false,
     isWritable: true,
     contractAddr: addr,
     localChainUuid: normCid,
@@ -534,8 +472,7 @@ export function buildImplicitPrimaryReplicaRecord({
 
 /**
  * Batch-query `HfsReplicaRegistry` on a subnet for any number of HFS contract addresses
- * (chunked into 48-address `eth_call`s; falls back cleanly to implicit primary records if
- * `HfsReplicaRegistry` is not deployed on that subnet yet).
+ * to check for retired/redirected pointers (falls back cleanly to implicit active records).
  */
 export async function fetchSubnetReplicasBatch(
   rpcUrl,
@@ -605,65 +542,51 @@ export async function fetchSubnetReplicasBatch(
   return byAddr;
 }
 
-function _buildReplicaBadge(entry, subnetByUuid) {
+function _buildRoutingBadge(entry, subnetByUuid) {
   const actSub = subnetByUuid.get(entry.activeTarget?.chainUuid || '');
   const origSub = subnetByUuid.get(entry.originTarget?.chainUuid || '');
-  const actSubLabel = actSub?.shortLabel || actSub?.name || entry.activeTarget?.chainUuid?.slice(0, 8) || 'other subnet';
-  const origSubLabel = origSub?.shortLabel || origSub?.name || entry.originTarget?.chainUuid?.slice(0, 8) || 'origin subnet';
+  const actSubLabel =
+    actSub?.shortLabel || actSub?.name || entry.activeTarget?.chainUuid?.slice(0, 8) || 'active subnet';
+  const origSubLabel =
+    origSub?.shortLabel || origSub?.name || entry.originTarget?.chainUuid?.slice(0, 8) || 'origin subnet';
 
   switch (entry.effectiveStatus) {
-    case 'MIRROR_COPY':
+    case 'REDIRECTED':
       return {
-        icon: '🪞',
-        shortText: 'COPY · MIRROR',
-        tone: 'amber',
-        bannerTitle: `🪞 Read-Only Mirror Copy — Active Subnet: ${actSubLabel}`,
-        bannerBody: `This HFS deployment is an attested Mirror Copy (flag = 2, isCopy = true) of ${shortHex(entry.originTarget?.contractAddr || entry.primaryAddr)}. Only one subnet can be active at a time; state mutations must be submitted on ${actSubLabel} (${shortHex(entry.activeTarget?.contractAddr || '')}).`,
-      };
-    case 'MIGRATED_OUT':
-      return {
-        icon: '📦',
-        shortText: `MIGRATED → ${actSubLabel}`,
+        icon: '↪️',
+        shortText: `ROUTES TO ${actSubLabel}`,
         tone: 'slate',
-        bannerTitle: `📦 Retired Deployment — Migrated to ${actSubLabel} (Epoch #${entry.replica.migrationEpoch})`,
-        bannerBody: `Active execution for this HFS lineage was migrated to ${actSubLabel} (${shortHex(entry.activeTarget?.contractAddr || '')}). This source deployment is permanently tombstoned in read-only archival mode.`,
+        bannerTitle: `↪️ Redirected to ${actSubLabel}`,
+        bannerBody: `This retired deployment automatically routes requests to ${actSubLabel} (${shortHex(entry.activeTarget?.contractAddr || '')}).`,
       };
-    case 'CLONE_COPY':
-      return {
-        icon: '📋',
-        shortText: 'COPY · CLONE',
-        tone: 'cyan',
-        bannerTitle: `📋 Independent Clone Copy — Cloned from ${origSubLabel}`,
-        bannerBody: `Flagged on-chain as a Clone Copy (flag = 4, isCopy = true) derived from ${origSubLabel} (${shortHex(entry.originTarget?.contractAddr || '')}). Operates as its own independent writable lineage on this subnet.`,
-      };
-    case 'UNVERIFIED_COPY_DIFF_KEY':
+    case 'UNVERIFIED_DIFF_KEY':
       return {
         icon: '⚠️',
-        shortText: 'UNVERIFIED COPY',
+        shortText: 'UNVERIFIED KEY',
         tone: 'red',
-        bannerTitle: `⚠️ Unverified Duplicate HFS — Different Controlling Keypair`,
-        bannerBody: `An earlier deployment with the same name exists on ${origSubLabel} (${shortHex(entry.duplicateOf?.primaryAddr || '')}) controlled by a different keypair (${shortHex(entry.duplicateOf?.controllerEoa || '')}). Verify the controller Identity & key before trusting this deployment.`,
+        bannerTitle: `⚠️ Unverified Cross-Subnet Duplicate — Different Controlling Keypair`,
+        bannerBody: `An earlier deployment with the same name exists on ${origSubLabel} (${shortHex(entry.duplicateOf?.primaryAddr || '')}) controlled by a different keypair (${shortHex(entry.duplicateOf?.controllerEoa || '')}). Verify the controller Identity & key before interacting.`,
       };
     case 'UNFINALIZED_MIGRATION':
       return {
         icon: '⏳',
-        shortText: 'MIGRATION PENDING',
+        shortText: 'CUTOVER PENDING',
         tone: 'amber',
-        bannerTitle: `⏳ Unfinalized Migration Target — Source Still Active`,
-        bannerBody: `The prior subnet has not yet recorded migrateOut() for this lineage. Until the source deployment is tombstoned, ${actSubLabel} remains the sole active subnet.`,
+        bannerTitle: `⏳ Unfinalized Migration Target — Source Subnet Still Active`,
+        bannerBody: `The prior subnet has not yet recorded migrateOut(). Requests continue routing to ${actSubLabel}.`,
       };
-    case 'CONFLICT_DUPLICATE_ACTIVE':
+    case 'SUPERSEDED_EPOCH':
       return {
-        icon: '⚠️',
-        shortText: 'STANDBY (EPOCH SUPERSEDED)',
-        tone: 'amber',
-        bannerTitle: `⚠️ Superseded Replica — Active on ${actSubLabel}`,
-        bannerBody: `A newer validated migration epoch is active on ${actSubLabel} (${shortHex(entry.activeTarget?.contractAddr || '')}).`,
+        icon: '↪️',
+        shortText: `ROUTES TO ${actSubLabel}`,
+        tone: 'slate',
+        bannerTitle: `↪️ Superseded Epoch — Active on ${actSubLabel}`,
+        bannerBody: `A newer migration epoch is active on ${actSubLabel} (${shortHex(entry.activeTarget?.contractAddr || '')}).`,
       };
     default:
       return {
-        icon: '🟢',
-        shortText: entry.replica?.migrationEpoch > 0 ? `ACTIVE · EPOCH ${entry.replica.migrationEpoch}` : 'ACTIVE',
+        icon: '📡',
+        shortText: entry.subnetShortLabel || 'ACTIVE',
         tone: 'emerald',
         bannerTitle: '',
         bannerBody: '',
@@ -672,21 +595,16 @@ function _buildReplicaBadge(entry, subnetByUuid) {
 }
 
 /**
- * Pure deterministic cross-subnet lineage & single-active-subnet reconciler.
+ * Pure deterministic cross-subnet HFS routing & single-active-subnet reconciler.
  *
- * Given per-subnet HFS instances and their `HfsReplicaRecord`s:
- *  1. Groups all deployments across subnets by `lineageIdHex`.
- *  2. Enforces **Strictly One Active Subnet Per Lineage**:
- *     - Any migrated target claiming `PRIMARY_ACTIVE` at `migrationEpoch > 0` is verified against
- *       its `prevChainUuid` deployment (when present in `subnetCatalogs`): if the prior deployment
- *       is still `PRIMARY_ACTIVE` (not `MIGRATED_OUT`), the target is demoted to
- *       `UNFINALIZED_MIGRATION` (`isWritable = false`) so two subnets can NEVER be active simultaneously.
- *     - Resolves the single authoritative `activeTarget` for every `MIRROR_COPY` and `MIGRATED_OUT`
- *       deployment across multi-hop migrations (`S1 -> S2 -> S3`).
- *  3. Detects **Unflagged Cross-Subnet Duplicates by Different Controlling Keypairs**:
- *     - Compares `(controllerEoa, label)` across subnets; if another keypair duplicated an HFS name
- *       on a second subnet without an attested copy flag, marks the newer/non-sovereign duplicate
- *       `UNVERIFIED_COPY_DIFF_KEY`!
+ * Guarantees:
+ *  1. **Zero Copies:** Every retired/deprecated deployment (`MIGRATED_OUT` or legacy byte `2`) is
+ *     classified `REDIRECTED` (`isRedirected = true`, `hiddenFromSelector = true`) and resolves directly
+ *     to its single authoritative `activeTarget` `(chainUuid, rpcUrl, contractAddr)`.
+ *  2. **Single Active Subnet Per Lineage:** Rejects split-brain unfinalized migrations where a
+ *     `migrationEpoch > 0` target claims `PRIMARY_ACTIVE` while its `prevChainUuid` source is still active.
+ *  3. **Impersonation Detection (`UNVERIFIED_DIFF_KEY`):** Detects cross-subnet name duplicates
+ *     deployed by a different controlling keypair.
  */
 export function reconcileCrossSubnetHfsCatalog(
   subnetCatalogs = [],
@@ -708,10 +626,7 @@ export function reconcileCrossSubnetHfsCatalog(
       chainUuid: sub.chainUuid || '',
       rpcUrl: sub.rpcUrl || '',
     });
-    const normSub = {
-      ...sub,
-      chainUuid,
-    };
+    const normSub = { ...sub, chainUuid };
     subnetByUuid.set(chainUuid, normSub);
 
     const replicasByAddr = subCat.replicasByAddr || new Map();
@@ -729,8 +644,7 @@ export function reconcileCrossSubnetHfsCatalog(
 
       const effControllerEoa = (rep.controllerEoa || item.creatorEoa || '').toLowerCase();
       const effControllerId = (rep.controllerIdentity || item.creatorIdentity || '').toLowerCase();
-      const lineageIdHex =
-        rep.lineageIdHex || computeHfsGenesisLineageId(chainUuid, addrLow);
+      const lineageIdHex = rep.lineageIdHex || computeHfsGenesisLineageId(chainUuid, addrLow);
 
       rawEntries.push({
         ...item,
@@ -759,7 +673,6 @@ export function reconcileCrossSubnetHfsCatalog(
     }
   }
 
-  // Index by `(chainUuid, contractAddr)` for O(1) cross-subnet provenance & migration verification
   const bySubnetAddr = new Map();
   const byLineage = new Map();
   for (const entry of rawEntries) {
@@ -773,16 +686,14 @@ export function reconcileCrossSubnetHfsCatalog(
   const lineages = new Map();
 
   for (const [lineageIdHex, group] of byLineage.entries()) {
-    // 1. Validate each `PRIMARY_ACTIVE` candidate in this lineage
     const validActives = [];
     for (const e of group) {
-      if (e.replica.replicaFlag !== REPLICA_FLAGS.PRIMARY_ACTIVE) continue;
+      if (e.replica.isRedirected || e.replica.replicaFlag !== REPLICA_FLAGS.PRIMARY_ACTIVE) {
+        continue;
+      }
       if (e.replica.migrationEpoch > 0 && e.replica.prevChainUuid && e.replica.prevAddr) {
-        const prevEntry = bySubnetAddr.get(
-          `${e.replica.prevChainUuid}:${e.replica.prevAddr}`
-        );
-        // If prior subnet is online in catalog and has NOT migrated out, reject split-brain!
-        if (prevEntry && prevEntry.replica.replicaFlag !== REPLICA_FLAGS.MIGRATED_OUT) {
+        const prevEntry = bySubnetAddr.get(`${e.replica.prevChainUuid}:${e.replica.prevAddr}`);
+        if (prevEntry && !prevEntry.replica.isRedirected) {
           e._unfinalizedMigration = true;
           continue;
         }
@@ -790,19 +701,16 @@ export function reconcileCrossSubnetHfsCatalog(
       validActives.push(e);
     }
 
-    // 2. Pick at most ONE authoritative active deployment for `lineageIdHex`
     validActives.sort((a, b) => {
       if (b.replica.migrationEpoch !== a.replica.migrationEpoch) {
         return b.replica.migrationEpoch - a.replica.migrationEpoch;
       }
       const aIsGenesis =
-        a.replica.originChainUuid === a.subnetChainUuid &&
-        a.replica.originAddr === a.primaryAddr
+        a.replica.originChainUuid === a.subnetChainUuid && a.replica.originAddr === a.primaryAddr
           ? 1
           : 0;
       const bIsGenesis =
-        b.replica.originChainUuid === b.subnetChainUuid &&
-        b.replica.originAddr === b.primaryAddr
+        b.replica.originChainUuid === b.subnetChainUuid && b.replica.originAddr === b.primaryAddr
           ? 1
           : 0;
       return bIsGenesis - aIsGenesis;
@@ -810,7 +718,6 @@ export function reconcileCrossSubnetHfsCatalog(
 
     const soleActive = validActives[0] || null;
 
-    // Determine activeTarget pointer even if the active subnet wasn't in `subnetCatalogs`
     let activeTarget = soleActive
       ? {
           chainUuid: soleActive.subnetChainUuid,
@@ -823,7 +730,6 @@ export function reconcileCrossSubnetHfsCatalog(
       : null;
 
     if (!activeTarget) {
-      // Follow highest-epoch `activeChainUuid` pointer from `MIGRATED_OUT` or `MIRROR_COPY`
       const pointerSource = [...group].sort(
         (a, b) => b.replica.migrationEpoch - a.replica.migrationEpoch
       )[0];
@@ -858,37 +764,32 @@ export function reconcileCrossSubnetHfsCatalog(
     };
 
     for (const e of group) {
-      const rf = e.replica.replicaFlag;
       let effectiveStatus = 'PRIMARY_ACTIVE';
+      let isRedirected = false;
       let isWritable = false;
-      let isCopy = Boolean(e.replica.isCopy);
 
-      if (rf === REPLICA_FLAGS.MIRROR_COPY) {
-        effectiveStatus = 'MIRROR_COPY';
+      if (e.replica.isRedirected || e.meta?.deprecatedDuplicate) {
+        effectiveStatus = 'REDIRECTED';
+        isRedirected = true;
         isWritable = false;
-        isCopy = true;
-      } else if (rf === REPLICA_FLAGS.MIGRATED_OUT) {
-        effectiveStatus = 'MIGRATED_OUT';
-        isWritable = false;
-        isCopy = false;
-      } else if (rf === REPLICA_FLAGS.CLONE_COPY) {
-        effectiveStatus = 'CLONE_COPY';
-        isWritable = true;
-        isCopy = true;
       } else if (e._unfinalizedMigration) {
         effectiveStatus = 'UNFINALIZED_MIGRATION';
+        isRedirected = true;
         isWritable = false;
       } else if (soleActive && soleActive !== e) {
-        effectiveStatus = 'CONFLICT_DUPLICATE_ACTIVE';
+        effectiveStatus = 'SUPERSEDED_EPOCH';
+        isRedirected = true;
         isWritable = false;
       } else {
         effectiveStatus = 'PRIMARY_ACTIVE';
+        isRedirected = false;
         isWritable = true;
       }
 
-      e.effectiveFlag = rf;
+      e.effectiveFlag = e.replica.replicaFlag;
       e.effectiveStatus = effectiveStatus;
-      e.isCopy = isCopy;
+      e.isRedirected = isRedirected;
+      e.hiddenFromSelector = isRedirected;
       e.isWritable = isWritable;
       e.originTarget = originTarget;
       e.activeTarget = activeTarget
@@ -910,7 +811,7 @@ export function reconcileCrossSubnetHfsCatalog(
     });
   }
 
-  // 3. Detect unflagged cross-subnet label duplicates deployed by a DIFFERENT controlling keypair!
+  // Detect unflagged cross-subnet label duplicates deployed by a DIFFERENT controlling keypair
   const primariesByNormLabel = new Map();
   for (const e of rawEntries) {
     if (e.effectiveStatus !== 'PRIMARY_ACTIVE') continue;
@@ -934,7 +835,6 @@ export function reconcileCrossSubnetHfsCatalog(
     );
     if (distinctControllers.size < 2) continue;
 
-    // Prefer: (1) controlled by current user's unified keypair, (2) explicit on-chain primary registration, (3) lower createdBlock
     const sorted = [...sameLabelGroup].sort((a, b) => {
       if (a.isControlledByWallet !== b.isControlledByWallet) {
         return a.isControlledByWallet ? -1 : 1;
@@ -954,7 +854,7 @@ export function reconcileCrossSubnetHfsCatalog(
         suspect.controllerEoa !== canonical.controllerEoa &&
         !suspect.replica.explicit
       ) {
-        suspect.effectiveStatus = 'UNVERIFIED_COPY_DIFF_KEY';
+        suspect.effectiveStatus = 'UNVERIFIED_DIFF_KEY';
         suspect.duplicateOf = canonical;
         suspect.originTarget = {
           chainUuid: canonical.subnetChainUuid,
@@ -968,12 +868,21 @@ export function reconcileCrossSubnetHfsCatalog(
     }
   }
 
+  const activeEntries = [];
+  const redirectedEntries = [];
   for (const e of rawEntries) {
-    e.badge = _buildReplicaBadge(e, subnetByUuid);
+    e.badge = _buildRoutingBadge(e, subnetByUuid);
+    if (e.hiddenFromSelector) {
+      redirectedEntries.push(e);
+    } else {
+      activeEntries.push(e);
+    }
   }
 
   return {
     entries: rawEntries,
+    activeEntries,
+    redirectedEntries,
     lineages,
     bySubnetAddr,
     subnetByUuid,
@@ -1055,95 +964,12 @@ export async function registerPrimaryHfsOnChain({
   });
 }
 
-export async function registerCopyHfsOnChain({
-  wallet,
-  rpcUrl = getDefaultNodeWsUrl(),
-  replicaRegistryAddr = '',
-  contractAddr,
-  typeName,
-  copyFlag = REPLICA_FLAGS.MIRROR_COPY,
-  lineageIdHex = '',
-  originChainUuid,
-  originAddr,
-  activeChainUuid = '',
-  activeAddr = '',
-  migrationEpoch = 0,
-  controllerIdentity = '',
-}) {
-  if (copyFlag !== REPLICA_FLAGS.MIRROR_COPY && copyFlag !== REPLICA_FLAGS.CLONE_COPY) {
-    throw new Error('Copy flag must be REPLICA_FLAGS.MIRROR_COPY (2) or REPLICA_FLAGS.CLONE_COPY (4)');
-  }
-  const [chainInfo, sovCtx] = await Promise.all([
-    slxResolveSubnetChainInfo(rpcUrl),
-    replicaRegistryAddr
-      ? Promise.resolve({ hfsReplicaRegistry: replicaRegistryAddr })
-      : resolveSovereignRegistryContext(rpcUrl),
-  ]);
-  const repReg = _normAddr(sovCtx.hfsReplicaRegistry);
-  if (repReg === ZERO_ADDR) {
-    throw new Error(`No HfsReplicaRegistry deployed on target subnet (${rpcUrl})`);
-  }
-
-  const effLineage =
-    copyFlag === REPLICA_FLAGS.CLONE_COPY
-      ? computeHfsGenesisLineageId(chainInfo.chainUuid, contractAddr)
-      : lineageIdHex || computeHfsGenesisLineageId(originChainUuid, originAddr);
-  const effActiveCid =
-    copyFlag === REPLICA_FLAGS.CLONE_COPY
-      ? chainInfo.chainUuid
-      : activeChainUuid || originChainUuid;
-  const effActiveAddr =
-    copyFlag === REPLICA_FLAGS.CLONE_COPY ? contractAddr : activeAddr || originAddr;
-
-  const idAddr =
-    controllerIdentity ||
-    wallet.getIdentityRecord(wallet.keypair.address, {
-      chainUuid: chainInfo.chainUuid,
-      rpcUrl,
-    })?.identityAddr ||
-    ZERO_ADDR;
-
-  const att = signHfsReplicaAttestation(wallet.keypair.privateKey, {
-    replicaFlag: copyFlag,
-    lineageIdHex: effLineage,
-    originChainUuid,
-    originAddr,
-    prevOrActiveChainUuid: effActiveCid,
-    prevOrActiveAddr: effActiveAddr,
-    targetChainUuid: chainInfo.chainUuid,
-    targetAddr: contractAddr,
-    migrationEpoch,
-  });
-
-  const cd = HfsReplicaAbi.registerCopy({
-    contractAddr,
-    typeIdOrName: typeName,
-    copyFlag,
-    lineageIdHex: effLineage,
-    originChainUuid,
-    originAddr,
-    activeChainUuid: effActiveCid,
-    activeAddr: effActiveAddr,
-    migrationEpoch,
-    controllerEoa: wallet.keypair.address,
-    controllerIdentity: idAddr,
-    sig65Bytes: att.sig65Bytes,
-  });
-
-  const res = await _sendReplicaTx({
-    wallet,
-    rpcUrl,
-    to: repReg,
-    dataHex: cd,
-    extraTargets: [contractAddr, idAddr !== ZERO_ADDR ? idAddr : ''],
-    fnLabel: `registerCopy(flag=${copyFlag}, ${shortHex(contractAddr)})`,
-  });
-  return { ...res, lineageIdHex: effLineage, attestationSigHex: att.sig65Hex };
-}
-
 /**
- * High-level multi-subnet state & HFS Copy/Mirror/Migrate manager operating across all
- * SuperLexicon subnets with a single unified `SlxWalletManager` keypair and zero "home subnet" bias.
+ * Multi-Subnet Client State Coordinator & Cross-Subnet Request Router.
+ *
+ * Connects concurrently to all configured/on-chain SuperLexicon subnets using a single unified
+ * keypair, discovers HFS instances across subnets without copies, and routes reads & transactions
+ * directly to the subnet where each HFS lives.
  */
 export class SlxMultiSubnetManager {
   constructor({ wallet = null, subnets = null } = {}) {
@@ -1154,9 +980,9 @@ export class SlxMultiSubnetManager {
   }
 
   /**
-   * Discover and probe all configured & on-chain registered subnets concurrently,
-   * resolving each subnet's 128-bit `chainUuid`, `u53ChainId`, `hfsRegistry`, `hfsReplicaRegistry`,
-   * and the user's per-subnet `IdentityRecord` controlled by the unified `wallet.keypair`.
+   * Discover and probe all configured & on-chain registered subnets concurrently, resolving each
+   * subnet's 128-bit `chainUuid`, `u53ChainId`, `hfsRegistry`, `hfsReplicaRegistry`, and the
+   * user's per-subnet `IdentityRecord` controlled by the unified `wallet.keypair`.
    */
   async discoverConnectedSubnets({ force = false, verifyIdentities = true } = {}) {
     if (!force && this._connectedSubnets.length && Date.now() - this._lastDiscoveryAt < 10_000) {
@@ -1170,7 +996,6 @@ export class SlxMultiSubnetManager {
       const baseList = SlxSubnetManager.listSubnets();
       candidates = [...baseList];
 
-      // Also pull live `SubnetRegistry` entries if only 1 subnet is currently in localStorage
       if (candidates.length < 2 && candidates[0]?.rpcUrl) {
         try {
           const { subnets: onChainSubs } = await fetchOnChainSubnets({
@@ -1260,6 +1085,7 @@ export class SlxMultiSubnetManager {
               hfsReplicaRegistry,
               uniqueIdentityRegistry: sovCtx.uniqueIdentityRegistry || '',
               sovereignCharter: sovCtx.sovereignCharter || '',
+              manifest: sovCtx.manifest || null,
               identityRecord,
             };
           } catch (_) {
@@ -1276,6 +1102,7 @@ export class SlxMultiSubnetManager {
               hfsReplicaRegistry: (c.hfsReplicaRegistry || '').toLowerCase(),
               uniqueIdentityRegistry: '',
               sovereignCharter: '',
+              manifest: null,
               identityRecord: this.wallet
                 ? this.wallet.getIdentityRecord(this.wallet.keypair.address, {
                     chainUuid: fallbackUuid,
@@ -1287,7 +1114,6 @@ export class SlxMultiSubnetManager {
         })
     );
 
-    // Deduplicate by resolved `chainUuid` (preferring online endpoints)
     const dedup = new Map();
     for (const s of probed) {
       const prev = dedup.get(s.chainUuid);
@@ -1320,9 +1146,9 @@ export class SlxMultiSubnetManager {
   }
 
   /**
-   * Fetch all registered HFS deployments of `typeName` across ALL connected subnets in parallel,
-   * query each subnet's `HfsReplicaRegistry`, and enforce Single-Active-Subnet + Copy-Flag
-   * reconciliation across lineages.
+   * Fetch all registered HFS deployments of `typeName` across ALL connected subnets concurrently,
+   * collapse retired/redirected duplicates into `redirectedEntries`, and return `activeEntries`
+   * (strictly 1 anchored subnet per active HFS, zero copies).
    */
   async fetchMultiSubnetHfsCatalog(typeName, { forceSubnetDiscovery = false } = {}) {
     const subnets = await this.discoverConnectedSubnets({ force: forceSubnetDiscovery });
@@ -1366,185 +1192,332 @@ export class SlxMultiSubnetManager {
   }
 
   /**
-   * Deploy a Standby / Read-Only Mirror Copy (`REPLICA_MIRROR_COPY = 2`, `isCopy = true`) OR
-   * Independent Clone Copy (`REPLICA_CLONE_COPY = 4`, `isCopy = true`) of an existing HFS onto
-   * `targetSubnet` using the exact same controlling keypair.
-   *
-   * `deployTargetFn({ wallet, rpcUrl, chainUuid, targetIdentity, sourceInstance, copyFlag, label, meta })`
-   * must deploy & initialize the new contract on `targetSubnet` and return `{ primaryAddr, label?, meta?, skipHfsRegistry? }`.
+   * Resolve the single authoritative subnet & contract address for an HFS, following any retired
+   * redirect pointers (`MIGRATED_OUT` / deprecated duplicates) or searching across connected
+   * subnets when a bare `contractAddr` lives on another subnet.
    */
-  async copyHfsToSubnet({
-    typeName,
-    sourceSubnet,
-    targetSubnet,
-    sourceInstance,
-    copyFlag = REPLICA_FLAGS.MIRROR_COPY,
-    deployTargetFn,
-    label = '',
-    meta = {},
-    onStatus = null,
-  }) {
-    if (!this.wallet) throw new Error('Wallet is required to copy/mirror an HFS across subnets');
-    if (typeof deployTargetFn !== 'function') {
-      throw new Error('deployTargetFn is required to instantiate the target HFS subroutine');
-    }
-    if (copyFlag !== REPLICA_FLAGS.MIRROR_COPY && copyFlag !== REPLICA_FLAGS.CLONE_COPY) {
-      throw new Error('copyFlag must be MIRROR_COPY (2) or CLONE_COPY (4)');
+  async resolveHfsRoute({
+    chainUuid = '',
+    rpcUrl = '',
+    contractAddr,
+    typeName = '',
+    forceSubnetDiscovery = false,
+  } = {}) {
+    const addrLow = _normAddr(contractAddr);
+    if (addrLow === ZERO_ADDR) {
+      throw new Error('resolveHfsRoute requires a valid 20-byte HFS contractAddr');
     }
 
-    const emit = (msg, pct = 0) => {
-      if (typeof onStatus === 'function') {
-        try {
-          onStatus(msg, { pct });
-        } catch (_) {}
+    const subnets = await this.discoverConnectedSubnets({
+      force: forceSubnetDiscovery,
+      verifyIdentities: false,
+    });
+    const onlineSubnets = subnets.filter((s) => s.online && s.rpcUrl);
+    const byUuid = new Map(subnets.map((s) => [s.chainUuid, s]));
+
+    let startSub = null;
+    if (chainUuid) {
+      const normCid = normalizeSubnetScopeKey({ chainUuid });
+      startSub = byUuid.get(normCid) || null;
+    }
+    if (!startSub && rpcUrl) {
+      startSub =
+        onlineSubnets.find(
+          (s) => String(s.rpcUrl || '').toLowerCase() === String(rpcUrl).toLowerCase()
+        ) || null;
+      if (!startSub) {
+        const info = await slxResolveSubnetChainInfo(rpcUrl).catch(() => null);
+        if (info?.chainUuid) startSub = byUuid.get(info.chainUuid) || null;
       }
+    }
+
+    // Helper: inspect a specific subnet for `(addrLow)` redirect record or deployed bytecode
+    const probeOnSubnet = async (sub) => {
+      if (!sub?.rpcUrl) return null;
+      // 1. Check manifest-level deprecated duplicate redirects (e.g. Subnet 2 sovereign duplicates -> Subnet 1)
+      let manifest = sub.manifest;
+      if (!manifest) {
+        const hyd = await SlxHfsCache.hydrateWithManifest(sub.rpcUrl).catch(() => null);
+        manifest = hyd?.manifest || null;
+      }
+      const sov = manifest?.sovereignSuperlexicon;
+      const activeCid = sov?.activeChainUuid || sov?.redirectToChainUuid || '';
+      if (activeCid && activeCid !== sub.chainUuid) {
+        if (
+          sov?.corporateCharter &&
+          String(sov.corporateCharter).toLowerCase() === addrLow &&
+          sov?.activeCorporateCharter
+        ) {
+          return {
+            redirectToChainUuid: activeCid,
+            redirectToAddr: String(sov.activeCorporateCharter).toLowerCase(),
+          };
+        }
+        if (
+          sov?.diligenceVault &&
+          String(sov.diligenceVault).toLowerCase() === addrLow &&
+          sov?.activeDiligenceVault
+        ) {
+          return {
+            redirectToChainUuid: activeCid,
+            redirectToAddr: String(sov.activeDiligenceVault).toLowerCase(),
+          };
+        }
+      }
+
+      // 2. Check on-chain `HfsReplicaRegistry` redirect record if registry exists on `sub`
+      if (sub.hfsReplicaRegistry && sub.hfsReplicaRegistry !== ZERO_ADDR) {
+        const repMap = await fetchSubnetReplicasBatch(sub.rpcUrl, [addrLow], {
+          replicaRegistryAddr: sub.hfsReplicaRegistry,
+          chainUuid: sub.chainUuid,
+        }).catch(() => new Map());
+        const rep = repMap.get(addrLow);
+        if (rep?.isRedirected && rep.activeChainUuid && rep.activeAddr) {
+          return {
+            redirectToChainUuid: rep.activeChainUuid,
+            redirectToAddr: rep.activeAddr,
+          };
+        }
+        if (rep?.explicit && rep.replicaFlag === REPLICA_FLAGS.PRIMARY_ACTIVE) {
+          return { foundActive: true };
+        }
+      }
+
+      // 3. Check whether `addrLow` actually has deployed contract code on `sub`
+      const codeHex = await slxNodeRpc(sub.rpcUrl, 'eth_getCode', [addrLow, 'latest']).catch(
+        () => '0x'
+      );
+      if (codeHex && codeHex !== '0x' && codeHex.length > 4) {
+        return { foundActive: true };
+      }
+      return null;
     };
 
-    const [srcInfo, tgtInfo, srcSov, tgtSov] = await Promise.all([
-      slxResolveSubnetChainInfo(sourceSubnet.rpcUrl),
-      slxResolveSubnetChainInfo(targetSubnet.rpcUrl),
-      resolveSovereignRegistryContext(sourceSubnet.rpcUrl),
-      resolveSovereignRegistryContext(targetSubnet.rpcUrl),
-    ]);
-
-    if (srcInfo.chainUuid === tgtInfo.chainUuid && copyFlag === REPLICA_FLAGS.MIRROR_COPY) {
-      throw new Error('Select a different target subnet to mirror this HFS onto.');
-    }
-
-    const srcAddr = _normAddr(sourceInstance.primaryAddr);
-    const srcRepMap = await fetchSubnetReplicasBatch(sourceSubnet.rpcUrl, [srcAddr], {
-      replicaRegistryAddr: sourceSubnet.hfsReplicaRegistry || srcSov.hfsReplicaRegistry,
-      chainUuid: srcInfo.chainUuid,
-    });
-    const srcRep = srcRepMap.get(srcAddr);
-
-    // Ensure source has an explicit PRIMARY_ACTIVE record on sourceSubnet if controlled by wallet and still implicit
-    if (
-      copyFlag === REPLICA_FLAGS.MIRROR_COPY &&
-      !srcRep?.explicit &&
-      (sourceSubnet.hfsReplicaRegistry || srcSov.hfsReplicaRegistry)
-    ) {
-      emit('Anchoring active primary lineage on source subnet…', 15);
-      await registerPrimaryHfsOnChain({
-        wallet: this.wallet,
-        rpcUrl: sourceSubnet.rpcUrl,
-        replicaRegistryAddr: sourceSubnet.hfsReplicaRegistry || srcSov.hfsReplicaRegistry,
-        contractAddr: srcAddr,
-        typeName,
-      }).catch(() => null);
-    }
-
-    emit(`Ensuring unified-keypair Identity on ${targetSubnet.name || tgtInfo.chainUuid}…`, 28);
-    const targetIdentity = await this.ensureIdentityOnSubnet(targetSubnet);
-
-    const lineageIdHex =
-      srcRep?.lineageIdHex || computeHfsGenesisLineageId(srcInfo.chainUuid, srcAddr);
-    const originChainUuid = srcRep?.originChainUuid || srcInfo.chainUuid;
-    const originAddr = srcRep?.originAddr || srcAddr;
-    const activeChainUuid = srcRep?.activeChainUuid || srcInfo.chainUuid;
-    const activeAddr = srcRep?.activeAddr || srcAddr;
-    const migrationEpoch = Number(srcRep?.migrationEpoch || 0);
-
-    const effLabel = String(label || sourceInstance.label || `${typeName} Copy`).slice(0, 64);
-    const mergedMeta = {
-      ...(sourceInstance.meta || {}),
-      ...(meta || {}),
-      replicaFlag: copyFlag === REPLICA_FLAGS.MIRROR_COPY ? 'MIRROR_COPY' : 'CLONE_COPY',
-      isCopy: true,
-      originChainUuid,
-      originAddr,
-      ...(copyFlag === REPLICA_FLAGS.MIRROR_COPY
-        ? { lineageId: lineageIdHex, activeChainUuid, activeAddr }
-        : {}),
-    };
-
-    emit(
-      `Deploying ${copyFlag === REPLICA_FLAGS.MIRROR_COPY ? 'Mirror Copy' : 'Clone Copy'} on ${targetSubnet.name || tgtInfo.chainUuid}…`,
-      52
-    );
-    const deployed = await deployTargetFn({
-      wallet: this.wallet,
-      rpcUrl: targetSubnet.rpcUrl,
-      chainUuid: tgtInfo.chainUuid,
-      u53ChainId: tgtInfo.u53ChainId,
-      targetIdentity,
-      sourceInstance,
-      copyFlag,
-      mode: copyFlag === REPLICA_FLAGS.MIRROR_COPY ? 'MIRROR_COPY' : 'CLONE_COPY',
-      label: effLabel,
-      meta: mergedMeta,
-      metaExtra: mergedMeta,
-      onStatus: (s) => emit(s, 60),
-    });
-    const targetAddr = _normAddr(deployed?.primaryAddr || deployed?.contractAddr);
-    if (targetAddr === ZERO_ADDR) {
-      throw new Error('deployTargetFn did not return a valid 20-byte primaryAddr');
-    }
-
-    if (!deployed?.skipHfsRegistry && !deployed?.registeredInHfsRegistry) {
-      emit('Registering HFS instance in target subnet HfsRegistry…', 72);
-      await registerHfsInstanceOnChain({
-        wallet: this.wallet,
-        rpcUrl: targetSubnet.rpcUrl,
-        registryAddr: targetSubnet.hfsRegistry || tgtSov.hfsRegistry,
-        typeName,
-        primaryAddr: targetAddr,
-        label: deployed?.label || effLabel,
-        meta: deployed?.meta || mergedMeta,
-      });
-    }
-
-    emit('Sealing on-chain Copy Flag & controller signature in HfsReplicaRegistry…', 88);
-    const copyRes = await registerCopyHfsOnChain({
-      wallet: this.wallet,
-      rpcUrl: targetSubnet.rpcUrl,
-      replicaRegistryAddr: targetSubnet.hfsReplicaRegistry || tgtSov.hfsReplicaRegistry,
+    const buildRouteResult = (sub, targetAddr, wasRedirected = false, redirectedFrom = null) => ({
+      chainUuid: sub?.chainUuid || chainUuid || '',
+      subnetKey: sub?.key || sub?.chainUuid || '',
+      subnetName: sub?.name || sub?.chainUuid || '',
+      shortLabel: sub?.shortLabel || sub?.name || (sub?.chainUuid || '').slice(0, 8),
+      rpcUrl: sub?.rpcUrl || rpcUrl || getDefaultNodeWsUrl(),
+      u53ChainId: sub?.u53ChainId || 0n,
       contractAddr: targetAddr,
-      typeName,
-      copyFlag,
-      lineageIdHex,
-      originChainUuid,
-      originAddr,
-      activeChainUuid,
-      activeAddr,
-      migrationEpoch,
-      controllerIdentity: targetIdentity?.identityAddr || ZERO_ADDR,
+      wasRedirected,
+      redirectedFrom,
+      subnet: sub || null,
     });
 
-    emit('✓ Cross-subnet Copy registered & verified!', 100);
-    return {
-      copyFlag,
-      isCopy: true,
-      lineageIdHex: copyRes.lineageIdHex,
-      originChainUuid,
-      originAddr,
-      activeChainUuid: copyFlag === REPLICA_FLAGS.CLONE_COPY ? tgtInfo.chainUuid : activeChainUuid,
-      activeAddr: copyFlag === REPLICA_FLAGS.CLONE_COPY ? targetAddr : activeAddr,
-      targetChainUuid: tgtInfo.chainUuid,
-      targetAddr,
-      attestationSigHex: copyRes.attestationSigHex,
-      txHash: copyRes.txHash,
-    };
-  }
+    // Follow up to 3 redirect hops if starting from a known subnet
+    if (startSub) {
+      let curSub = startSub;
+      let curAddr = addrLow;
+      let wasRedirected = false;
+      const originRef = { chainUuid: startSub.chainUuid, contractAddr: addrLow };
 
-  async mirrorHfsToSubnet(opts) {
-    return this.copyHfsToSubnet({ ...opts, copyFlag: REPLICA_FLAGS.MIRROR_COPY });
-  }
+      for (let hop = 0; hop < 3 && curSub; hop++) {
+        const res = await probeOnSubnet(curSub);
+        if (res?.redirectToChainUuid && res?.redirectToAddr) {
+          wasRedirected = true;
+          const nextSub = byUuid.get(res.redirectToChainUuid);
+          curAddr = res.redirectToAddr;
+          if (!nextSub || (nextSub.chainUuid === curSub.chainUuid && curAddr === addrLow)) {
+            return {
+              chainUuid: res.redirectToChainUuid,
+              subnetKey: nextSub?.key || res.redirectToChainUuid,
+              subnetName: nextSub?.name || res.redirectToChainUuid,
+              shortLabel:
+                nextSub?.shortLabel || nextSub?.name || res.redirectToChainUuid.slice(0, 8),
+              rpcUrl: nextSub?.rpcUrl || '',
+              u53ChainId: nextSub?.u53ChainId || 0n,
+              contractAddr: curAddr,
+              wasRedirected: true,
+              redirectedFrom: originRef,
+              subnet: nextSub || null,
+            };
+          }
+          curSub = nextSub;
+          continue;
+        }
+        if (res?.foundActive) {
+          return buildRouteResult(curSub, curAddr, wasRedirected, wasRedirected ? originRef : null);
+        }
+        break;
+      }
+    }
 
-  async cloneHfsToSubnet(opts) {
-    return this.copyHfsToSubnet({ ...opts, copyFlag: REPLICA_FLAGS.CLONE_COPY });
+    // Not active on `startSub` (or no `chainUuid` supplied): search across all other online subnets!
+    if (typeName) {
+      const cat = await this.fetchMultiSubnetHfsCatalog(typeName);
+      const exactMatch =
+        cat.activeEntries.find((e) => e.primaryAddr === addrLow) ||
+        cat.redirectedEntries.find((e) => e.primaryAddr === addrLow);
+      if (exactMatch) {
+        if (exactMatch.isRedirected && exactMatch.activeTarget?.chainUuid) {
+          const tgtSub = byUuid.get(exactMatch.activeTarget.chainUuid);
+          return buildRouteResult(
+            tgtSub,
+            exactMatch.activeTarget.contractAddr,
+            true,
+            { chainUuid: exactMatch.subnetChainUuid, contractAddr: addrLow }
+          );
+        }
+        return buildRouteResult(exactMatch.subnet, exactMatch.primaryAddr, false, null);
+      }
+    }
+
+    const otherSubs = onlineSubnets.filter((s) => !startSub || s.chainUuid !== startSub.chainUuid);
+    const probes = await Promise.all(
+      otherSubs.map(async (sub) => ({ sub, res: await probeOnSubnet(sub) }))
+    );
+    for (const { sub, res } of probes) {
+      if (res?.redirectToChainUuid && res?.redirectToAddr) {
+        const tgtSub = byUuid.get(res.redirectToChainUuid);
+        return buildRouteResult(tgtSub, res.redirectToAddr, true, {
+          chainUuid: sub.chainUuid,
+          contractAddr: addrLow,
+        });
+      }
+      if (res?.foundActive) {
+        return buildRouteResult(sub, addrLow, false, null);
+      }
+    }
+
+    // Fallback to `startSub` or default RPC if unprobed/offline
+    return buildRouteResult(startSub || onlineSubnets[0] || null, addrLow, false, null);
   }
 
   /**
-   * Migrate the single active subnet of an HFS from `sourceSubnet` to `targetSubnet` using
-   * the user's unified keypair:
-   *  1. Promotes an `existingTargetAddr` (e.g. an existing `MIRROR_COPY` on `targetSubnet`) OR
-   *     deploys a fresh target HFS contract via `deployTargetFn`.
-   *  2. Executes `HfsReplicaRegistry.migrateOut(...)` on `sourceSubnet`, atomically flipping the
-   *     source deployment to `REPLICA_MIGRATED_OUT (3)` at `nextEpoch = epoch + 1`.
-   *  3. Signs the controller's `PRIMARY_ACTIVE` migration certificate at `nextEpoch` and executes
-   *     `HfsReplicaRegistry.activateMigrationTarget(...)` on `targetSubnet`!
-   *  4. Optionally updates any 3rd-subnet `MIRROR_COPY` pointers (`otherMirrors`).
+   * Route a read-only `eth_call` directly to the subnet where `(chainUuid, contractAddr)` lives.
+   */
+  async routeCall({
+    chainUuid = '',
+    rpcUrl = '',
+    contractAddr,
+    dataHex,
+    from = '',
+    blockTag = 'latest',
+    typeName = '',
+  }) {
+    const route = await this.resolveHfsRoute({ chainUuid, rpcUrl, contractAddr, typeName });
+    if (!route.rpcUrl) {
+      throw new Error(
+        `Target subnet (${route.chainUuid || 'unknown'}) is not directly reachable over RPC`
+      );
+    }
+    const callObj = {
+      to: route.contractAddr,
+      data: dataHex,
+      ...(from ? { from: _normAddr(from) } : {}),
+    };
+    const resultHex = await slxNodeRpc(route.rpcUrl, 'eth_call', [callObj, blockTag]);
+    return { resultHex, route };
+  }
+
+  /**
+   * Sign a transaction with the user's unified `wallet.keypair` for the HFS's anchored subnet and
+   * route it directly to that subnet's RPC (or forward via local RF node foreign-subnet relay if
+   * the target subnet is only reachable over multi-hop RF roamers/repeaters).
+   */
+  async routeTransaction({
+    chainUuid = '',
+    rpcUrl = '',
+    localRpcUrl = '',
+    contractAddr,
+    dataHex,
+    value = 0n,
+    gasLimit = 6_000_000n,
+    extraTargets = [],
+    typeName = '',
+    fnLabel = 'routedTx',
+    nonceOverride = null,
+  }) {
+    if (!this.wallet) {
+      throw new Error('SlxMultiSubnetManager.routeTransaction requires a wallet instance');
+    }
+    const route = await this.resolveHfsRoute({
+      chainUuid,
+      rpcUrl: rpcUrl || localRpcUrl,
+      contractAddr,
+      typeName,
+    });
+    const myEoa = this.wallet.keypair.address;
+
+    let targetChainId = route.u53ChainId;
+    let nonceBig = nonceOverride !== null ? BigInt(nonceOverride) : null;
+
+    if (route.rpcUrl) {
+      const [info, nonceHex] = await Promise.all([
+        targetChainId ? Promise.resolve({ u53ChainId: targetChainId }) : slxResolveSubnetChainInfo(route.rpcUrl),
+        nonceBig !== null
+          ? Promise.resolve(null)
+          : slxNodeRpc(route.rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']),
+      ]);
+      if (!targetChainId && info?.u53ChainId) targetChainId = info.u53ChainId;
+      if (nonceBig === null) nonceBig = BigInt(nonceHex || 0);
+    } else {
+      if (nonceBig === null) nonceBig = 0n;
+    }
+
+    const signed = signOrderedLexiconTx({
+      privateKey: this.wallet.keypair.privateKey,
+      nonce: nonceBig,
+      to: route.contractAddr,
+      value: BigInt(value || 0),
+      data: dataHex,
+      gasLimit: BigInt(gasLimit || 6_000_000n),
+      chainId: targetChainId || 1337n,
+      extraTargets: Array.from(
+        new Set([route.contractAddr, ...extraTargets].filter(Boolean).map(_normAddr))
+      ),
+    });
+
+    if (route.rpcUrl) {
+      const txHash = await slxNodeRpc(route.rpcUrl, 'eth_sendRawTransaction', [signed.raw]);
+      const receipt = await slxWaitForReceipt((m, p) => slxNodeRpc(route.rpcUrl, m, p), txHash, {
+        timeoutMs: 48_000,
+        fallbackPollMs: 240,
+      });
+      if (!receipt || receipt.status !== '0x1') {
+        throw new Error(
+          `Routed transaction ${fnLabel} reverted on ${route.shortLabel || route.chainUuid} (${shortHex(txHash)})`
+        );
+      }
+      this.wallet.recordExternalRpcTx?.({
+        txHash,
+        rawTx: signed.raw,
+        from: myEoa,
+        to: route.contractAddr,
+        contractLabel: typeName || 'RoutedHFS',
+        fnLabel,
+        dataHex,
+        blockNumber: Number(BigInt(receipt.blockNumber || 0)),
+        nonce: Number(nonceBig),
+      });
+      return {
+        txHash,
+        receipt,
+        route,
+        routedMode: 'direct',
+      };
+    }
+
+    // Off-grid single-radio fallback: relay via local RF validator/roamer foreign-subnet queue
+    const relayRpc = localRpcUrl || getDefaultNodeWsUrl();
+    const txHash = await slxNodeRpc(relayRpc, 'slx_sendForeignTransaction', [
+      { targetChainUuid: route.chainUuid, rawTx: signed.raw },
+    ]);
+    return {
+      txHash,
+      receipt: null,
+      route,
+      routedMode: 'rf-foreign-relay',
+    };
+  }
+
+  /**
+   * Perform a one-time subnet migration cutover from `sourceSubnet` to `targetSubnet` (zero copies):
+   *  1. Deploys a fresh HFS instance on `targetSubnet` (unless `existingTargetAddr` is supplied).
+   *  2. Retires the source deployment (`MIGRATED_OUT = 3`) on `sourceSubnet` with a redirect pointer.
+   *  3. Activates `targetAddr` on `targetSubnet` as the sole `PRIMARY_ACTIVE (1)` at `epoch + 1`.
    */
   async migrateHfsToSubnet({
     typeName,
@@ -1553,8 +1526,6 @@ export class SlxMultiSubnetManager {
     sourceInstance,
     existingTargetAddr = '',
     deployTargetFn = null,
-    syncTargetStateFn = null,
-    otherMirrors = [],
     label = '',
     meta = {},
     onStatus = null,
@@ -1593,7 +1564,7 @@ export class SlxMultiSubnetManager {
     const srcRep = srcRepMap.get(srcAddr);
     if (srcRep && srcRep.replicaFlag !== REPLICA_FLAGS.PRIMARY_ACTIVE) {
       throw new Error(
-        `Source HFS (${shortHex(srcAddr)}) is not PRIMARY_ACTIVE (current flag: ${srcRep.replicaFlagName}). Only the active subnet can migrate out.`
+        `Source HFS (${shortHex(srcAddr)}) is already retired/redirected (${srcRep.replicaFlagName}).`
       );
     }
 
@@ -1608,24 +1579,8 @@ export class SlxMultiSubnetManager {
 
     let targetAddr = _normAddr(existingTargetAddr);
     if (targetAddr === ZERO_ADDR) {
-      // Check if targetSubnet already has a local MIRROR_COPY for `lineageIdHex`!
-      try {
-        const locHex = await slxNodeRpc(targetSubnet.rpcUrl, 'eth_call', [
-          { to: tgtRepReg, data: HfsReplicaAbi.getLineageLocalContract(lineageIdHex) },
-          'latest',
-        ]);
-        const foundLocal = decodeAddrWord(locHex);
-        if (foundLocal && foundLocal !== ZERO_ADDR) {
-          targetAddr = foundLocal.toLowerCase();
-        }
-      } catch (_) {}
-    }
-
-    if (targetAddr === ZERO_ADDR) {
       if (typeof deployTargetFn !== 'function') {
-        throw new Error(
-          'No existing Mirror Copy found on target subnet; provide deployTargetFn to instantiate target HFS.'
-        );
+        throw new Error('Provide deployTargetFn (or existingTargetAddr) to instantiate target HFS.');
       }
       const effLabel = String(label || sourceInstance.label || typeName).slice(0, 64);
       const mergedMeta = {
@@ -1637,7 +1592,7 @@ export class SlxMultiSubnetManager {
         migratedFromChainUuid: srcInfo.chainUuid,
         migratedFromAddr: srcAddr,
       };
-      emit(`Deploying migration target HFS on ${targetSubnet.name || tgtInfo.chainUuid}…`, 38);
+      emit(`Deploying target HFS on ${targetSubnet.name || tgtInfo.chainUuid}…`, 38);
       const deployed = await deployTargetFn({
         wallet: this.wallet,
         rpcUrl: targetSubnet.rpcUrl,
@@ -1666,22 +1621,11 @@ export class SlxMultiSubnetManager {
           meta: deployed?.meta || mergedMeta,
         });
       }
-    } else if (typeof syncTargetStateFn === 'function') {
-      emit('Synchronizing latest HFS state onto target mirror before cutover…', 44);
-      await syncTargetStateFn({
-        wallet: this.wallet,
-        sourceRpcUrl: sourceSubnet.rpcUrl,
-        targetRpcUrl: targetSubnet.rpcUrl,
-        sourceAddr: srcAddr,
-        targetAddr,
-        targetIdentity,
-      });
     }
 
-    // Step A: Atomically tombstone source deployment (`REPLICA_MIGRATED_OUT = 3`) on `sourceSubnet` FIRST!
     emit(
-      `Retiring source HFS on ${sourceSubnet.name || srcInfo.chainUuid} (MIGRATED_OUT @ Epoch #${nextEpoch})…`,
-      66
+      `Retiring source HFS on ${sourceSubnet.name || srcInfo.chainUuid} with redirect pointer (Epoch #${nextEpoch})…`,
+      68
     );
     const migOutCd = HfsReplicaAbi.migrateOut({
       contractAddr: srcAddr,
@@ -1698,10 +1642,9 @@ export class SlxMultiSubnetManager {
       fnLabel: `migrateOut(${shortHex(srcAddr)} -> ${tgtInfo.chainUuid.slice(0, 6)}:${shortHex(targetAddr)})`,
     });
 
-    // Step B: Sign controller migration certificate & activate target on `targetSubnet` as sole `PRIMARY_ACTIVE (1)`!
     emit(
       `Activating sole PRIMARY_ACTIVE on ${targetSubnet.name || tgtInfo.chainUuid} (Epoch #${nextEpoch})…`,
-      86
+      88
     );
     const att = signHfsReplicaAttestation(this.wallet.keypair.privateKey, {
       replicaFlag: REPLICA_FLAGS.PRIMARY_ACTIVE,
@@ -1738,30 +1681,7 @@ export class SlxMultiSubnetManager {
       fnLabel: `activateMigrationTarget(${shortHex(targetAddr)}, epoch=${nextEpoch})`,
     });
 
-    // Step C: Best-effort pointer update on any 3rd-subnet mirrors
-    if (Array.isArray(otherMirrors) && otherMirrors.length) {
-      await Promise.allSettled(
-        otherMirrors.map(async (m) => {
-          if (!m?.rpcUrl || !m?.contractAddr || !m?.hfsReplicaRegistry) return;
-          const syncCd = HfsReplicaAbi.syncMirrorActivePointer({
-            contractAddr: m.contractAddr,
-            activeChainUuid: tgtInfo.chainUuid,
-            activeAddr: targetAddr,
-            migrationEpoch: nextEpoch,
-          });
-          await _sendReplicaTx({
-            wallet: this.wallet,
-            rpcUrl: m.rpcUrl,
-            to: m.hfsReplicaRegistry,
-            dataHex: syncCd,
-            extraTargets: [m.contractAddr],
-            fnLabel: `syncMirrorActivePointer(${shortHex(m.contractAddr)})`,
-          });
-        })
-      );
-    }
-
-    emit(`✓ Active subnet migrated to ${targetSubnet.name || tgtInfo.chainUuid}!`, 100);
+    emit(`✓ HFS migrated — requests now route to ${targetSubnet.name || tgtInfo.chainUuid}!`, 100);
     return {
       lineageIdHex,
       migrationEpoch: nextEpoch,
