@@ -369,6 +369,7 @@ const HFS_TYPE_TO_USE_CASE = Object.freeze({
   IFRS_LEDGER: 'accounting',
   CONF_LEDGER: 'accounting',
   CROWDFUNDING: 'crowdfunding',
+  CROWDFUNDING_V2: 'crowdfunding',
   QUANTUM_LOTTERY: 'lottery',
   SECRET_BALLOT: 'ballot',
   SOCIAL_CHARTER: 'social',

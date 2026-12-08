@@ -34,11 +34,13 @@ import {
 } from './rpc.js';
 import { slxWaitForReceipt } from './events.js';
 import {
+  encodeHfsTypeId,
   fetchRegisteredHfsByType,
   HfsRegistryAbi,
 } from './identity.js';
 
 export const HFS_TYPE_CROWDFUNDING = 'CROWDFUNDING';
+export const HFS_TYPE_CROWDFUNDING_STUDIO = 'CROWDFUNDING_V2';
 export const ACTION_LAUNCH_CROWDFUNDING = keccak256Hex(utf8ToBytes('LAUNCH_CROWDFUNDING'));
 export const POLICY_BOARD_RESOLUTION_ID = keccak256Hex(utf8ToBytes('BOARD_RESOLUTION'));
 
@@ -78,18 +80,24 @@ export const CROWDFUNDING_STATE = Object.freeze({
   LIVE: 2,
   SETTLED_SUCCEEDED: 3,
   FAILED_REFUNDABLE: 4,
+  DRAFT: 5,
   // Backwards-compatible aliases
   ACTIVE: 2,
   SUCCEEDED: 3,
 });
 
 export const CROWDFUNDING_STATE_META = Object.freeze({
-  0: { label: 'Draft', tone: 'muted' },
+  0: { label: 'Uninitialized', tone: 'muted' },
   1: { label: 'Awaiting Board Resolution', tone: 'warn' },
   2: { label: 'Live Now', tone: 'live' },
   3: { label: 'Funded & Settled', tone: 'funded' },
   4: { label: 'Ended · 100% Refundable', tone: 'failed' },
+  5: { label: 'Studio Draft', tone: 'draft' },
 });
+
+export const MAX_CAMPAIGN_MEDIA_CHUNK_BYTES = 16_384;
+export const MAX_CAMPAIGN_MEDIA_CHUNKS = 16;
+export const MAX_CAMPAIGN_MEDIA_BLOB_BYTES = MAX_CAMPAIGN_MEDIA_CHUNK_BYTES * MAX_CAMPAIGN_MEDIA_CHUNKS;
 
 export const PLEDGE_STATUS = Object.freeze({
   NONE: 0,
@@ -216,6 +224,101 @@ export const CrowdfundingAbi = Object.freeze({
 
   initialize(opts) {
     return this.proposeCampaign(opts);
+  },
+
+  createDraft({
+    accountingLedger = ZERO_ADDR,
+    escrowIdentity = ZERO_ADDR,
+    rewardVoucherHfs = ZERO_ADDR,
+    bankingOracle = ZERO_ADDR,
+    campaignMode = CROWDFUNDING_MODE.MULTI_TIER_GROWTH_BUDGET,
+    baseTarget = undefined,
+    baseTargetMicros = undefined,
+    durationBlocks = 28_800,
+    title = 'Campaign Draft',
+    rewardSkus = [],
+    budgetTiers = [],
+  }) {
+    const targetAmt = resolveAmount(baseTarget, baseTargetMicros) || 50_000;
+    const titleBytes = padUtf8Fixed32(title);
+    const skusBytes = packCrowdfundingRewardSkus(rewardSkus);
+    const tiersBytes = packCrowdfundingBudgetTiers(budgetTiers);
+    return encodeAbi(
+      'createDraft(address,address,address,address,uint64,uint64,uint64,bytes,bytes,bytes)',
+      [
+        ['address', accountingLedger],
+        ['address', escrowIdentity],
+        ['address', rewardVoucherHfs],
+        ['address', bankingOracle],
+        ['uint64', campaignMode],
+        ['uint64', targetAmt],
+        ['uint64', durationBlocks],
+        ['bytes', titleBytes],
+        ['bytes', skusBytes],
+        ['bytes', tiersBytes],
+      ]
+    );
+  },
+
+  updateDraftSpec({
+    campaignMode = CROWDFUNDING_MODE.MULTI_TIER_GROWTH_BUDGET,
+    baseTarget = undefined,
+    baseTargetMicros = undefined,
+    durationBlocks = 28_800,
+    title = 'Campaign Draft',
+    rewardSkus = [],
+    budgetTiers = [],
+  }) {
+    const targetAmt = resolveAmount(baseTarget, baseTargetMicros) || 50_000;
+    const titleBytes = padUtf8Fixed32(title);
+    const skusBytes = packCrowdfundingRewardSkus(rewardSkus);
+    const tiersBytes = packCrowdfundingBudgetTiers(budgetTiers);
+    return encodeAbi('updateDraftSpec(uint64,uint64,uint64,bytes,bytes,bytes)', [
+      ['uint64', campaignMode],
+      ['uint64', targetAmt],
+      ['uint64', durationBlocks],
+      ['bytes', titleBytes],
+      ['bytes', skusBytes],
+      ['bytes', tiersBytes],
+    ]);
+  },
+
+  storeMediaChunk({ blobHash, chunkIndex = 0, totalChunks = 1, chunkBytes }) {
+    const raw = chunkBytes instanceof Uint8Array ? chunkBytes : hexToBytes(chunkBytes);
+    return encodeAbi('storeMediaChunk(bytes32,uint64,uint64,bytes)', [
+      ['bytes32', blobHash],
+      ['uint64', chunkIndex],
+      ['uint64', totalChunks],
+      ['bytes', raw],
+    ]);
+  },
+
+  hasMediaBlob(blobHash) {
+    return encodeAbi('hasMediaBlob(bytes32)', [['bytes32', blobHash]]);
+  },
+
+  getMediaBlob(blobHash) {
+    return encodeAbi('getMediaBlob(bytes32)', [['bytes32', blobHash]]);
+  },
+
+  setDossierHash(dossierHash) {
+    return encodeAbi('setDossierHash(bytes32)', [['bytes32', dossierHash]]);
+  },
+
+  dossierHash() {
+    return encodeAbi('dossierHash()', []);
+  },
+
+  lockDraftForBoard() {
+    return encodeAbi('lockDraftForBoard()', []);
+  },
+
+  proposer() {
+    return encodeAbi('proposer()', []);
+  },
+
+  claimSandboxPusd(bankLedgerAddr) {
+    return encodeAbi('claimSandboxPusd(address)', [['address', bankLedgerAddr]]);
   },
 
   bindBoardResolution(authObjAddr) {
@@ -587,10 +690,14 @@ export async function resolveOperatingBankMeta(rpcUrl, accountingLedgerAddr, fal
   }
   let decimals = 4;
   let symbol = 'PUSD';
+  let identityRegistry = '';
+  let sandboxFaucetHfs = '';
   if (bankLedger && bankLedger !== ZERO_ADDR) {
-    const [decHex, symHex] = await Promise.all([
+    const [decHex, symHex, regHex, conHex] = await Promise.all([
       safeCall(rpcUrl, bankLedger, encodeAbi('decimals()')),
       safeCall(rpcUrl, bankLedger, encodeAbi('symbol()')),
+      safeCall(rpcUrl, bankLedger, encodeAbi('identityRegistry()')),
+      safeCall(rpcUrl, bankLedger, encodeAbi('associatedConstitution()')),
     ]);
     if (decHex && decHex !== '0x') {
       const d = decodeUintWord(decHex);
@@ -602,31 +709,644 @@ export async function resolveOperatingBankMeta(rpcUrl, accountingLedgerAddr, fal
         if (s) symbol = s;
       } catch (_) {}
     }
+    const rAddr = decodeAddrWord(regHex).toLowerCase();
+    if (rAddr && rAddr !== ZERO_ADDR) identityRegistry = rAddr;
+    const cAddr = decodeAddrWord(conHex).toLowerCase();
+    if (cAddr && cAddr !== ZERO_ADDR) sandboxFaucetHfs = cAddr;
   }
   const meta = {
     bankLedger,
     decimals,
     scale: 10 ** decimals,
     symbol,
+    identityRegistry,
+    sandboxFaucetHfs,
   };
   if (accLow) _bankLedgerMetaCache.set(accLow, meta);
   return meta;
 }
 
+async function isIdentityValidInRegistry(rpcUrl, registryAddr, identityAddr) {
+  const reg = String(registryAddr || '').toLowerCase();
+  const id = String(identityAddr || '').toLowerCase();
+  if (!reg || reg === ZERO_ADDR || !id || id === ZERO_ADDR) return false;
+  const raw = await safeCall(rpcUrl, reg, encodeAbi('isValidIdentity(address)', [['address', id]]));
+  return decodeUintWord(raw) === 1;
+}
+
+export async function resolveIdentityActiveRegistry(rpcUrl, identityAddr, resolvedManifest = null) {
+  const m = resolvedManifest || (await SlxHfsCache.hydrateWithManifest()).manifest;
+  const inst = m?.institutional || {};
+  const canonPusd = String(m?.canonicalPusdLedger || inst.fiatLedger || '').toLowerCase();
+  let canonReg = '';
+  if (canonPusd && canonPusd !== ZERO_ADDR) {
+    canonReg = decodeAddrWord(await safeCall(rpcUrl, canonPusd, encodeAbi('identityRegistry()'))).toLowerCase();
+  }
+  const candidates = Array.from(
+    new Set(
+      [
+        canonReg,
+        String(m?.uniqueIdentityRegistry || '').toLowerCase(),
+        String(m?.identityRegistry || '').toLowerCase(),
+        String(inst.registry || '').toLowerCase(),
+      ].filter((a) => /^0x[0-9a-f]{40}$/.test(a) && a !== ZERO_ADDR)
+    )
+  );
+  for (const reg of candidates) {
+    if (await isIdentityValidInRegistry(rpcUrl, reg, identityAddr)) {
+      return reg;
+    }
+  }
+  return (
+    String(m?.uniqueIdentityRegistry || m?.identityRegistry || inst.registry || '').toLowerCase() ||
+    candidates[0] ||
+    ''
+  );
+}
+
+async function resolveAccountingIdentityRegistry(rpcUrl, accountingAddr, charterAddr, resolvedManifest = null) {
+  const acc = String(accountingAddr || '').toLowerCase();
+  if (acc && acc !== ZERO_ADDR) {
+    const r = decodeAddrWord(await safeCall(rpcUrl, acc, encodeAbi('identityRegistry()'))).toLowerCase();
+    if (r && r !== ZERO_ADDR) return r;
+  }
+  const chr = String(charterAddr || '').toLowerCase();
+  if (chr && chr !== ZERO_ADDR) {
+    const r = decodeAddrWord(await safeCall(rpcUrl, chr, encodeAbi('identityRegistry()'))).toLowerCase();
+    if (r && r !== ZERO_ADDR) return r;
+  }
+  const m = resolvedManifest || (await SlxHfsCache.hydrateWithManifest()).manifest;
+  return String(m?.uniqueIdentityRegistry || m?.identityRegistry || m?.institutional?.registry || '').toLowerCase();
+}
+
+const _citizenPusdCache = new Map();
+
+export async function ensureSettlementPusdForRegistry({
+  rpcUrl,
+  resolvedManifest,
+  activeRegistry,
+  myId,
+  myEoa,
+  myPriv,
+}) {
+  const regLow = String(activeRegistry || '').toLowerCase();
+  const inst = resolvedManifest?.institutional || {};
+  const canonPusd = String(resolvedManifest?.canonicalPusdLedger || inst.fiatLedger || '').toLowerCase();
+  if (canonPusd && canonPusd !== ZERO_ADDR) {
+    const canonReg = decodeAddrWord(await safeCall(rpcUrl, canonPusd, encodeAbi('identityRegistry()'))).toLowerCase();
+    if (canonReg === regLow) {
+      return { bankLedger: canonPusd, sandboxFaucetHfs: '', identityRegistry: regLow };
+    }
+  }
+
+  const cacheKey = `${rpcUrl}:${regLow}`;
+  if (_citizenPusdCache.has(cacheKey)) {
+    return _citizenPusdCache.get(cacheKey);
+  }
+
+  // Discover existing shared citizen PUSD settlement ledger for `activeRegistry` in HfsRegistry
+  const registeredLedgers = await fetchRegisteredHfsByType('ASSET_LEDGER', { rpcUrl }).catch(() => []);
+  for (const item of registeredLedgers) {
+    if (item.status !== 1) continue;
+    const m = item.meta || {};
+    if (String(m.symbol || '').toUpperCase() !== 'PUSD') continue;
+    const [ledRegHex, conHex] = await Promise.all([
+      safeCall(rpcUrl, item.primaryAddr, encodeAbi('identityRegistry()')),
+      safeCall(rpcUrl, item.primaryAddr, encodeAbi('associatedConstitution()')),
+    ]);
+    const ledReg = decodeAddrWord(ledRegHex).toLowerCase();
+    const faucetHfs = decodeAddrWord(conHex).toLowerCase();
+    if (ledReg === regLow && faucetHfs && faucetHfs !== ZERO_ADDR) {
+      const found = {
+        bankLedger: item.primaryAddr.toLowerCase(),
+        sandboxFaucetHfs: faucetHfs,
+        identityRegistry: regLow,
+      };
+      _citizenPusdCache.set(cacheKey, found);
+      return found;
+    }
+  }
+
+  // Deploy 1 shared citizen PUSD settlement ledger + bounded `claimSandboxPusd` faucet HFS
+  const hfsReg = resolvedManifest?.hfsRegistry;
+  const chLedger = resolvedManifest?.codeHashes?.asset_ledger;
+  const chCf = resolvedManifest?.codeHashes?.crowdfunding;
+  if (!hfsReg || !chLedger || !chCf || !myPriv) {
+    return { bankLedger: canonPusd, sandboxFaucetHfs: '', identityRegistry: regLow };
+  }
+
+  const [rFaucet, rLedger] = await sendOrderedAccountBatch({
+    rpcUrl,
+    privateKey: myPriv,
+    eoa: myEoa,
+    txSpecs: [
+      { label: 'createPusdFaucetHfs', to: null, data: chCf, gasLimit: 4_800_000n },
+      { label: 'createCitizenPusdLedger', to: null, data: chLedger, gasLimit: 4_800_000n },
+    ],
+  });
+  const faucetHfs = rFaucet.contractAddress.toLowerCase();
+  const citizenPusd = rLedger.contractAddress.toLowerCase();
+
+  const kH = (s) => keccak256Hex(utf8ToBytes(s));
+  const packPerm = (act, chr, pol) =>
+    concatBytes(hexToBytes(act).slice(0, 32), hexToBytes(chr).slice(-20), hexToBytes(pol).slice(0, 32));
+  const pusdPerms = concatBytes(
+    packPerm(kH('SUPER'), faucetHfs, kH('SUPER_GOVERNANCE')),
+    packPerm(kH('ISSUE'), faucetHfs, kH('BANK_ORACLE')),
+    packPerm(kH('CANCEL'), faucetHfs, kH('BANK_ORACLE')),
+    packPerm(kH('TRANSFER'), ZERO_ADDR, kH('HOLDER_SELF')),
+    packPerm(kH('APPROVE'), ZERO_ADDR, kH('HOLDER_SELF'))
+  );
+  const initAlloc = concatBytes(hexToBytes(myId).slice(-20), u64BEBytes(250_000_000)); // $25,000.0000 PUSD
+  const initInner = encodeAbi('initialize(address,string,uint64,bytes,bytes)', [
+    ['address', regLow],
+    ['string', 'PUSD'],
+    ['uint64', 4],
+    ['bytes', initAlloc],
+    ['bytes', pusdPerms],
+  ]);
+  const targets = [myId, regLow, faucetHfs, citizenPusd, hfsReg.toLowerCase()];
+
+  await sendOrderedAccountBatch({
+    rpcUrl,
+    privateKey: myPriv,
+    eoa: myEoa,
+    txSpecs: [
+      {
+        label: 'initCitizenPusdLedger',
+        to: myId,
+        data: encodeAbi('execute(address,bytes)', [
+          ['address', citizenPusd],
+          ['bytes', hexToBytes(initInner)],
+        ]),
+        gasLimit: 8_800_000n,
+        extraTargets: targets,
+      },
+      {
+        label: 'registerCitizenPusdLedger',
+        to: hfsReg,
+        data: HfsRegistryAbi.registerInstance(
+          'ASSET_LEDGER',
+          citizenPusd,
+          myId,
+          'PaperUSD (PUSD) — Launchpad Citizen Settlement',
+          {
+            symbol: 'PUSD',
+            decimals: 4,
+            kind: 'fiat',
+            identityRegistry: regLow,
+            sandboxFaucetHfs: faucetHfs,
+          }
+        ),
+        gasLimit: 5_200_000n,
+        extraTargets: [hfsReg.toLowerCase(), citizenPusd, myId],
+      },
+    ],
+  });
+
+  const created = { bankLedger: citizenPusd, sandboxFaucetHfs: faucetHfs, identityRegistry: regLow };
+  _citizenPusdCache.set(cacheKey, created);
+  return created;
+}
+
 /**
- * Hydrate full live state (`summary`, `skus`, `tiers`, `recentPledges`, `boardAuth`, `bankMeta`)
+ * Top up `+$2,500 PUSD` demo balance for the caller's Identity on the active campaign's `PUSD`
+ * settlement ledger (automatically resolving citizen `uniqueIdentityRegistry` vs institutional `PUSD`).
+ */
+export async function claimCrowdfundingDemoPusd({
+  wallet,
+  rpcUrl = getDefaultNodeWsUrl(),
+  manifest = null,
+  bankLedger = '',
+  onStatus = null,
+}) {
+  const resolvedManifest = manifest || (await SlxHfsCache.hydrateWithManifest()).manifest;
+  const inst = resolvedManifest?.institutional || {};
+  const idRec = await wallet.ensureIdentityWithPrompt({ rpcUrl, appName: 'Pre-Order Launchpad' });
+  const myId = idRec.identityAddr.toLowerCase();
+  const myEoa = wallet.keypair.address.toLowerCase();
+  const myPriv = wallet.keypair.privateKey;
+
+  await ensureCitizenIdentitySealed(wallet, myId, rpcUrl, resolvedManifest);
+  const activeReg = await resolveIdentityActiveRegistry(rpcUrl, myId, resolvedManifest);
+
+  let targetLedger = String(bankLedger || '').toLowerCase();
+  let targetReg = '';
+  let faucetHfs = '';
+  if (targetLedger && targetLedger !== ZERO_ADDR) {
+    const [rHex, cHex] = await Promise.all([
+      safeCall(rpcUrl, targetLedger, encodeAbi('identityRegistry()')),
+      safeCall(rpcUrl, targetLedger, encodeAbi('associatedConstitution()')),
+    ]);
+    targetReg = decodeAddrWord(rHex).toLowerCase();
+    faucetHfs = decodeAddrWord(cHex).toLowerCase();
+  }
+
+  // If no ledger specified OR caller's citizen Identity belongs to `uniqueIdentityRegistry` rather than legacy `targetReg`
+  if (!targetLedger || targetLedger === ZERO_ADDR || (targetReg && targetReg !== activeReg)) {
+    const settled = await ensureSettlementPusdForRegistry({
+      rpcUrl,
+      resolvedManifest,
+      activeRegistry: activeReg,
+      myId,
+      myEoa,
+      myPriv,
+    });
+    targetLedger = settled.bankLedger;
+    faucetHfs = settled.sandboxFaucetHfs;
+    targetReg = settled.identityRegistry;
+  }
+
+  if (inst.faucetPriv && inst.faucetIdentity && (await isIdentityValidInRegistry(rpcUrl, targetReg, inst.faucetIdentity))) {
+    if (onStatus) onStatus('Crediting +$2,500 Demo PUSD from Subnet 1 Faucet…');
+    const decHex = await safeCall(rpcUrl, targetLedger, encodeAbi('decimals()'));
+    const dec = Math.min(9, Math.max(0, decodeUintWord(decHex) || 4));
+    const amtUnits = 2_500n * 10n ** BigInt(dec);
+    const fEoa = computeAddress(inst.faucetPriv).toLowerCase();
+    await sendOrderedAccountBatch({
+      rpcUrl,
+      privateKey: inst.faucetPriv,
+      eoa: fEoa,
+      txSpecs: [
+        {
+          label: 'faucetTransferPusd',
+          to: inst.faucetIdentity,
+          data: encodeAbi('transferBankBalance(address,address,uint64)', [
+            ['address', targetLedger],
+            ['address', myId],
+            ['uint64', amtUnits],
+          ]),
+          gasLimit: 5_500_000n,
+          extraTargets: [inst.faucetIdentity, targetLedger, myId, targetReg].filter(Boolean),
+        },
+      ],
+    });
+    return { bankLedger: targetLedger, symbol: 'PUSD', grantedUsd: 2500 };
+  }
+
+  if (faucetHfs && faucetHfs !== ZERO_ADDR) {
+    if (onStatus) onStatus('Minting +$2,500 Demo PUSD to your Identity HFS…');
+    const claimInner = CrowdfundingAbi.claimSandboxPusd(targetLedger);
+    await sendOrderedAccountBatch({
+      rpcUrl,
+      privateKey: myPriv,
+      eoa: myEoa,
+      txSpecs: [
+        {
+          label: 'claimSandboxPusd',
+          to: myId,
+          data: encodeAbi('execute(address,bytes)', [
+            ['address', faucetHfs],
+            ['bytes', hexToBytes(claimInner)],
+          ]),
+          gasLimit: 6_500_000n,
+          extraTargets: [myId, faucetHfs, targetLedger, targetReg].filter(Boolean),
+        },
+      ],
+    });
+    return { bankLedger: targetLedger, symbol: 'PUSD', grantedUsd: 2500 };
+  }
+
+  const wcPool = String(resolvedManifest?.lexiWorldCup?.pusdPoolAddr || '').toLowerCase();
+  if (wcPool && wcPool !== ZERO_ADDR) {
+    const claimPaperInner = encodeAbi('claimPaperUsd()', []);
+    await sendOrderedAccountBatch({
+      rpcUrl,
+      privateKey: myPriv,
+      eoa: myEoa,
+      txSpecs: [
+        {
+          label: 'claimPaperUsd',
+          to: myId,
+          data: encodeAbi('execute(address,bytes)', [
+            ['address', wcPool],
+            ['bytes', hexToBytes(claimPaperInner)],
+          ]),
+          gasLimit: 6_500_000n,
+          extraTargets: [myId, wcPool, targetLedger, targetReg].filter(Boolean),
+        },
+      ],
+    });
+    return { bankLedger: targetLedger, symbol: 'PUSD', grantedUsd: 1000 };
+  }
+
+  throw new Error('No compatible Demo PUSD faucet found for your IdentityRegistry on this subnet.');
+}
+
+const _mediaBytesCache = new Map();
+const _mediaObjectUrlCache = new Map();
+const _dossierJsonCache = new Map();
+
+function bytesToBase64DataUrl(bytes, mime = 'image/jpeg') {
+  if (typeof Buffer !== 'undefined') {
+    return `data:${mime};base64,${Buffer.from(bytes).toString('base64')}`;
+  }
+  let binary = '';
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + step));
+  }
+  return `data:${mime};base64,${btoa(binary)}`;
+}
+
+/**
+ * Fetch and verify (`keccak256(bytes) === blobHash`) an on-chain media or dossier blob stored
+ * inside a `Crowdfunding` HFS instance (`getMediaBlob(bytes32)`).
+ */
+export async function fetchCampaignMediaBytes(rpcUrl, crowdfundingAddr, blobHash) {
+  const cfLow = String(crowdfundingAddr || '').toLowerCase();
+  const hLow = String(blobHash || '').toLowerCase();
+  if (!cfLow || cfLow === ZERO_ADDR || !/^0x[0-9a-f]{64}$/.test(hLow) || hLow === ZERO_BYTES32) {
+    return null;
+  }
+  const cacheKey = `${cfLow}:${hLow}`;
+  if (_mediaBytesCache.has(cacheKey)) return _mediaBytesCache.get(cacheKey);
+
+  const rawHex = await safeCall(rpcUrl, cfLow, CrowdfundingAbi.getMediaBlob(hLow));
+  if (!rawHex || rawHex === '0x' || rawHex.length <= 2) return null;
+
+  const bytes = hexToBytes(rawHex);
+  if (!bytes.length) return null;
+  const actualHash = keccak256Hex(bytes).toLowerCase();
+  if (actualHash !== hLow) {
+    throw new Error(`On-chain campaign media hash mismatch: expected ${hLow}, got ${actualHash}`);
+  }
+  _mediaBytesCache.set(cacheKey, bytes);
+  return bytes;
+}
+
+/**
+ * Fetch an on-chain photo from `Crowdfunding.getMediaBlob(blobHash)` and return a cached
+ * `data:` URL that renders cleanly across direct pages and sandboxed `srcdoc` AppStore iframes.
+ */
+export async function fetchCampaignMediaUrl(
+  rpcUrl,
+  crowdfundingAddr,
+  blobHash,
+  mime = 'image/jpeg'
+) {
+  const cfLow = String(crowdfundingAddr || '').toLowerCase();
+  const hLow = String(blobHash || '').toLowerCase();
+  if (!cfLow || !hLow || hLow === ZERO_BYTES32) return '';
+  const urlKey = `${cfLow}:${hLow}:${mime}`;
+  if (_mediaObjectUrlCache.has(urlKey)) return _mediaObjectUrlCache.get(urlKey);
+
+  const bytes = await fetchCampaignMediaBytes(rpcUrl, cfLow, hLow);
+  if (!bytes || !bytes.length) return '';
+
+  const url = bytesToBase64DataUrl(bytes, mime || 'image/jpeg');
+  _mediaObjectUrlCache.set(urlKey, url);
+  return url;
+}
+
+/**
+ * Fetch and parse the structured JSON dossier committed at `Crowdfunding.dossierHash()`.
+ */
+export async function fetchCampaignDossier(rpcUrl, crowdfundingAddr, dossierHash) {
+  const cfLow = String(crowdfundingAddr || '').toLowerCase();
+  const dLow = String(dossierHash || '').toLowerCase();
+  if (!cfLow || !/^0x[0-9a-f]{64}$/.test(dLow) || dLow === ZERO_BYTES32) return null;
+  const key = `${cfLow}:${dLow}`;
+  if (_dossierJsonCache.has(key)) return _dossierJsonCache.get(key);
+
+  const bytes = await fetchCampaignMediaBytes(rpcUrl, cfLow, dLow);
+  if (!bytes || !bytes.length) return null;
+  try {
+    const parsed = JSON.parse(bytesToUtf8(bytes));
+    if (parsed && typeof parsed === 'object') {
+      _dossierJsonCache.set(key, parsed);
+      return parsed;
+    }
+  } catch (_) {}
+  return null;
+}
+
+/**
+ * Check whether `identityAddr` is the campaign `proposer` or an active consented Director / Officer
+ * of `charterAddr`.
+ */
+export async function checkCharterEditStanding(rpcUrl, charterAddr, proposerAddr, identityAddr) {
+  const me = String(identityAddr || '').toLowerCase();
+  if (!me || me === ZERO_ADDR) return false;
+  const prop = String(proposerAddr || '').toLowerCase();
+  if (prop && prop !== ZERO_ADDR && prop === me) return true;
+  const chr = String(charterAddr || '').toLowerCase();
+  if (!chr || chr === ZERO_ADDR) return false;
+
+  const isDirHex = await safeCall(rpcUrl, chr, encodeAbi('isDirector(address)', [['address', me]]));
+  if (decodeUintWord(isDirHex) === 1) return true;
+
+  for (const roleName of [
+    'ROLE_CEO',
+    'ROLE_COO',
+    'ROLE_CTO',
+    'ROLE_CHIEF_ACCOUNTANT',
+    'ROLE_TREASURY_MANAGER',
+    'ROLE_PRODUCT_MANAGER',
+  ]) {
+    const rId = keccak256Hex(utf8ToBytes(roleName));
+    const hasHex = await safeCall(
+      rpcUrl,
+      chr,
+      encodeAbi('hasRole(bytes32,address)', [
+        ['bytes32', rId],
+        ['address', me],
+      ])
+    );
+    if (decodeUintWord(hasHex) === 1) return true;
+  }
+  return false;
+}
+
+async function sendOrderedAccountBatch({ rpcUrl, privateKey, eoa, txSpecs }) {
+  if (!txSpecs.length) return [];
+  const eoaLow = String(eoa || computeAddress(privateKey)).toLowerCase();
+  let remaining = txSpecs.slice();
+  const allReceipts = [];
+
+  while (remaining.length > 0) {
+    let nonce = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [eoaLow, 'latest']));
+    let prevHash = '';
+    const batch = [];
+    let splitIdx = remaining.length;
+
+    for (let i = 0; i < remaining.length; i++) {
+      const sp = remaining[i];
+      if (prevHash && prevHash >= '0xf000000000000000000000000000000000000000000000000000000000000000') {
+        splitIdx = i;
+        break;
+      }
+      const signed = signOrderedLexiconTx({
+        privateKey,
+        nonce,
+        to: sp.to,
+        data: sp.data,
+        gasLimit: sp.gasLimit || 7_500_000n,
+        extraTargets: sp.extraTargets || [],
+        ...(prevHash ? { lowerBoundHashHex: prevHash } : {}),
+      });
+      if (prevHash && !(signed.txHash.toLowerCase() > prevHash.toLowerCase())) {
+        splitIdx = i;
+        break;
+      }
+      nonce += 1n;
+      prevHash = signed.txHash;
+      signed.label = sp.label || '';
+      signed.origTo = sp.to;
+      signed.origData = sp.data;
+      batch.push(signed);
+    }
+
+    const sentHashes = [];
+    for (const s of batch) {
+      sentHashes.push(await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [s.raw]));
+    }
+    const rcpts = [];
+    for (let k = 0; k < sentHashes.length; k++) {
+      const h = sentHashes[k];
+      const lbl = batch[k].label || `tx#${k}`;
+      const r = await slxWaitForReceipt((m, p) => slxNodeRpc(rpcUrl, m, p), h, {
+        timeoutMs: 45_000,
+        fallbackPollMs: 450,
+      });
+      if (!r) throw new Error(`Timed out waiting for Subnet 1 confirmation [${lbl}] (${String(h).slice(0, 12)}…)`);
+      if (r.status !== '0x1') {
+        let diag = '';
+        if (batch[k].origTo) {
+          try {
+            await slxNodeRpc(rpcUrl, 'eth_call', [
+              { from: eoaLow, to: batch[k].origTo, data: batch[k].origData },
+              'latest',
+            ]);
+          } catch (ce) {
+            diag = ` — ${ce.message || ce}`;
+          }
+        }
+        throw new Error(`Subnet 1 transaction reverted [${lbl}] (${String(h).slice(0, 12)}…)${diag}`);
+      }
+      rcpts.push(r);
+    }
+    allReceipts.push(...rcpts);
+    remaining = remaining.slice(splitIdx);
+  }
+  return allReceipts;
+}
+
+/**
+ * Upload a compressed photo (`JPEG`/`WebP`/`PNG`) or UTF-8 JSON dossier directly into a
+ * `STATE_DRAFT (5)` `Crowdfunding` HFS in verified `<= 16 KiB` chunks (`storeMediaChunk`).
+ */
+export async function uploadCampaignMediaBlob({
+  wallet,
+  rpcUrl = getDefaultNodeWsUrl(),
+  crowdfundingAddr,
+  bytes,
+  mime = '',
+  label = 'media',
+  onStatus = null,
+}) {
+  const cfAddr = String(crowdfundingAddr || '').toLowerCase();
+  if (!cfAddr || cfAddr === ZERO_ADDR) throw new Error('Missing Crowdfunding HFS address for media upload');
+
+  const rawBytes =
+    typeof bytes === 'string'
+      ? utf8ToBytes(bytes)
+      : bytes instanceof Uint8Array
+      ? bytes
+      : new Uint8Array(bytes || []);
+  if (!rawBytes.length) throw new Error(`Cannot upload empty ${label} payload`);
+  if (rawBytes.length > MAX_CAMPAIGN_MEDIA_BLOB_BYTES) {
+    throw new Error(
+      `${label} exceeds 256 KiB on-chain cap (${Math.round(rawBytes.length / 1024)} KiB). Please use automatic Studio compression.`
+    );
+  }
+
+  const blobHash = keccak256Hex(rawBytes).toLowerCase();
+  const hasHex = await safeCall(rpcUrl, cfAddr, CrowdfundingAbi.hasMediaBlob(blobHash));
+  const existingBytes = decodeUintWord(hasHex);
+  const cacheKey = `${cfAddr}:${blobHash}`;
+  _mediaBytesCache.set(cacheKey, rawBytes);
+  if (mime) {
+    await fetchCampaignMediaUrl(rpcUrl, cfAddr, blobHash, mime).catch(() => '');
+  }
+  if (existingBytes > 0) {
+    return {
+      blobHash,
+      byteLength: existingBytes,
+      totalChunks: Math.ceil(rawBytes.length / MAX_CAMPAIGN_MEDIA_CHUNK_BYTES),
+      chunksUploaded: 0,
+      deduplicated: true,
+    };
+  }
+
+  const idRec = await wallet.ensureIdentityWithPrompt({ rpcUrl, appName: 'Campaign Studio' });
+  const myId = idRec.identityAddr.toLowerCase();
+  const myEoa = wallet.keypair.address.toLowerCase();
+  const myPriv = wallet.keypair.privateKey;
+  const chrAddr = decodeAddrWord(await safeCall(rpcUrl, cfAddr, CrowdfundingAbi.associatedCharter())).toLowerCase();
+  const targets = [myId, cfAddr, chrAddr].filter((a) => a && a !== ZERO_ADDR);
+
+  const totalChunks = Math.ceil(rawBytes.length / MAX_CAMPAIGN_MEDIA_CHUNK_BYTES);
+  const txSpecs = [];
+  for (let i = 0; i < totalChunks; i++) {
+    const start = i * MAX_CAMPAIGN_MEDIA_CHUNK_BYTES;
+    const chunkBytes = rawBytes.subarray(start, Math.min(rawBytes.length, start + MAX_CAMPAIGN_MEDIA_CHUNK_BYTES));
+    const inner = CrowdfundingAbi.storeMediaChunk({
+      blobHash,
+      chunkIndex: i,
+      totalChunks,
+      chunkBytes,
+    });
+    txSpecs.push({
+      to: myId,
+      data: encodeAbi('execute(address,bytes)', [
+        ['address', cfAddr],
+        ['bytes', hexToBytes(inner)],
+      ]),
+      gasLimit: 8_500_000n,
+      extraTargets: targets,
+    });
+  }
+
+  if (onStatus) {
+    const kb = Math.max(1, Math.round(rawBytes.length / 1024));
+    onStatus(`Uploading ${label} on-chain (${kb} KB · ${totalChunks} chunk${totalChunks > 1 ? 's' : ''})…`);
+  }
+  await sendOrderedAccountBatch({
+    rpcUrl,
+    privateKey: myPriv,
+    eoa: myEoa,
+    txSpecs,
+  });
+
+  if (mime) {
+    await fetchCampaignMediaUrl(rpcUrl, cfAddr, blobHash, mime).catch(() => '');
+  }
+  return {
+    blobHash,
+    byteLength: rawBytes.length,
+    totalChunks,
+    chunksUploaded: totalChunks,
+    deduplicated: false,
+  };
+}
+
+/**
+ * Hydrate full live state (`summary`, `skus`, `tiers`, `dossier`, `recentPledges`, `boardAuth`, `bankMeta`)
  * for a single `Crowdfunding` HFS contract on Subnet 1.
  */
 export async function hydrateCrowdfundingCampaign(
   rpcUrl,
   crowdfundingAddr,
-  { regEntry = null, includePledgesLimit = 14, currentBlock = 0 } = {}
+  { regEntry = null, includePledgesLimit = 14, currentBlock = 0, viewerIdentity = '' } = {}
 ) {
   const addr = String(crowdfundingAddr || '').toLowerCase();
-  const [sumHex, skusHex, tiersHex, blkHex] = await Promise.all([
+  const [sumHex, skusHex, tiersHex, dossierHashHex, proposerHex, blkHex] = await Promise.all([
     safeCall(rpcUrl, addr, CrowdfundingAbi.getCampaignSummary()),
     safeCall(rpcUrl, addr, CrowdfundingAbi.getRewardSkus()),
     safeCall(rpcUrl, addr, CrowdfundingAbi.getBudgetTiers()),
+    safeCall(rpcUrl, addr, CrowdfundingAbi.dossierHash()),
+    safeCall(rpcUrl, addr, CrowdfundingAbi.proposer()),
     currentBlock > 0 ? Promise.resolve(null) : slxNodeRpc(rpcUrl, 'eth_blockNumber', []).catch(() => '0x0'),
   ]);
   if (!sumHex || sumHex.length < 642) return null;
@@ -635,16 +1355,95 @@ export async function hydrateCrowdfundingCampaign(
   const skus = skusHex && skusHex !== '0x' ? decodeRewardSkusHex(skusHex) : [];
   const tiers = tiersHex && tiersHex !== '0x' ? decodeBudgetTiersHex(tiersHex) : [];
   const headBlock = currentBlock > 0 ? currentBlock : Number(BigInt(blkHex || '0x0'));
+  const dossierHash =
+    dossierHashHex && dossierHashHex.length >= 66
+      ? dossierHashHex.slice(0, 66).toLowerCase()
+      : ZERO_BYTES32;
+  const proposer = proposerHex && proposerHex !== '0x' ? decodeAddrWord(proposerHex).toLowerCase() : ZERO_ADDR;
 
   const meta = regEntry?.meta || {};
-  const [charterName, bankMeta] = await Promise.all([
+  const [charterName, bankMeta, dossier, canEditStudio] = await Promise.all([
     meta.co ? Promise.resolve(cleanEntityDisplayName(meta.co)) : readCorporateCharterName(rpcUrl, summary.corporateCharter),
     resolveOperatingBankMeta(rpcUrl, summary.accountingLedger),
+    dossierHash !== ZERO_BYTES32 ? fetchCampaignDossier(rpcUrl, addr, dossierHash) : Promise.resolve(null),
+    viewerIdentity
+      ? checkCharterEditStanding(rpcUrl, summary.corporateCharter, proposer, viewerIdentity)
+      : Promise.resolve(false),
   ]);
+
+  let heroImage = meta.img || '';
+  if (dossier?.cover?.hash && dossier.cover.hash !== ZERO_BYTES32) {
+    const coverUrl = await fetchCampaignMediaUrl(
+      rpcUrl,
+      addr,
+      dossier.cover.hash,
+      dossier.cover.mime || 'image/jpeg'
+    ).catch(() => '');
+    if (coverUrl) heroImage = coverUrl;
+  } else if (dossier?.cover?.preset) {
+    heroImage = dossier.cover.preset;
+  }
+
+  const rawGallery = Array.isArray(dossier?.gallery) ? dossier.gallery : [];
+  const gallery = (
+    await Promise.all(
+      rawGallery.slice(0, 8).map(async (g) => {
+        if (!g || typeof g !== 'object') return null;
+        let url = g.preset || '';
+        if (g.hash && g.hash !== ZERO_BYTES32) {
+          url =
+            (await fetchCampaignMediaUrl(rpcUrl, addr, g.hash, g.mime || 'image/jpeg').catch(() => '')) ||
+            url;
+        }
+        if (!url) return null;
+        return {
+          hash: g.hash || '',
+          mime: g.mime || 'image/jpeg',
+          preset: g.preset || '',
+          url,
+          caption: String(g.caption || '').trim(),
+        };
+      })
+    )
+  ).filter(Boolean);
+
+  const skuDetails = Array.isArray(dossier?.skuDetails) ? dossier.skuDetails : [];
+  const skuDescriptions = Array.isArray(meta.sd) ? meta.sd.slice() : [];
+  const skuTimelines = Array.isArray(meta.st) ? meta.st.slice() : [];
+  const skuThumbUrls = [];
+
+  await Promise.all(
+    skus.map(async (sku, idx) => {
+      const det = skuDetails[idx];
+      if (det && typeof det === 'object') {
+        if (det.description) skuDescriptions[idx] = det.description;
+        if (det.delivery) skuTimelines[idx] = det.delivery;
+        if (det.thumbHash && det.thumbHash !== ZERO_BYTES32) {
+          const tUrl = await fetchCampaignMediaUrl(
+            rpcUrl,
+            addr,
+            det.thumbHash,
+            det.thumbMime || 'image/jpeg'
+          ).catch(() => '');
+          if (tUrl) {
+            sku.thumbUrl = tUrl;
+            sku.thumbHash = det.thumbHash;
+            sku.thumbMime = det.thumbMime || 'image/jpeg';
+            skuThumbUrls[idx] = tUrl;
+          }
+        } else if (det.thumbPreset) {
+          sku.thumbUrl = det.thumbPreset;
+          skuThumbUrls[idx] = det.thumbPreset;
+        }
+      }
+      if (skuDescriptions[idx]) sku.description = skuDescriptions[idx];
+      if (skuTimelines[idx]) sku.delivery = skuTimelines[idx];
+    })
+  );
 
   let boardAuth = {
     addr: summary.boardResolutionAuth,
-    status: summary.state >= CROWDFUNDING_STATE.LIVE ? 4 : 1,
+    status: summary.state >= CROWDFUNDING_STATE.LIVE && summary.state !== CROWDFUNDING_STATE.DRAFT ? 4 : 1,
     accumulatedWeight: 0,
     requiredWeight: 1,
   };
@@ -683,15 +1482,26 @@ export async function hydrateCrowdfundingCampaign(
 
   return {
     crowdfundingAddr: addr,
-    label: regEntry?.label || summary.title || 'Pre-Order Campaign',
+    proposer,
+    canEditStudio,
+    dossierHash,
+    dossier,
+    label: dossier?.fullTitle || regEntry?.label || summary.title || 'Pre-Order Campaign',
+    fullTitle: dossier?.fullTitle || summary.title || '',
     companyName: charterName || cleanEntityDisplayName(meta.co) || 'Incorporated Charter Entity',
-    category: meta.cat || 'Design & Tech',
-    location: meta.loc || 'Singapore',
-    heroImage: meta.img || '',
-    subtitle: meta.sub || '',
-    story: meta.story || '',
-    skuDescriptions: Array.isArray(meta.sd) ? meta.sd : [],
-    skuTimelines: Array.isArray(meta.st) ? meta.st : [],
+    category: dossier?.category || meta.cat || 'Design & Tech',
+    location: dossier?.location || meta.loc || 'Singapore',
+    heroImage,
+    coverMeta: dossier?.cover || (meta.img ? { preset: meta.img } : null),
+    gallery,
+    subtitle: dossier?.subtitle || meta.sub || '',
+    story: dossier?.story || meta.story || '',
+    specs: Array.isArray(dossier?.specs) ? dossier.specs : [],
+    shippingTimeline: Array.isArray(dossier?.shippingTimeline) ? dossier.shippingTimeline : [],
+    risks: dossier?.risks || '',
+    skuDescriptions,
+    skuTimelines,
+    skuThumbUrls,
     viaAccountingActivate: Boolean(meta.viaAcc),
     createdBlock: regEntry?.createdBlock || summary.activatedAtBlock || 0,
     creatorTag: regEntry?.creatorTag || '',
@@ -707,17 +1517,24 @@ export async function hydrateCrowdfundingCampaign(
 }
 
 /**
- * Discover and hydrate all active `"CROWDFUNDING"` campaigns registered in `HfsRegistry`.
+ * Discover and hydrate all `"CROWDFUNDING"` campaigns registered in `HfsRegistry`.
  */
 export async function discoverCrowdfundingCampaigns({
   rpcUrl = getDefaultNodeWsUrl(),
   registryAddr = null,
   includePledgesLimit = 14,
+  viewerIdentity = '',
 } = {}) {
-  const [entries, blkHex] = await Promise.all([
+  const [entriesV1, entriesV2, blkHex] = await Promise.all([
     fetchRegisteredHfsByType(HFS_TYPE_CROWDFUNDING, { rpcUrl, registryAddr }).catch(() => []),
+    fetchRegisteredHfsByType(HFS_TYPE_CROWDFUNDING_STUDIO, { rpcUrl, registryAddr }).catch(() => []),
     slxNodeRpc(rpcUrl, 'eth_blockNumber', []).catch(() => '0x0'),
   ]);
+  const byAddr = new Map();
+  for (const e of [...entriesV1, ...entriesV2]) {
+    if (e?.primaryAddr) byAddr.set(String(e.primaryAddr).toLowerCase(), e);
+  }
+  const entries = Array.from(byAddr.values());
   const currentBlock = Number(BigInt(blkHex || '0x0'));
   const hydrated = await Promise.all(
     entries.map((regEntry) =>
@@ -725,10 +1542,25 @@ export async function discoverCrowdfundingCampaigns({
         regEntry,
         includePledgesLimit,
         currentBlock,
+        viewerIdentity,
       }).catch(() => null)
     )
   );
   return hydrated.filter(Boolean);
+}
+
+async function resolveCrowdfundingRegistryType(rpcUrl, regAddr, chCf) {
+  if (!regAddr || regAddr === ZERO_ADDR || !chCf) return HFS_TYPE_CROWDFUNDING;
+  const verHex = await safeCall(
+    rpcUrl,
+    regAddr,
+    encodeAbi('allowedAbiVersion(bytes32,bytes32)', [
+      ['bytes32', encodeHfsTypeId(HFS_TYPE_CROWDFUNDING)],
+      ['bytes32', chCf],
+    ])
+  );
+  if (decodeUintWord(verHex) > 0) return HFS_TYPE_CROWDFUNDING;
+  return HFS_TYPE_CROWDFUNDING_STUDIO;
 }
 
 /**
@@ -838,16 +1670,18 @@ export async function ensureEscrowIdentityRegistered({
   if (decodeUintWord(validHex) === 1) return true;
 
   const keeperEoa = computeAddress(inst.keeperPriv).toLowerCase();
-  const n0 = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [keeperEoa, 'latest']));
-  const sAuth = signOrderedLexiconTx({
+  const [rAuth] = await sendOrderedAccountBatch({
+    rpcUrl,
     privateKey: inst.keeperPriv,
-    nonce: n0,
-    to: null,
-    data: authHash,
-    gasLimit: 4_800_000n,
+    eoa: keeperEoa,
+    txSpecs: [
+      {
+        to: null,
+        data: authHash,
+        gasLimit: 4_800_000n,
+      },
+    ],
   });
-  const hAuth = await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [sAuth.raw]);
-  const [rAuth] = await waitCheckedReceipts(rpcUrl, [hAuth]);
   const regAuthAddr = rAuth.contractAddress.toLowerCase();
 
   const regActionHash = await safeCall(
@@ -855,56 +1689,64 @@ export async function ensureEscrowIdentityRegistered({
     inst.registry,
     encodeAbi('hashRegisterIdentity(address)', [['address', escrowIdentityAddr]])
   );
-  const n1 = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [keeperEoa, 'latest']));
   const kTargets = [inst.keeperIdentity, inst.registry, regAuthAddr, escrowIdentityAddr];
-
-  const k1 = signOrderedLexiconTx({
-    privateKey: inst.keeperPriv,
-    nonce: n1,
-    to: inst.keeperIdentity,
-    data: encodeAbi('initOracleAuth(address,address,address,address,bytes32,uint64)', [
-      ['address', regAuthAddr],
-      ['address', inst.registry],
-      ['address', inst.keeperIdentity],
-      ['address', inst.registry],
-      ['bytes32', regActionHash.slice(0, 66)],
-      ['uint64', 100n],
-    ]),
-    gasLimit: 4_800_000n,
-    extraTargets: kTargets,
-  });
-  const k2 = signOrderedLexiconTx({
-    privateKey: inst.keeperPriv,
-    nonce: n1 + 1n,
-    to: inst.keeperIdentity,
-    data: encodeAbi('approveAndFinalizeAuth(address)', [['address', regAuthAddr]]),
-    gasLimit: 4_800_000n,
-    extraTargets: kTargets,
-    lowerBoundHashHex: k1.txHash,
-  });
   const regInner = encodeAbi('registerIdentity(address,address)', [
     ['address', escrowIdentityAddr],
     ['address', regAuthAddr],
   ]);
-  const k3 = signOrderedLexiconTx({
-    privateKey: inst.keeperPriv,
-    nonce: n1 + 2n,
-    to: inst.keeperIdentity,
-    data: encodeAbi('execute(address,bytes)', [
-      ['address', inst.registry],
-      ['bytes', hexToBytes(regInner)],
-    ]),
-    gasLimit: 5_200_000n,
-    extraTargets: kTargets,
-    lowerBoundHashHex: k2.txHash,
-  });
 
-  await waitCheckedReceipts(rpcUrl, [
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [k1.raw]),
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [k2.raw]),
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [k3.raw]),
-  ]);
+  await sendOrderedAccountBatch({
+    rpcUrl,
+    privateKey: inst.keeperPriv,
+    eoa: keeperEoa,
+    txSpecs: [
+      {
+        label: 'initOracleAuth',
+        to: inst.keeperIdentity,
+        data: encodeAbi('initOracleAuth(address,address,address,address,bytes32,uint64)', [
+          ['address', regAuthAddr],
+          ['address', inst.registry],
+          ['address', inst.keeperIdentity],
+          ['address', inst.registry],
+          ['bytes32', regActionHash.slice(0, 66)],
+          ['uint64', 100n],
+        ]),
+        gasLimit: 4_800_000n,
+        extraTargets: kTargets,
+      },
+      {
+        label: 'approveOracleAuth',
+        to: inst.keeperIdentity,
+        data: encodeAbi('approveAndFinalizeAuth(address)', [['address', regAuthAddr]]),
+        gasLimit: 4_800_000n,
+        extraTargets: kTargets,
+      },
+      {
+        label: 'registerIdentity',
+        to: inst.keeperIdentity,
+        data: encodeAbi('execute(address,bytes)', [
+          ['address', inst.registry],
+          ['bytes', hexToBytes(regInner)],
+        ]),
+        gasLimit: 5_200_000n,
+        extraTargets: kTargets,
+      },
+    ],
+  });
   return true;
+}
+
+async function ensureCitizenIdentitySealed(wallet, myId, rpcUrl, manifest) {
+  if (wallet && typeof wallet.awaitRegistrySeal === 'function') {
+    try {
+      await wallet.awaitRegistrySeal(myId, { rpcUrl });
+    } catch (_) {}
+  }
+  await ensureEscrowIdentityRegistered({
+    rpcUrl,
+    manifest,
+    escrowIdentityAddr: myId,
+  });
 }
 
 /**
@@ -943,6 +1785,7 @@ export async function deployAndLaunchCrowdfundingCampaign({
 
   const idRec = await wallet.ensureIdentityWithPrompt({ rpcUrl, appName: 'Pre-Order Launchpad' });
   const myId = idRec.identityAddr.toLowerCase();
+  await ensureCitizenIdentitySealed(wallet, myId, rpcUrl, resolvedManifest);
   const myEoa = wallet.keypair.address.toLowerCase();
   const myPriv = wallet.keypair.privateKey;
   const accAddr = String(accountingLedger).toLowerCase();
@@ -997,13 +1840,10 @@ export async function deployAndLaunchCrowdfundingCampaign({
     escrowIdentityAddr: newEscrowAddr,
   });
 
-  let supportsViaAcc = false;
-  try {
-    const probe = await safeCall(rpcUrl, accAddr, AccountingCrowdfundingAbi.crowdfundingCampaignCount());
-    supportsViaAcc = Boolean(probe && probe.length >= 66);
-  } catch (_) {
-    supportsViaAcc = false;
-  }
+  const [supportsViaAcc, charterRegistry] = await Promise.all([
+    probeSupportsViaAccounting(rpcUrl, accAddr, chCf),
+    resolveAccountingIdentityRegistry(rpcUrl, accAddr, chrAddr, resolvedManifest),
+  ]);
 
   const propInner = CrowdfundingAbi.proposeCampaign({
     accountingLedger: accAddr,
@@ -1018,20 +1858,24 @@ export async function deployAndLaunchCrowdfundingCampaign({
     budgetTiers,
   });
 
-  const n1 = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
-  const propTargets = [myId, newCfAddr, newEscrowAddr, accAddr, chrAddr, inst.registry, reg];
-  const txProp = signOrderedLexiconTx({
+  const propTargets = [myId, newCfAddr, newEscrowAddr, accAddr, chrAddr, charterRegistry, reg].filter(Boolean);
+  await sendOrderedAccountBatch({
+    rpcUrl,
     privateKey: myPriv,
-    nonce: n1,
-    to: myId,
-    data: encodeAbi('execute(address,bytes)', [
-      ['address', newCfAddr],
-      ['bytes', hexToBytes(propInner)],
-    ]),
-    gasLimit: 8_800_000n,
-    extraTargets: propTargets,
+    eoa: myEoa,
+    txSpecs: [
+      {
+        label: 'proposeCampaign',
+        to: myId,
+        data: encodeAbi('execute(address,bytes)', [
+          ['address', newCfAddr],
+          ['bytes', hexToBytes(propInner)],
+        ]),
+        gasLimit: 8_800_000n,
+        extraTargets: propTargets,
+      },
+    ],
   });
-  await waitCheckedReceipts(rpcUrl, [await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [txProp.raw])]);
 
   let actHashHex = '';
   let authTarget = newCfAddr;
@@ -1049,51 +1893,46 @@ export async function deployAndLaunchCrowdfundingCampaign({
   }
 
   if (onStatus) onStatus('Step 3/4: Triggering & signing CorporateCharter BOARD_RESOLUTION…');
-  const n2 = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
-  const authTargets = [myId, newAuthAddr, newCfAddr, authTarget, chrAddr, inst.registry];
-  const txInitAuth = signOrderedLexiconTx({
-    privateKey: myPriv,
-    nonce: n2,
-    to: myId,
-    data: encodeAbi('initCharterAuth(address,address,address,address,bytes32,bytes32)', [
-      ['address', newAuthAddr],
-      ['address', inst.registry],
-      ['address', chrAddr],
-      ['address', authTarget],
-      ['bytes32', POLICY_BOARD_RESOLUTION_ID],
-      ['bytes32', actHashHex.slice(0, 66)],
-    ]),
-    gasLimit: 6_200_000n,
-    extraTargets: authTargets,
-  });
+  const authTargets = [myId, newAuthAddr, newCfAddr, authTarget, chrAddr, charterRegistry].filter(Boolean);
   const bindInner = CrowdfundingAbi.bindBoardResolution(newAuthAddr);
-  const txBind = signOrderedLexiconTx({
+  await sendOrderedAccountBatch({
+    rpcUrl,
     privateKey: myPriv,
-    nonce: n2 + 1n,
-    to: myId,
-    data: encodeAbi('execute(address,bytes)', [
-      ['address', newCfAddr],
-      ['bytes', hexToBytes(bindInner)],
-    ]),
-    gasLimit: 5_200_000n,
-    extraTargets: authTargets,
-    lowerBoundHashHex: txInitAuth.txHash,
+    eoa: myEoa,
+    txSpecs: [
+      {
+        label: 'initCharterAuth',
+        to: myId,
+        data: encodeAbi('initCharterAuth(address,address,address,address,bytes32,bytes32)', [
+          ['address', newAuthAddr],
+          ['address', charterRegistry],
+          ['address', chrAddr],
+          ['address', authTarget],
+          ['bytes32', POLICY_BOARD_RESOLUTION_ID],
+          ['bytes32', actHashHex.slice(0, 66)],
+        ]),
+        gasLimit: 6_200_000n,
+        extraTargets: authTargets,
+      },
+      {
+        label: 'bindBoardResolution',
+        to: myId,
+        data: encodeAbi('execute(address,bytes)', [
+          ['address', newCfAddr],
+          ['bytes', hexToBytes(bindInner)],
+        ]),
+        gasLimit: 5_200_000n,
+        extraTargets: authTargets,
+      },
+      {
+        label: 'approveBoardResolution',
+        to: myId,
+        data: encodeAbi('approveAndFinalizeAuth(address)', [['address', newAuthAddr]]),
+        gasLimit: 5_500_000n,
+        extraTargets: authTargets,
+      },
+    ],
   });
-  const txSign1 = signOrderedLexiconTx({
-    privateKey: myPriv,
-    nonce: n2 + 2n,
-    to: myId,
-    data: encodeAbi('approveAndFinalizeAuth(address)', [['address', newAuthAddr]]),
-    gasLimit: 5_500_000n,
-    extraTargets: authTargets,
-    lowerBoundHashHex: txBind.txHash,
-  });
-
-  await waitCheckedReceipts(rpcUrl, [
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [txInitAuth.raw]),
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [txBind.raw]),
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [txSign1.raw]),
-  ]);
 
   // Optional co-director signatures (for multi-director charters during seeding / co-signing)
   for (const coDir of additionalDirectorPrivs) {
@@ -1102,40 +1941,47 @@ export async function deployAndLaunchCrowdfundingCampaign({
     if (!coPriv || !coId) continue;
     const stNow = decodeUintWord(await safeCall(rpcUrl, newAuthAddr, encodeAbi('status()')));
     if (stNow === 2) break;
-    const coEoa = computeAddress(coPriv).toLowerCase();
-    const cn = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [coEoa, 'latest']));
-    const txCo = signOrderedLexiconTx({
+    await sendOrderedAccountBatch({
+      rpcUrl,
       privateKey: coPriv,
-      nonce: cn,
-      to: coId,
-      data: encodeAbi('approveAndFinalizeAuth(address)', [['address', newAuthAddr]]),
-      gasLimit: 5_500_000n,
-      extraTargets: [coId, newAuthAddr, chrAddr, inst.registry],
+      eoa: computeAddress(coPriv).toLowerCase(),
+      txSpecs: [
+        {
+          label: 'coDirectorApprove',
+          to: coId,
+          data: encodeAbi('approveAndFinalizeAuth(address)', [['address', newAuthAddr]]),
+          gasLimit: 5_500_000n,
+          extraTargets: [coId, newAuthAddr, chrAddr, charterRegistry].filter(Boolean),
+        },
+      ],
     });
-    await waitCheckedReceipts(rpcUrl, [await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [txCo.raw])]);
   }
 
   const authStatus = decodeUintWord(await safeCall(rpcUrl, newAuthAddr, encodeAbi('status()')));
   let enactedLive = false;
   if (authStatus === 2) {
     if (onStatus) onStatus('Step 4/4: Board Quorum Passed — enacting campaign LIVE & publishing to HfsRegistry…');
-    const n3 = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
     const actInner = supportsViaAcc
       ? AccountingCrowdfundingAbi.activateCrowdfundingCampaign(newCfAddr, newAuthAddr)
       : CrowdfundingAbi.activateCampaign(newAuthAddr);
     const actTarget = supportsViaAcc ? accAddr : newCfAddr;
-    const txAct = signOrderedLexiconTx({
+    await sendOrderedAccountBatch({
+      rpcUrl,
       privateKey: myPriv,
-      nonce: n3,
-      to: myId,
-      data: encodeAbi('execute(address,bytes)', [
-        ['address', actTarget],
-        ['bytes', hexToBytes(actInner)],
-      ]),
-      gasLimit: 6_800_000n,
-      extraTargets: [myId, actTarget, newCfAddr, newAuthAddr, chrAddr, accAddr, inst.registry],
+      eoa: myEoa,
+      txSpecs: [
+        {
+          label: 'activateCampaign',
+          to: myId,
+          data: encodeAbi('execute(address,bytes)', [
+            ['address', actTarget],
+            ['bytes', hexToBytes(actInner)],
+          ]),
+          gasLimit: 6_800_000n,
+          extraTargets: [myId, actTarget, newCfAddr, newAuthAddr, chrAddr, accAddr, charterRegistry].filter(Boolean),
+        },
+      ],
     });
-    await waitCheckedReceipts(rpcUrl, [await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [txAct.raw])]);
     enactedLive = true;
   } else if (onStatus) {
     onStatus('Step 4/4: Registering campaign in HfsRegistry (awaiting co-director signature for quorum)…');
@@ -1153,23 +1999,27 @@ export async function deployAndLaunchCrowdfundingCampaign({
     viaAcc: supportsViaAcc ? 1 : 0,
   };
 
-  const nReg = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
-  const regCd = HfsRegistryAbi.registerInstance(
-    HFS_TYPE_CROWDFUNDING,
-    newCfAddr,
-    myId,
-    regLabel,
-    compactMeta
-  );
-  const txReg = signOrderedLexiconTx({
+  const cfRegType = await resolveCrowdfundingRegistryType(rpcUrl, reg, chCf);
+  await sendOrderedAccountBatch({
+    rpcUrl,
     privateKey: myPriv,
-    nonce: nReg,
-    to: reg,
-    data: regCd,
-    gasLimit: 5_200_000n,
-    extraTargets: [reg, newCfAddr, myId],
+    eoa: myEoa,
+    txSpecs: [
+      {
+        label: 'registerCrowdfundingHfs',
+        to: reg,
+        data: HfsRegistryAbi.registerInstance(
+          cfRegType,
+          newCfAddr,
+          myId,
+          regLabel,
+          compactMeta
+        ),
+        gasLimit: 5_200_000n,
+        extraTargets: [reg, newCfAddr, myId],
+      },
+    ],
   });
-  await waitCheckedReceipts(rpcUrl, [await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [txReg.raw])]);
 
   return {
     crowdfundingAddr: newCfAddr,
@@ -1180,6 +2030,680 @@ export async function deployAndLaunchCrowdfundingCampaign({
     enactedLive,
     label: regLabel,
     meta: compactMeta,
+  };
+}
+
+async function probeSupportsViaAccounting(rpcUrl, accAddr, chCf) {
+  try {
+    const [probe, accHfsRegHex] = await Promise.all([
+      safeCall(rpcUrl, accAddr, AccountingCrowdfundingAbi.crowdfundingCampaignCount()),
+      safeCall(rpcUrl, accAddr, encodeAbi('hfsRegistry()')),
+    ]);
+    if (!probe || probe.length < 66) return false;
+    const accHfsReg = decodeAddrWord(accHfsRegHex);
+    if (!accHfsReg || accHfsReg === ZERO_ADDR) return true;
+    const verHex = await safeCall(
+      rpcUrl,
+      accHfsReg,
+      encodeAbi('allowedAbiVersion(bytes32,bytes32)', [
+        ['bytes32', encodeHfsTypeId(HFS_TYPE_CROWDFUNDING)],
+        ['bytes32', chCf],
+      ])
+    );
+    return decodeUintWord(verHex) > 0;
+  } catch (_) {
+    return false;
+  }
+}
+
+/**
+ * Stage 1 of Two-Stage Creator Flow:
+ * Deploys a new `Crowdfunding` HFS + segregated PUSD `escrowIdentity` in on-chain mutable
+ * `STATE_DRAFT (5)` and registers it in `HfsRegistry` so Directors/Officers can complete
+ * photos, product story, specs, timeline, and risk disclosures inside Campaign Studio before going live.
+ */
+export async function createCrowdfundingDraft({
+  wallet,
+  rpcUrl = getDefaultNodeWsUrl(),
+  manifest = null,
+  accountingLedger,
+  corporateCharter = '',
+  companyName = 'Charter Co.',
+  category = 'Design & Tech',
+  location = 'Singapore',
+  subtitle = '',
+  title = 'Series 1 Pre-Order Draft',
+  campaignMode = CROWDFUNDING_MODE.MULTI_TIER_GROWTH_BUDGET,
+  baseTarget = 50_000,
+  durationBlocks = 28_800,
+  rewardSkus = [],
+  budgetTiers = [],
+  initialDossier = null,
+  onStatus = null,
+}) {
+  const resolvedManifest = manifest || (await SlxHfsCache.hydrateWithManifest()).manifest;
+  const inst = resolvedManifest?.institutional;
+  const reg = resolvedManifest?.hfsRegistry;
+  const chCf = resolvedManifest?.codeHashes?.crowdfunding;
+  const chId = resolvedManifest?.codeHashes?.identity;
+  if (!inst || !reg || !chCf || !chId) {
+    throw new Error('Missing Crowdfunding / Identity codeHashes in Subnet 1 manifest');
+  }
+
+  const idRec = await wallet.ensureIdentityWithPrompt({ rpcUrl, appName: 'Pre-Order Launchpad' });
+  const myId = idRec.identityAddr.toLowerCase();
+  await ensureCitizenIdentitySealed(wallet, myId, rpcUrl, resolvedManifest);
+  const myEoa = wallet.keypair.address.toLowerCase();
+  const myPriv = wallet.keypair.privateKey;
+  const accAddr = String(accountingLedger).toLowerCase();
+
+  let chrAddr = String(corporateCharter || '').toLowerCase();
+  if (!chrAddr || chrAddr === ZERO_ADDR) {
+    chrAddr = decodeAddrWord(await safeCall(rpcUrl, accAddr, encodeAbi('associatedCharter()'))).toLowerCase();
+  }
+  if (!chrAddr || chrAddr === ZERO_ADDR) {
+    throw new Error('Selected AccountingLedger has no associated CorporateCharter');
+  }
+
+  const cleanTarget = Math.max(100, Math.round(Number(baseTarget) || 50_000));
+  const cleanSkus =
+    Array.isArray(rewardSkus) && rewardSkus.length > 0
+      ? rewardSkus
+      : [{ skuCode: 1, name: 'Early Backer Edition', unitPrice: 199, maxUnits: 500, voucherTierBps: 1500 }];
+  const cleanTiers =
+    Array.isArray(budgetTiers) && budgetTiers.length > 0
+      ? budgetTiers
+      : Number(campaignMode) === CROWDFUNDING_MODE.MULTI_TIER_GROWTH_BUDGET
+      ? [
+          {
+            threshold: cleanTarget,
+            budgetAllocation: Math.max(1, Math.round(cleanTarget * 0.65)),
+            ifrsCategory: 1,
+            title: 'Base Production Tooling & MOQ',
+          },
+        ]
+      : [];
+
+  if (onStatus) onStatus('Step 1/3: Instantiating on-chain Crowdfunding Draft HFS & segregated Escrow Identity…');
+  await sendOrderedAccountBatch({
+    rpcUrl,
+    privateKey: myPriv,
+    eoa: myEoa,
+    txSpecs: [],
+  });
+  const n0 = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
+  const sCf = signOrderedLexiconTx({
+    privateKey: myPriv,
+    nonce: n0,
+    to: null,
+    data: chCf,
+    gasLimit: 5_000_000n,
+  });
+  let rCf;
+  let rEsc;
+  const sEscCandidate = signOrderedLexiconTx({
+    privateKey: myPriv,
+    nonce: n0 + 1n,
+    to: null,
+    data: chId,
+    gasLimit: 4_800_000n,
+    lowerBoundHashHex: sCf.txHash,
+  });
+  if (sEscCandidate.txHash.toLowerCase() > sCf.txHash.toLowerCase()) {
+    [rCf, rEsc] = await waitCheckedReceipts(rpcUrl, [
+      await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [sCf.raw]),
+      await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [sEscCandidate.raw]),
+    ]);
+  } else {
+    [rCf] = await waitCheckedReceipts(rpcUrl, [
+      await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [sCf.raw]),
+    ]);
+    const nEsc = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
+    const sEsc2 = signOrderedLexiconTx({
+      privateKey: myPriv,
+      nonce: nEsc,
+      to: null,
+      data: chId,
+      gasLimit: 4_800_000n,
+    });
+    [rEsc] = await waitCheckedReceipts(rpcUrl, [
+      await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [sEsc2.raw]),
+    ]);
+  }
+  const newCfAddr = rCf.contractAddress.toLowerCase();
+  const newEscrowAddr = rEsc.contractAddress.toLowerCase();
+
+  if (onStatus) onStatus('Step 2/3: Registering Escrow Identity & initializing mutable STATE_DRAFT…');
+  await ensureEscrowIdentityRegistered({
+    rpcUrl,
+    manifest: resolvedManifest,
+    escrowIdentityAddr: newEscrowAddr,
+  });
+
+  const [supportsViaAcc, charterRegistry, bankMeta] = await Promise.all([
+    probeSupportsViaAccounting(rpcUrl, accAddr, chCf),
+    resolveAccountingIdentityRegistry(rpcUrl, accAddr, chrAddr, resolvedManifest),
+    resolveOperatingBankMeta(rpcUrl, accAddr),
+  ]);
+  const draftInner = CrowdfundingAbi.createDraft({
+    accountingLedger: accAddr,
+    escrowIdentity: newEscrowAddr,
+    rewardVoucherHfs: ZERO_ADDR,
+    bankingOracle: myId,
+    campaignMode,
+    baseTarget: cleanTarget,
+    durationBlocks,
+    title: String(title || 'Pre-Order Draft').slice(0, 32),
+    rewardSkus: cleanSkus,
+    budgetTiers: cleanTiers,
+  });
+
+  const cleanCo = cleanEntityDisplayName(companyName).slice(0, 42);
+  const regLabel = `${cleanCo} — ${String(title || 'Pre-Order Draft').trim()}`.slice(0, 62);
+  const compactMeta = {
+    co: cleanCo,
+    cat: String(category || 'Design & Tech').slice(0, 24),
+    loc: String(location || 'Singapore').slice(0, 28),
+    sub: String(subtitle || '').slice(0, 140),
+    viaAcc: supportsViaAcc ? 1 : 0,
+  };
+
+  const propTargets = Array.from(
+    new Set(
+      [
+        myId,
+        newCfAddr,
+        newEscrowAddr,
+        accAddr,
+        chrAddr,
+        charterRegistry,
+        bankMeta?.bankLedger,
+        reg,
+      ].filter((a) => a && a !== ZERO_ADDR)
+    )
+  );
+  const cfRegType = await resolveCrowdfundingRegistryType(rpcUrl, reg, chCf);
+  await sendOrderedAccountBatch({
+    rpcUrl,
+    privateKey: myPriv,
+    eoa: myEoa,
+    txSpecs: [
+      {
+        label: 'createDraft',
+        to: myId,
+        data: encodeAbi('execute(address,bytes)', [
+          ['address', newCfAddr],
+          ['bytes', hexToBytes(draftInner)],
+        ]),
+        gasLimit: 8_800_000n,
+        extraTargets: propTargets,
+      },
+      {
+        label: 'registerCrowdfundingDraftHfs',
+        to: reg,
+        data: HfsRegistryAbi.registerInstance(
+          cfRegType,
+          newCfAddr,
+          myId,
+          regLabel,
+          compactMeta
+        ),
+        gasLimit: 5_200_000n,
+        extraTargets: [reg, newCfAddr, myId],
+      },
+    ],
+  });
+
+  let dossierHash = ZERO_BYTES32;
+  if (initialDossier && typeof initialDossier === 'object') {
+    if (onStatus) onStatus('Step 3/3: Committing initial Studio Dossier snapshot on-chain…');
+    const payloadObj = {
+      v: 1,
+      fullTitle: String(title || ''),
+      category: String(category || 'Design & Tech'),
+      location: String(location || 'Singapore'),
+      subtitle: String(subtitle || ''),
+      ...initialDossier,
+    };
+    const up = await uploadCampaignMediaBlob({
+      wallet,
+      rpcUrl,
+      crowdfundingAddr: newCfAddr,
+      bytes: JSON.stringify(payloadObj),
+      label: 'initial dossier',
+    });
+    dossierHash = up.blobHash;
+    const setInner = CrowdfundingAbi.setDossierHash(dossierHash);
+    await sendOrderedAccountBatch({
+      rpcUrl,
+      privateKey: myPriv,
+      eoa: myEoa,
+      txSpecs: [
+        {
+          to: myId,
+          data: encodeAbi('execute(address,bytes)', [
+            ['address', newCfAddr],
+            ['bytes', hexToBytes(setInner)],
+          ]),
+          gasLimit: 5_500_000n,
+          extraTargets: [myId, newCfAddr, chrAddr],
+        },
+      ],
+    });
+    _dossierJsonCache.set(`${newCfAddr}:${dossierHash}`, payloadObj);
+  }
+
+  return {
+    crowdfundingAddr: newCfAddr,
+    escrowIdentity: newEscrowAddr,
+    accountingLedger: accAddr,
+    corporateCharter: chrAddr,
+    dossierHash,
+    label: regLabel,
+    meta: compactMeta,
+  };
+}
+
+/**
+ * Stage 2A of Two-Stage Creator Flow (Campaign Studio Save):
+ * Updates core campaign settings, reward SKUs, and IFRS stretch budget tiers via `updateDraftSpec`,
+ * uploads the structured `dossier` JSON (`cover`, `gallery[]`, `story`, `specs[]`, `shippingTimeline[]`,
+ * `risks`, `skuDetails[]`) via `storeMediaChunk`, and pins `setDossierHash(dossierHash)`.
+ */
+export async function saveCrowdfundingStudioDraft({
+  wallet,
+  rpcUrl = getDefaultNodeWsUrl(),
+  crowdfundingAddr,
+  campaignMode = CROWDFUNDING_MODE.MULTI_TIER_GROWTH_BUDGET,
+  baseTarget = 50_000,
+  durationBlocks = 28_800,
+  title = 'Campaign Draft',
+  rewardSkus = [],
+  budgetTiers = [],
+  dossier = {},
+  onStatus = null,
+}) {
+  const cfAddr = String(crowdfundingAddr || '').toLowerCase();
+  if (!cfAddr || cfAddr === ZERO_ADDR) throw new Error('Missing Crowdfunding HFS address');
+
+  const idRec = await wallet.ensureIdentityWithPrompt({ rpcUrl, appName: 'Campaign Studio' });
+  const myId = idRec.identityAddr.toLowerCase();
+  const myEoa = wallet.keypair.address.toLowerCase();
+  const myPriv = wallet.keypair.privateKey;
+  const chrAddr = decodeAddrWord(await safeCall(rpcUrl, cfAddr, CrowdfundingAbi.associatedCharter())).toLowerCase();
+
+  const dossierPayload = {
+    v: 1,
+    updatedAtMs: Date.now(),
+    fullTitle: String(dossier?.fullTitle || title || '').trim(),
+    category: String(dossier?.category || 'Design & Tech').trim(),
+    location: String(dossier?.location || 'Singapore').trim(),
+    subtitle: String(dossier?.subtitle || '').trim(),
+    cover: dossier?.cover || null,
+    gallery: Array.isArray(dossier?.gallery) ? dossier.gallery : [],
+    story: String(dossier?.story || '').trim(),
+    specs: Array.isArray(dossier?.specs) ? dossier.specs : [],
+    shippingTimeline: Array.isArray(dossier?.shippingTimeline) ? dossier.shippingTimeline : [],
+    risks: String(dossier?.risks || '').trim(),
+    skuDetails: Array.isArray(dossier?.skuDetails) ? dossier.skuDetails : [],
+  };
+
+  const up = await uploadCampaignMediaBlob({
+    wallet,
+    rpcUrl,
+    crowdfundingAddr: cfAddr,
+    bytes: JSON.stringify(dossierPayload),
+    label: 'campaign dossier',
+    onStatus,
+  });
+  _dossierJsonCache.set(`${cfAddr}:${up.blobHash}`, dossierPayload);
+
+  if (onStatus) onStatus('Saving updated campaign specification & dossier hash on-chain…');
+  const updInner = CrowdfundingAbi.updateDraftSpec({
+    campaignMode,
+    baseTarget,
+    durationBlocks,
+    title: String(title || dossierPayload.fullTitle || 'Campaign Draft').slice(0, 32),
+    rewardSkus,
+    budgetTiers,
+  });
+  const setDossierInner = CrowdfundingAbi.setDossierHash(up.blobHash);
+  const targets = [myId, cfAddr, chrAddr].filter((a) => a && a !== ZERO_ADDR);
+
+  await sendOrderedAccountBatch({
+    rpcUrl,
+    privateKey: myPriv,
+    eoa: myEoa,
+    txSpecs: [
+      {
+        to: myId,
+        data: encodeAbi('execute(address,bytes)', [
+          ['address', cfAddr],
+          ['bytes', hexToBytes(updInner)],
+        ]),
+        gasLimit: 8_800_000n,
+        extraTargets: targets,
+      },
+      {
+        to: myId,
+        data: encodeAbi('execute(address,bytes)', [
+          ['address', cfAddr],
+          ['bytes', hexToBytes(setDossierInner)],
+        ]),
+        gasLimit: 5_500_000n,
+        extraTargets: targets,
+      },
+    ],
+  });
+
+  return {
+    crowdfundingAddr: cfAddr,
+    dossierHash: up.blobHash,
+    dossierByteLength: up.byteLength,
+  };
+}
+
+/**
+ * Stage 2B of Two-Stage Creator Flow (Lock Proposal & Publish Live / Submit to Board):
+ * 1. Calls `lockDraftForBoard()` (`STATE_DRAFT (5)` -> `STATE_PENDING_BOARD_RESOLUTION (1)`),
+ *    cryptographically freezing `dossierHash`, SKUs, and IFRS milestones into `specHash()`.
+ * 2. Deploys & triggers a `CorporateCharter` `POLICY_BOARD_RESOLUTION` (`Authorization` HFS),
+ *    binds it via `bindBoardResolution`, and signs `approveAndFinalizeAuth`.
+ * 3. If Board quorum is satisfied (e.g., 1-director founder charter), immediately enacts
+ *    `STATE_LIVE (2)` so backers can pledge right away!
+ */
+export async function lockAndSubmitCrowdfundingDraft({
+  wallet,
+  rpcUrl = getDefaultNodeWsUrl(),
+  manifest = null,
+  crowdfundingAddr,
+  additionalDirectorPrivs = [],
+  enactImmediatelyIfQuorum = true,
+  onStatus = null,
+}) {
+  const cfAddr = String(crowdfundingAddr || '').toLowerCase();
+  if (!cfAddr || cfAddr === ZERO_ADDR) throw new Error('Missing Crowdfunding HFS address');
+
+  const resolvedManifest = manifest || (await SlxHfsCache.hydrateWithManifest()).manifest;
+  const inst = resolvedManifest?.institutional;
+  const chCf = resolvedManifest?.codeHashes?.crowdfunding;
+  const chAuth = resolvedManifest?.codeHashes?.authorization;
+  if (!inst || !chAuth) {
+    throw new Error('Missing Authorization codeHash in Subnet 1 manifest');
+  }
+
+  const idRec = await wallet.ensureIdentityWithPrompt({ rpcUrl, appName: 'Campaign Studio' });
+  const myId = idRec.identityAddr.toLowerCase();
+  const myEoa = wallet.keypair.address.toLowerCase();
+  const myPriv = wallet.keypair.privateKey;
+
+  const sumHex = await safeCall(rpcUrl, cfAddr, CrowdfundingAbi.getCampaignSummary());
+  const summary = decodeCampaignSummaryHex(sumHex);
+  const accAddr = summary.accountingLedger;
+  const chrAddr = summary.corporateCharter;
+  const charterRegistry = await resolveAccountingIdentityRegistry(
+    rpcUrl,
+    accAddr,
+    chrAddr,
+    resolvedManifest
+  );
+
+  if (summary.state === CROWDFUNDING_STATE.DRAFT) {
+    if (onStatus) onStatus('Step 1/3: Locking Campaign Studio draft & freezing dossier into specHash…');
+    const lockInner = CrowdfundingAbi.lockDraftForBoard();
+    await sendOrderedAccountBatch({
+      rpcUrl,
+      privateKey: myPriv,
+      eoa: myEoa,
+      txSpecs: [
+        {
+          label: 'lockDraftForBoard',
+          to: myId,
+          data: encodeAbi('execute(address,bytes)', [
+            ['address', cfAddr],
+            ['bytes', hexToBytes(lockInner)],
+          ]),
+          gasLimit: 6_800_000n,
+          extraTargets: [myId, cfAddr, chrAddr, accAddr, charterRegistry].filter(Boolean),
+        },
+      ],
+    });
+  } else if (summary.state !== CROWDFUNDING_STATE.PENDING_BOARD_RESOLUTION) {
+    throw new Error(`Campaign is already in state ${summary.state}`);
+  }
+
+  const supportsViaAcc = await probeSupportsViaAccounting(rpcUrl, accAddr, chCf);
+
+  if (onStatus) onStatus('Step 2/3: Instantiating & signing CorporateCharter BOARD_RESOLUTION…');
+  const [rAuth] = await sendOrderedAccountBatch({
+    rpcUrl,
+    privateKey: myPriv,
+    eoa: myEoa,
+    txSpecs: [
+      {
+        label: 'createBoardAuth',
+        to: null,
+        data: chAuth,
+        gasLimit: 4_800_000n,
+      },
+    ],
+  });
+  const newAuthAddr = rAuth.contractAddress.toLowerCase();
+
+  let actHashHex = '';
+  let authTarget = cfAddr;
+  if (supportsViaAcc) {
+    const specHex = await safeCall(rpcUrl, cfAddr, CrowdfundingAbi.specHash());
+    actHashHex = await safeCall(
+      rpcUrl,
+      accAddr,
+      AccountingCrowdfundingAbi.hashActivateCrowdfundingCampaign(cfAddr, specHex.slice(0, 66))
+    );
+    authTarget = accAddr;
+  } else {
+    actHashHex = await safeCall(rpcUrl, cfAddr, CrowdfundingAbi.hashActivateCampaign());
+    authTarget = cfAddr;
+  }
+
+  const authTargets = [myId, newAuthAddr, cfAddr, authTarget, chrAddr, charterRegistry].filter(Boolean);
+  const bindInner = CrowdfundingAbi.bindBoardResolution(newAuthAddr);
+
+  await sendOrderedAccountBatch({
+    rpcUrl,
+    privateKey: myPriv,
+    eoa: myEoa,
+    txSpecs: [
+      {
+        label: 'initCharterAuth',
+        to: myId,
+        data: encodeAbi('initCharterAuth(address,address,address,address,bytes32,bytes32)', [
+          ['address', newAuthAddr],
+          ['address', charterRegistry],
+          ['address', chrAddr],
+          ['address', authTarget],
+          ['bytes32', POLICY_BOARD_RESOLUTION_ID],
+          ['bytes32', actHashHex.slice(0, 66)],
+        ]),
+        gasLimit: 6_200_000n,
+        extraTargets: authTargets,
+      },
+      {
+        label: 'bindBoardResolution',
+        to: myId,
+        data: encodeAbi('execute(address,bytes)', [
+          ['address', cfAddr],
+          ['bytes', hexToBytes(bindInner)],
+        ]),
+        gasLimit: 5_200_000n,
+        extraTargets: authTargets,
+      },
+      {
+        label: 'approveBoardResolution',
+        to: myId,
+        data: encodeAbi('approveAndFinalizeAuth(address)', [['address', newAuthAddr]]),
+        gasLimit: 5_500_000n,
+        extraTargets: authTargets,
+      },
+    ],
+  });
+
+  for (const coDir of additionalDirectorPrivs) {
+    const coPriv = typeof coDir === 'string' ? coDir : coDir.priv;
+    const coId = typeof coDir === 'object' && coDir.identityAddr ? coDir.identityAddr.toLowerCase() : '';
+    if (!coPriv || !coId) continue;
+    const stNow = decodeUintWord(await safeCall(rpcUrl, newAuthAddr, encodeAbi('status()')));
+    if (stNow === 2) break;
+    await sendOrderedAccountBatch({
+      rpcUrl,
+      privateKey: coPriv,
+      eoa: computeAddress(coPriv).toLowerCase(),
+      txSpecs: [
+        {
+          label: 'coDirectorApprove',
+          to: coId,
+          data: encodeAbi('approveAndFinalizeAuth(address)', [['address', newAuthAddr]]),
+          gasLimit: 5_500_000n,
+          extraTargets: [coId, newAuthAddr, chrAddr, charterRegistry].filter(Boolean),
+        },
+      ],
+    });
+  }
+
+  const authStatus = decodeUintWord(await safeCall(rpcUrl, newAuthAddr, encodeAbi('status()')));
+  let enactedLive = false;
+  if (authStatus === 2 && enactImmediatelyIfQuorum) {
+    if (onStatus) onStatus('Step 3/3: Board Quorum Passed — enacting campaign LIVE on Subnet 1!');
+    const actInner = supportsViaAcc
+      ? AccountingCrowdfundingAbi.activateCrowdfundingCampaign(cfAddr, newAuthAddr)
+      : CrowdfundingAbi.activateCampaign(newAuthAddr);
+    const actTarget = supportsViaAcc ? accAddr : cfAddr;
+    await sendOrderedAccountBatch({
+      rpcUrl,
+      privateKey: myPriv,
+      eoa: myEoa,
+      txSpecs: [
+        {
+          label: 'activateCampaign',
+          to: myId,
+          data: encodeAbi('execute(address,bytes)', [
+            ['address', actTarget],
+            ['bytes', hexToBytes(actInner)],
+          ]),
+          gasLimit: 6_800_000n,
+          extraTargets: [myId, actTarget, cfAddr, newAuthAddr, chrAddr, accAddr, charterRegistry].filter(Boolean),
+        },
+      ],
+    });
+    enactedLive = true;
+  }
+
+  return {
+    crowdfundingAddr: cfAddr,
+    boardAuthAddr: newAuthAddr,
+    authStatus,
+    enactedLive,
+  };
+}
+
+/**
+ * Co-sign and/or enact an already-locked `STATE_PENDING_BOARD_RESOLUTION (1)` campaign once
+ * multi-director Board quorum reaches `status() === 2`.
+ */
+export async function signAndEnactPendingCrowdfundingBoard({
+  wallet,
+  rpcUrl = getDefaultNodeWsUrl(),
+  manifest = null,
+  crowdfundingAddr,
+  onStatus = null,
+}) {
+  const cfAddr = String(crowdfundingAddr || '').toLowerCase();
+  const resolvedManifest = manifest || (await SlxHfsCache.hydrateWithManifest()).manifest;
+  const inst = resolvedManifest?.institutional;
+  const chCf = resolvedManifest?.codeHashes?.crowdfunding;
+
+  const idRec = await wallet.ensureIdentityWithPrompt({ rpcUrl, appName: 'Board Ratification' });
+  const myId = idRec.identityAddr.toLowerCase();
+  const myEoa = wallet.keypair.address.toLowerCase();
+  const myPriv = wallet.keypair.privateKey;
+
+  const sumHex = await safeCall(rpcUrl, cfAddr, CrowdfundingAbi.getCampaignSummary());
+  const summary = decodeCampaignSummaryHex(sumHex);
+  if (summary.state !== CROWDFUNDING_STATE.PENDING_BOARD_RESOLUTION) {
+    throw new Error('Campaign is not awaiting Board Resolution');
+  }
+  const authAddr = summary.boardResolutionAuth;
+  if (!authAddr || authAddr === ZERO_ADDR) {
+    return lockAndSubmitCrowdfundingDraft({ wallet, rpcUrl, manifest: resolvedManifest, crowdfundingAddr: cfAddr, onStatus });
+  }
+
+  const charterRegistry = await resolveAccountingIdentityRegistry(
+    rpcUrl,
+    summary.accountingLedger,
+    summary.corporateCharter,
+    resolvedManifest
+  );
+
+  let authStatus = decodeUintWord(await safeCall(rpcUrl, authAddr, encodeAbi('status()')));
+  if (authStatus !== 2) {
+    if (onStatus) onStatus('Signing CorporateCharter BOARD_RESOLUTION…');
+    await sendOrderedAccountBatch({
+      rpcUrl,
+      privateKey: myPriv,
+      eoa: myEoa,
+      txSpecs: [
+        {
+          label: 'approveBoardResolution',
+          to: myId,
+          data: encodeAbi('approveAndFinalizeAuth(address)', [['address', authAddr]]),
+          gasLimit: 5_500_000n,
+          extraTargets: [myId, authAddr, summary.corporateCharter, charterRegistry].filter(Boolean),
+        },
+      ],
+    });
+    authStatus = decodeUintWord(await safeCall(rpcUrl, authAddr, encodeAbi('status()')));
+  }
+
+  let enactedLive = false;
+  if (authStatus === 2) {
+    if (onStatus) onStatus('Board Quorum Reached — enacting campaign LIVE…');
+    const supportsViaAcc = await probeSupportsViaAccounting(rpcUrl, summary.accountingLedger, chCf);
+    const actInner = supportsViaAcc
+      ? AccountingCrowdfundingAbi.activateCrowdfundingCampaign(cfAddr, authAddr)
+      : CrowdfundingAbi.activateCampaign(authAddr);
+    const actTarget = supportsViaAcc ? summary.accountingLedger : cfAddr;
+    await sendOrderedAccountBatch({
+      rpcUrl,
+      privateKey: myPriv,
+      eoa: myEoa,
+      txSpecs: [
+        {
+          label: 'activateCampaign',
+          to: myId,
+          data: encodeAbi('execute(address,bytes)', [
+            ['address', actTarget],
+            ['bytes', hexToBytes(actInner)],
+          ]),
+          gasLimit: 6_800_000n,
+          extraTargets: [
+            myId,
+            actTarget,
+            cfAddr,
+            authAddr,
+            summary.corporateCharter,
+            summary.accountingLedger,
+            charterRegistry,
+          ].filter(Boolean),
+        },
+      ],
+    });
+    enactedLive = true;
+  }
+
+  return {
+    crowdfundingAddr: cfAddr,
+    boardAuthAddr: authAddr,
+    authStatus,
+    enactedLive,
   };
 }
 
@@ -1288,53 +2812,55 @@ export async function pledgeToCrowdfundingCampaign({
   if (onStatus) {
     onStatus(`Escrowing $${totalUsd.toLocaleString('en-US')} ${bankMeta.symbol} & minting on-chain pre-order receipt…`);
   }
-  const n0 = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
-  const targets = [
-    myId,
-    bankMeta.bankLedger,
-    summary.escrowIdentity,
-    cfAddr,
-    instRegistryFallback(summary),
-  ].filter(Boolean);
-
-  const txXfer = signOrderedLexiconTx({
-    privateKey: myPriv,
-    nonce: n0,
-    to: myId,
-    data: encodeAbi('transferBankBalance(address,address,uint64)', [
-      ['address', bankMeta.bankLedger],
-      ['address', summary.escrowIdentity],
-      ['uint64', scaledUnits],
-    ]),
-    gasLimit: 5_200_000n,
-    extraTargets: targets,
-  });
-
+  const targets = Array.from(
+    new Set(
+      [
+        myId,
+        bankMeta.bankLedger,
+        bankMeta.identityRegistry,
+        summary.escrowIdentity,
+        cfAddr,
+        instRegistryFallback(summary),
+      ].filter((a) => a && a !== ZERO_ADDR)
+    )
+  );
   const pledgeInner = CrowdfundingAbi.pledgeOnChain({
     skuIndex: sIdx,
     quantity: qty,
     voucherCommitment,
   });
-  const txPledge = signOrderedLexiconTx({
+
+  const [, rPledge] = await sendOrderedAccountBatch({
+    rpcUrl,
     privateKey: myPriv,
-    nonce: n0 + 1n,
-    to: myId,
-    data: encodeAbi('execute(address,bytes)', [
-      ['address', cfAddr],
-      ['bytes', hexToBytes(pledgeInner)],
-    ]),
-    gasLimit: 6_800_000n,
-    extraTargets: targets,
-    lowerBoundHashHex: txXfer.txHash,
+    eoa: myEoa,
+    txSpecs: [
+      {
+        label: 'transferBankBalance',
+        to: myId,
+        data: encodeAbi('transferBankBalance(address,address,uint64)', [
+          ['address', bankMeta.bankLedger],
+          ['address', summary.escrowIdentity],
+          ['uint64', scaledUnits],
+        ]),
+        gasLimit: 5_500_000n,
+        extraTargets: targets,
+      },
+      {
+        label: 'pledgeOnChain',
+        to: myId,
+        data: encodeAbi('execute(address,bytes)', [
+          ['address', cfAddr],
+          ['bytes', hexToBytes(pledgeInner)],
+        ]),
+        gasLimit: 6_800_000n,
+        extraTargets: targets,
+      },
+    ],
   });
 
-  const [, rPledge] = await waitCheckedReceipts(rpcUrl, [
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [txXfer.raw]),
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [txPledge.raw]),
-  ]);
-
   return {
-    txHash: rPledge.transactionHash || txPledge.txHash,
+    txHash: rPledge.transactionHash,
     totalUsd,
     rail: 'escrow',
   };
@@ -1380,30 +2906,43 @@ export async function incorporateCanonicalPusdCompany({
 
   const idRec = await wallet.ensureIdentityWithPrompt({ rpcUrl, appName: 'Corporate Charter' });
   const myId = idRec.identityAddr.toLowerCase();
+  await ensureCitizenIdentitySealed(wallet, myId, rpcUrl, resolvedManifest);
   const myEoa = wallet.keypair.address.toLowerCase();
   const myPriv = wallet.keypair.privateKey;
+
+  const activeRegistry = await resolveIdentityActiveRegistry(rpcUrl, myId, resolvedManifest);
+  if (!activeRegistry || activeRegistry === ZERO_ADDR) {
+    throw new Error('Unable to resolve active IdentityRegistry on Subnet 1');
+  }
+
+  const pusdInfo = await ensureSettlementPusdForRegistry({
+    rpcUrl,
+    resolvedManifest,
+    activeRegistry,
+    myId,
+    myEoa,
+    myPriv,
+  });
+  const settlementPusd = pusdInfo.bankLedger;
 
   const sym =
     (tickerSymbol || cleanName.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 5) || 'CORP') +
     '-EQ';
 
   if (onStatus) onStatus(`Incorporating ${cleanName} (instantiating Charter & IFRS Accounting HFS)…`);
-  const n0 = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
-  const sChr = signOrderedLexiconTx({ privateKey: myPriv, nonce: n0, to: null, data: ch.corporate_charter, gasLimit: 5_000_000n });
-  const sSh = signOrderedLexiconTx({ privateKey: myPriv, nonce: n0 + 1n, to: null, data: ch.asset_ledger, gasLimit: 4_800_000n, lowerBoundHashHex: sChr.txHash });
-  const sSc = signOrderedLexiconTx({ privateKey: myPriv, nonce: n0 + 2n, to: null, data: ch.share_capital, gasLimit: 4_800_000n, lowerBoundHashHex: sSh.txHash });
-  const sFr = signOrderedLexiconTx({ privateKey: myPriv, nonce: n0 + 3n, to: null, data: ch.authorization, gasLimit: 4_800_000n, lowerBoundHashHex: sSc.txHash });
-  const sTr = signOrderedLexiconTx({ privateKey: myPriv, nonce: n0 + 4n, to: null, data: ch.identity, gasLimit: 4_800_000n, lowerBoundHashHex: sFr.txHash });
-  const sAc = signOrderedLexiconTx({ privateKey: myPriv, nonce: n0 + 5n, to: null, data: ch.accounting_ledger, gasLimit: 5_000_000n, lowerBoundHashHex: sTr.txHash });
-
-  const [rChr, rSh, rSc, rFr, rTr, rAc] = await waitCheckedReceipts(rpcUrl, [
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [sChr.raw]),
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [sSh.raw]),
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [sSc.raw]),
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [sFr.raw]),
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [sTr.raw]),
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [sAc.raw]),
-  ]);
+  const [rChr, rSh, rSc, rFr, rTr, rAc] = await sendOrderedAccountBatch({
+    rpcUrl,
+    privateKey: myPriv,
+    eoa: myEoa,
+    txSpecs: [
+      { label: 'createCharter', to: null, data: ch.corporate_charter, gasLimit: 5_000_000n },
+      { label: 'createShareLedger', to: null, data: ch.asset_ledger, gasLimit: 4_800_000n },
+      { label: 'createShareCapital', to: null, data: ch.share_capital, gasLimit: 4_800_000n },
+      { label: 'createFirstResAuth', to: null, data: ch.authorization, gasLimit: 4_800_000n },
+      { label: 'createTreasuryIdentity', to: null, data: ch.identity, gasLimit: 4_800_000n },
+      { label: 'createAccountingLedger', to: null, data: ch.accounting_ledger, gasLimit: 5_000_000n },
+    ],
+  });
 
   const newCharter = rChr.contractAddress.toLowerCase();
   const newShareLedger = rSh.contractAddress.toLowerCase();
@@ -1411,7 +2950,13 @@ export async function incorporateCanonicalPusdCompany({
   const firstResAuth = rFr.contractAddress.toLowerCase();
   const newTreasuryIdentity = rTr.contractAddress.toLowerCase();
   const newAccountingLedger = rAc.contractAddress.toLowerCase();
-  const shareEscrowIdentity = (inst.dexEscrowIdentity || inst.merchantRevenueIdentity || myId).toLowerCase();
+
+  const candidateEscrow = (inst.dexEscrowIdentity || inst.merchantRevenueIdentity || '').toLowerCase();
+  const [escrowValidInReg, keeperValidInReg] = await Promise.all([
+    candidateEscrow ? isIdentityValidInRegistry(rpcUrl, activeRegistry, candidateEscrow) : Promise.resolve(false),
+    inst.keeperIdentity ? isIdentityValidInRegistry(rpcUrl, activeRegistry, inst.keeperIdentity) : Promise.resolve(false),
+  ]);
+  const shareEscrowIdentity = escrowValidInReg ? candidateEscrow : myId;
 
   await ensureEscrowIdentityRegistered({
     rpcUrl,
@@ -1427,13 +2972,16 @@ export async function incorporateCanonicalPusdCompany({
       ['bytes', hexToBytes(innerHex)],
     ]);
 
+  const bankOracles = keeperValidInReg
+    ? Array.from(new Set([myId, inst.keeperIdentity.toLowerCase()]))
+    : [myId];
   const roleDefs = [
     { roleId: kH('ROLE_SHAREHOLDER'), members: [myId] },
     { roleId: kH('ROLE_DIRECTOR'), members: [myId] },
     { roleId: kH('ROLE_CEO'), members: [myId] },
     { roleId: kH('ROLE_TREASURY_MANAGER'), members: [myId] },
     { roleId: kH('ROLE_CHIEF_ACCOUNTANT'), members: [myId] },
-    { roleId: kH('ROLE_BANK_ORACLE'), members: Array.from(new Set([myId, (inst.keeperIdentity || myId).toLowerCase()])) },
+    { roleId: kH('ROLE_BANK_ORACLE'), members: bankOracles },
   ];
   const rolesBlob = concatBytes(
     u16BE(roleDefs.length),
@@ -1455,11 +3003,22 @@ export async function incorporateCanonicalPusdCompany({
   const packPolicy = (overallExp, stages) =>
     concatBytes(new Uint8Array([1, 1, stages.length, 0]), u64BEBytes(overallExp), ...stages.map(packStage));
 
+  const winBlks = 120;
+  const ratifyWinBlks = 360;
   const founderStageSpec = packPolicy(100_000, [
     { reqW: 1, exp: 50_000, members: [{ id: myId, w: 1 }] },
   ]);
   const shSuperSpec = packPolicy(100_000, [
-    { reqW: 1, exp: 50_000, roles: [{ id: kH('ROLE_SHAREHOLDER'), w: 1 }] },
+    { reqW: 75, exp: 50_000, roles: [{ id: kH('ROLE_SHAREHOLDER'), w: 1 }] },
+  ]);
+  const auctionSpec = packPolicy(50_000, [
+    { reqW: 1, exp: winBlks, members: [{ id: myId, w: 1 }] },
+    { reqW: 1, exp: winBlks, members: [{ id: myId, w: 1 }] },
+    { reqW: 1, exp: winBlks, members: [{ id: myId, w: 1 }] },
+  ]);
+  const issuanceAuctionSpec = packPolicy(100_000, [
+    { reqW: 1, exp: winBlks, roles: [{ id: kH('ROLE_SHAREHOLDER'), w: 1 }] },
+    { reqW: 75, exp: ratifyWinBlks, roles: [{ id: kH('ROLE_SHAREHOLDER'), w: 1 }] },
   ]);
 
   const policyDefs = [
@@ -1467,8 +3026,8 @@ export async function incorporateCanonicalPusdCompany({
     { target: ZERO_ADDR, id: kH('SUPER_GOVERNANCE'), spec: shSuperSpec },
     { target: ZERO_ADDR, id: kH('SHAREHOLDER_SUPERMAJORITY'), spec: shSuperSpec },
     { target: ZERO_ADDR, id: kH('BOARD_RESOLUTION'), spec: founderStageSpec },
-    { target: newShareLedger, id: kH('SHARE_TRANSFER_AUCTION'), spec: founderStageSpec },
-    { target: ZERO_ADDR, id: kH('SHARE_ISSUANCE_AUCTION'), spec: shSuperSpec },
+    { target: newShareLedger, id: kH('SHARE_TRANSFER_AUCTION'), spec: auctionSpec },
+    { target: ZERO_ADDR, id: kH('SHARE_ISSUANCE_AUCTION'), spec: issuanceAuctionSpec },
   ];
   const policiesBlob = concatBytes(
     u16BE(policyDefs.length),
@@ -1510,12 +3069,14 @@ export async function incorporateCanonicalPusdCompany({
     packPerm(kH('APPROVE'), ZERO_ADDR, kH('HOLDER_SELF'))
   );
 
+  const messagingAddr = (resolvedManifest?.fleetSocial?.messaging || ZERO_ADDR).toLowerCase();
+  const keeperIdLow = keeperValidInReg ? (inst.keeperIdentity || '').toLowerCase() : '';
   const targets = Array.from(
     new Set([
       myId,
-      inst.registry.toLowerCase(),
+      activeRegistry,
       reg.toLowerCase(),
-      canonicalPusd,
+      settlementPusd,
       shareEscrowIdentity,
       newCharter,
       newShareLedger,
@@ -1523,212 +3084,214 @@ export async function incorporateCanonicalPusdCompany({
       firstResAuth,
       newTreasuryIdentity,
       newAccountingLedger,
+      ...(keeperIdLow && keeperIdLow !== ZERO_ADDR ? [keeperIdLow] : []),
+      ...(messagingAddr && messagingAddr !== ZERO_ADDR ? [messagingAddr] : []),
     ])
   );
 
-  if (onStatus) onStatus(`Configuring ${cleanName} Constitution, Cap Table & Canonical PUSD Accounting…`);
-  const n1 = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
-  const messagingAddr = (resolvedManifest?.fleetSocial?.messaging || ZERO_ADDR).toLowerCase();
+  if (onStatus) onStatus(`Configuring ${cleanName} Constitution, Cap Table & PUSD Accounting…`);
   const treasHdl = `tr_${newAccountingLedger.slice(2, 10)}`;
-  const treasNick = `${cleanName.slice(0, 18)} Treasury`;
+  const treasNick = `${cleanName.slice(0, 14).trim()} Tr ${newAccountingLedger.slice(2, 8)}`;
 
-  const tChr = signOrderedLexiconTx({
-    privateKey: myPriv,
-    nonce: n1,
-    to: myId,
-    data: execWrap(
-      newCharter,
-      encodeAbi(
-        'initializeEntityWithGovernance(address,string,string,string,address,address,bytes,bytes,bytes,bytes,bytes)',
-        [
-          ['address', inst.registry],
-          ['string', cleanName],
-          ['string', String(jurisdiction || 'Singapore').slice(0, 32)],
-          ['string', ''],
-          ['address', reg],
-          ['address', messagingAddr],
-          ['bytes', rolesBlob],
-          ['bytes', policiesBlob],
-          ['bytes', new Uint8Array(0)],
-          ['bytes', shareClassesBlob],
-          ['bytes', modulesBlob],
-        ]
-      )
-    ),
-    gasLimit: 9_500_000n,
-    extraTargets: targets,
-  });
-  const tSh = signOrderedLexiconTx({
-    privateKey: myPriv,
-    nonce: n1 + 1n,
-    to: myId,
-    data: execWrap(
-      newShareLedger,
-      encodeAbi('initialize(address,string,uint64,bytes,bytes)', [
-        ['address', inst.registry],
-        ['string', sym],
-        ['uint64', 0],
-        ['bytes', shareAllocs],
-        ['bytes', sharePerms],
+  // Only pin `hfsRegistry` as a strict `allowedAbiVersion > 0` verifier when `HfsRegistry` has
+  // strict codeHash pinning configured for `SHARE_CAPITAL` and `IFRS_LEDGER`; otherwise pass
+  // `ZERO_ADDR` for the strict verifier argument while still registering instances in `reg`.
+  const [scVerHex, ifrsVerHex] = await Promise.all([
+    safeCall(
+      rpcUrl,
+      reg,
+      encodeAbi('allowedAbiVersion(bytes32,bytes32)', [
+        ['bytes32', encodeHfsTypeId('SHARE_CAPITAL')],
+        ['bytes32', ch.share_capital],
       ])
     ),
-    gasLimit: 8_800_000n,
-    extraTargets: targets,
-    lowerBoundHashHex: tChr.txHash,
-  });
-  const tSc = signOrderedLexiconTx({
-    privateKey: myPriv,
-    nonce: n1 + 2n,
-    to: myId,
-    data: execWrap(
-      newShareCapital,
-      encodeAbi('initialize(address,address,address,address)', [
-        ['address', inst.registry],
-        ['address', newCharter],
-        ['address', canonicalPusd],
-        ['address', shareEscrowIdentity],
+    safeCall(
+      rpcUrl,
+      reg,
+      encodeAbi('allowedAbiVersion(bytes32,bytes32)', [
+        ['bytes32', encodeHfsTypeId('IFRS_LEDGER')],
+        ['bytes32', ch.accounting_ledger],
       ])
     ),
-    gasLimit: 7_800_000n,
-    extraTargets: targets,
-    lowerBoundHashHex: tSh.txHash,
-  });
-  await waitCheckedReceipts(rpcUrl, [
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [tChr.raw]),
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [tSh.raw]),
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [tSc.raw]),
   ]);
+  const scAllowedVer = decodeUintWord(scVerHex);
+  const ifrsAllowedVer = decodeUintWord(ifrsVerHex);
+  const strictHfsReg = scAllowedVer > 0 && ifrsAllowedVer > 0 ? reg : ZERO_ADDR;
 
-  const n1b = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
-  const tAcc2 = signOrderedLexiconTx({
+  await sendOrderedAccountBatch({
+    rpcUrl,
     privateKey: myPriv,
-    nonce: n1b,
-    to: myId,
-    data: execWrap(
-      newAccountingLedger,
-      encodeAbi('initialize(address,address,address,address,address,string,string)', [
-        ['address', inst.registry],
-        ['address', reg],
-        ['address', newCharter],
-        ['address', canonicalPusd],
-        ['address', newTreasuryIdentity],
-        ['string', treasHdl],
-        ['string', treasNick],
-      ])
-    ),
-    gasLimit: 7_800_000n,
-    extraTargets: targets,
+    eoa: myEoa,
+    txSpecs: [
+      {
+        label: 'initCharter',
+        to: myId,
+        data: execWrap(
+          newCharter,
+          encodeAbi(
+            'initializeEntityWithGovernance(address,string,string,string,address,address,bytes,bytes,bytes,bytes,bytes)',
+            [
+              ['address', activeRegistry],
+              ['string', cleanName],
+              ['string', String(jurisdiction || 'Singapore').slice(0, 32)],
+              ['string', ''],
+              ['address', strictHfsReg],
+              ['address', messagingAddr],
+              ['bytes', rolesBlob],
+              ['bytes', policiesBlob],
+              ['bytes', new Uint8Array(0)],
+              ['bytes', shareClassesBlob],
+              ['bytes', modulesBlob],
+            ]
+          )
+        ),
+        gasLimit: 9_500_000n,
+        extraTargets: targets,
+      },
+      {
+        label: 'initShareLedger',
+        to: myId,
+        data: execWrap(
+          newShareLedger,
+          encodeAbi('initialize(address,string,uint64,bytes,bytes)', [
+            ['address', activeRegistry],
+            ['string', sym],
+            ['uint64', 0],
+            ['bytes', shareAllocs],
+            ['bytes', sharePerms],
+          ])
+        ),
+        gasLimit: 8_800_000n,
+        extraTargets: targets,
+      },
+      {
+        label: 'initShareCapital',
+        to: myId,
+        data: execWrap(
+          newShareCapital,
+          encodeAbi('initialize(address,address,address,address)', [
+            ['address', activeRegistry],
+            ['address', newCharter],
+            ['address', settlementPusd],
+            ['address', shareEscrowIdentity],
+          ])
+        ),
+        gasLimit: 7_800_000n,
+        extraTargets: targets,
+      },
+      {
+        label: 'initAccounting',
+        to: myId,
+        data: execWrap(
+          newAccountingLedger,
+          encodeAbi('initialize(address,address,address,address,address,string,string)', [
+            ['address', activeRegistry],
+            ['address', strictHfsReg],
+            ['address', newCharter],
+            ['address', settlementPusd],
+            ['address', newTreasuryIdentity],
+            ['string', treasHdl],
+            ['string', treasNick],
+          ])
+        ),
+        gasLimit: 7_800_000n,
+        extraTargets: targets,
+      },
+      {
+        label: 'pinAccounting',
+        to: myId,
+        data: execWrap(
+          newCharter,
+          encodeAbi('setAccountingLedger(address,address,address)', [
+            ['address', newAccountingLedger],
+            ['address', strictHfsReg],
+            ['address', ZERO_ADDR],
+          ])
+        ),
+        gasLimit: 6_500_000n,
+        extraTargets: targets,
+      },
+    ],
   });
-  const tPinAcc2 = signOrderedLexiconTx({
-    privateKey: myPriv,
-    nonce: n1b + 1n,
-    to: myId,
-    data: execWrap(
-      newCharter,
-      encodeAbi('setAccountingLedger(address,address,address)', [
-        ['address', newAccountingLedger],
-        ['address', reg],
-        ['address', ZERO_ADDR],
-      ])
-    ),
-    gasLimit: 6_500_000n,
-    extraTargets: targets,
-    lowerBoundHashHex: tAcc2.txHash,
-  });
-
-  await waitCheckedReceipts(rpcUrl, [
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [tAcc2.raw]),
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [tPinAcc2.raw]),
-  ]);
 
   if (onStatus) onStatus(`Activating ${cleanName} Charter & registering in HfsRegistry…`);
   const actHashHex = await safeCall(rpcUrl, newCharter, encodeAbi('hashActivateCharter()'));
-  const n2 = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
 
-  const tInitFr = signOrderedLexiconTx({
+  await sendOrderedAccountBatch({
+    rpcUrl,
     privateKey: myPriv,
-    nonce: n2,
-    to: myId,
-    data: encodeAbi('initCharterAuth(address,address,address,address,bytes32,bytes32)', [
-      ['address', firstResAuth],
-      ['address', inst.registry],
-      ['address', newCharter],
-      ['address', newCharter],
-      ['bytes32', kH('FIRST_SHAREHOLDER_RESOLUTION')],
-      ['bytes32', actHashHex.slice(0, 66)],
-    ]),
-    gasLimit: 5_800_000n,
-    extraTargets: targets,
+    eoa: myEoa,
+    txSpecs: [
+      {
+        label: 'initCharterAuth',
+        to: myId,
+        data: encodeAbi('initCharterAuth(address,address,address,address,bytes32,bytes32)', [
+          ['address', firstResAuth],
+          ['address', activeRegistry],
+          ['address', newCharter],
+          ['address', newCharter],
+          ['bytes32', kH('FIRST_SHAREHOLDER_RESOLUTION')],
+          ['bytes32', actHashHex.slice(0, 66)],
+        ]),
+        gasLimit: 5_800_000n,
+        extraTargets: targets,
+      },
+      {
+        label: 'consentToDirectorship',
+        to: myId,
+        data: execWrap(newCharter, encodeAbi('consentToDirectorship()')),
+        gasLimit: 4_500_000n,
+        extraTargets: targets,
+      },
+      {
+        label: 'approveFirstResolution',
+        to: myId,
+        data: encodeAbi('approveAndFinalizeAuth(address)', [['address', firstResAuth]]),
+        gasLimit: 5_200_000n,
+        extraTargets: targets,
+      },
+      {
+        label: 'activateCharter',
+        to: myId,
+        data: encodeAbi('activateCharter(address,address)', [
+          ['address', newCharter],
+          ['address', firstResAuth],
+        ]),
+        gasLimit: 5_800_000n,
+        extraTargets: targets,
+      },
+      {
+        label: 'registerCharterHfs',
+        to: reg,
+        data: HfsRegistryAbi.registerInstance('CORPORATE_CHARTER', newCharter, myId, cleanName, {
+          sym,
+          sh: newShareLedger,
+          bk: settlementPusd,
+          sc: newShareCapital,
+          ac: newAccountingLedger,
+          tr: newTreasuryIdentity,
+        }),
+        gasLimit: 5_200_000n,
+        extraTargets: [reg, newCharter, myId],
+      },
+      ...(ifrsAllowedVer > 0
+        ? [
+            {
+              label: 'registerIfrsHfs',
+              to: reg,
+              data: HfsRegistryAbi.registerInstance('IFRS_LEDGER', newAccountingLedger, myId, cleanName, {
+                corporateCharter: newCharter,
+                fiatLedger: settlementPusd,
+                shareLedger: newShareLedger,
+                treasuryIdentity: newTreasuryIdentity,
+              }),
+              gasLimit: 5_200_000n,
+              extraTargets: [reg, newAccountingLedger, myId],
+            },
+          ]
+        : []),
+    ],
   });
-  const tCons = signOrderedLexiconTx({
-    privateKey: myPriv,
-    nonce: n2 + 1n,
-    to: myId,
-    data: execWrap(newCharter, encodeAbi('consentToDirectorship()')),
-    gasLimit: 4_500_000n,
-    extraTargets: targets,
-    lowerBoundHashHex: tInitFr.txHash,
-  });
-  const tApp = signOrderedLexiconTx({
-    privateKey: myPriv,
-    nonce: n2 + 2n,
-    to: myId,
-    data: encodeAbi('approveAndFinalizeAuth(address)', [['address', firstResAuth]]),
-    gasLimit: 5_200_000n,
-    extraTargets: targets,
-    lowerBoundHashHex: tCons.txHash,
-  });
-  const tAct = signOrderedLexiconTx({
-    privateKey: myPriv,
-    nonce: n2 + 3n,
-    to: myId,
-    data: encodeAbi('activateCharter(address,address)', [
-      ['address', newCharter],
-      ['address', firstResAuth],
-    ]),
-    gasLimit: 5_800_000n,
-    extraTargets: targets,
-    lowerBoundHashHex: tApp.txHash,
-  });
-  const tRegChr = signOrderedLexiconTx({
-    privateKey: myPriv,
-    nonce: n2 + 4n,
-    to: reg,
-    data: HfsRegistryAbi.registerInstance('CORPORATE_CHARTER', newCharter, myId, cleanName, {
-      sym,
-      sh: newShareLedger,
-      bk: canonicalPusd,
-      sc: newShareCapital,
-      ac: newAccountingLedger,
-      tr: newTreasuryIdentity,
-    }),
-    gasLimit: 5_200_000n,
-    extraTargets: [reg, newCharter, myId],
-    lowerBoundHashHex: tAct.txHash,
-  });
-  const tRegAcc = signOrderedLexiconTx({
-    privateKey: myPriv,
-    nonce: n2 + 5n,
-    to: reg,
-    data: HfsRegistryAbi.registerInstance('IFRS_LEDGER', newAccountingLedger, myId, cleanName, {
-      corporateCharter: newCharter,
-      fiatLedger: canonicalPusd,
-      shareLedger: newShareLedger,
-      treasuryIdentity: newTreasuryIdentity,
-    }),
-    gasLimit: 5_200_000n,
-    extraTargets: [reg, newAccountingLedger, myId],
-    lowerBoundHashHex: tRegChr.txHash,
-  });
-
-  await waitCheckedReceipts(rpcUrl, [
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [tInitFr.raw]),
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [tCons.raw]),
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [tApp.raw]),
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [tAct.raw]),
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [tRegChr.raw]),
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [tRegAcc.raw]),
-  ]);
 
   return {
     companyName: cleanName,
@@ -1737,7 +3300,8 @@ export async function incorporateCanonicalPusdCompany({
     shareLedger: newShareLedger,
     shareCapital: newShareCapital,
     treasuryIdentity: newTreasuryIdentity,
-    fiatLedger: canonicalPusd,
+    fiatLedger: settlementPusd,
+    identityRegistry: activeRegistry,
   };
 }
 
