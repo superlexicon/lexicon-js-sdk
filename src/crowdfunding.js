@@ -95,6 +95,11 @@ export const CROWDFUNDING_STATE_META = Object.freeze({
   5: { label: 'Studio Draft', tone: 'draft' },
 });
 
+export function isCampaignInLaunchCountdown(campaign, nowMs = Date.now()) {
+  const ts = Number(campaign?.scheduledLaunchAtMs || 0);
+  return Number.isFinite(ts) && ts > nowMs;
+}
+
 export const MAX_CAMPAIGN_MEDIA_CHUNK_BYTES = 16_384;
 export const MAX_CAMPAIGN_MEDIA_CHUNKS = 16;
 export const MAX_CAMPAIGN_MEDIA_BLOB_BYTES = MAX_CAMPAIGN_MEDIA_CHUNK_BYTES * MAX_CAMPAIGN_MEDIA_CHUNKS;
@@ -1480,12 +1485,22 @@ export async function hydrateCrowdfundingCampaign(
       ? summary.deadlineBlock - headBlock
       : 0;
 
+  const rawLaunchIso = String(dossier?.scheduledLaunchAtIso || meta.launchAt || '').trim();
+  const parsedLaunchMs = Number(
+    dossier?.scheduledLaunchAtMs || (rawLaunchIso ? Date.parse(rawLaunchIso) : 0) || 0
+  );
+  const scheduledLaunchAtMs = Number.isFinite(parsedLaunchMs) && parsedLaunchMs > 0 ? parsedLaunchMs : 0;
+  const scheduledLaunchAtIso =
+    scheduledLaunchAtMs > 0 ? new Date(scheduledLaunchAtMs).toISOString() : '';
+
   return {
     crowdfundingAddr: addr,
     proposer,
     canEditStudio,
     dossierHash,
     dossier,
+    scheduledLaunchAtIso,
+    scheduledLaunchAtMs,
     label: dossier?.fullTitle || regEntry?.label || summary.title || 'Pre-Order Campaign',
     fullTitle: dossier?.fullTitle || summary.title || '',
     companyName: charterName || cleanEntityDisplayName(meta.co) || 'Incorporated Charter Entity',
@@ -2332,6 +2347,15 @@ export async function saveCrowdfundingStudioDraft({
   const myPriv = wallet.keypair.privateKey;
   const chrAddr = decodeAddrWord(await safeCall(rpcUrl, cfAddr, CrowdfundingAbi.associatedCharter())).toLowerCase();
 
+  const cleanLaunchIso = String(dossier?.scheduledLaunchAtIso || '').trim();
+  const parsedLaunchMs = Number(
+    dossier?.scheduledLaunchAtMs || (cleanLaunchIso ? Date.parse(cleanLaunchIso) : 0) || 0
+  );
+  const scheduledLaunchAtMs =
+    Number.isFinite(parsedLaunchMs) && parsedLaunchMs > 0 ? Math.round(parsedLaunchMs) : 0;
+  const scheduledLaunchAtIso =
+    scheduledLaunchAtMs > 0 ? new Date(scheduledLaunchAtMs).toISOString() : '';
+
   const dossierPayload = {
     v: 1,
     updatedAtMs: Date.now(),
@@ -2339,6 +2363,8 @@ export async function saveCrowdfundingStudioDraft({
     category: String(dossier?.category || 'Design & Tech').trim(),
     location: String(dossier?.location || 'Singapore').trim(),
     subtitle: String(dossier?.subtitle || '').trim(),
+    scheduledLaunchAtIso,
+    scheduledLaunchAtMs,
     cover: dossier?.cover || null,
     gallery: Array.isArray(dossier?.gallery) ? dossier.gallery : [],
     story: String(dossier?.story || '').trim(),
