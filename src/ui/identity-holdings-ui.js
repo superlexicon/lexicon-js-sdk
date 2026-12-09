@@ -1131,6 +1131,7 @@ export function createIdentityHoldingsTabController({
       'volatile-voles': 'VOLATILE_VOLES',
       jones: 'JONES_BLOCKCHAIN',
       'haltfree-ecosystem': 'HALTFREE_ECOSYSTEM',
+      'swarm-mesh': 'SWARM_MESH',
       'hfs-ide': 'APP_STORE',
       'identity-faucet': 'ASSET_LEDGER',
     };

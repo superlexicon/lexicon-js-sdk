@@ -2564,6 +2564,87 @@ export async function deployNewHaltfreeEcosystemHfs({
   };
 }
 
+export async function deployNewSwarmMeshHfs({
+  wallet,
+  label = 'SwarmMesh Autonomous Subnet',
+  rpcUrl = getDefaultNodeWsUrl(),
+  onStatus = null,
+}) {
+  const { manifest } = await SlxHfsCache.hydrateWithManifest();
+  const codeHash =
+    manifest?.codeHashes?.swarm_mesh ||
+    '0x3f0f112ec8b890e3a7aec5986936314604cf6cb7d45a511e358364271a4af55e';
+  const reg = manifest?.hfsRegistry;
+  if (!reg) {
+    throw new Error('Missing hfsRegistry in manifest');
+  }
+
+  const idRec = await wallet.ensureIdentityWithPrompt({ rpcUrl, appName: 'SwarmMesh' });
+  const myEoa = wallet.keypair.address;
+  const myPriv = wallet.keypair.privateKey;
+
+  if (onStatus) onStatus('Block 1/2: Instantiating swarm_mesh.wasm Autonomous Subnet…');
+  const n0 = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
+  const s0 = signOrderedTx({
+    privateKey: myPriv,
+    nonce: n0,
+    to: null,
+    data: codeHash,
+    gasLimit: 4_500_000n,
+  });
+  const [r0] = await waitReceipts(rpcUrl, [await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [s0.raw])]);
+  const newContractAddr = r0.contractAddress.toLowerCase();
+
+  if (onStatus) onStatus(`Block 2/2: Initializing SwarmMesh & registering ${shortHex(newContractAddr)}…`);
+  const n1 = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
+  const cleanLabel = String(label || 'SwarmMesh Autonomous Subnet').slice(0, 64);
+  const txInit = signOrderedTx({
+    privateKey: myPriv,
+    nonce: n1,
+    to: newContractAddr,
+    data: encodeSimpleAbi('initialize(string)', [['string', cleanLabel]]),
+    gasLimit: 3_500_000n,
+    extraTargets: [newContractAddr],
+  });
+  const txReg = signOrderedTx({
+    privateKey: myPriv,
+    nonce: n1 + 1n,
+    to: reg,
+    data: HfsRegistryAbi.registerInstance(
+      'SWARM_MESH',
+      newContractAddr,
+      idRec?.identityAddr,
+      cleanLabel,
+      {}
+    ),
+    gasLimit: 5_200_000n,
+    extraTargets: [reg, newContractAddr, ...(idRec?.identityAddr ? [idRec.identityAddr] : [])],
+    lowerBoundHashHex: txInit.txHash,
+  });
+
+  await waitReceipts(rpcUrl, [
+    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [txInit.raw]),
+    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [txReg.raw]),
+  ]);
+
+  await wallet
+    .setHfsAssociation({
+      hfsAddr: newContractAddr,
+      typeName: 'SWARM_MESH',
+      status: 2,
+      label: cleanLabel,
+      rpcUrl,
+    })
+    .catch(() => {});
+
+  return {
+    primaryAddr: newContractAddr,
+    label: cleanLabel,
+    meta: {},
+    selectionKey: makeHfsSelectionKey(newContractAddr, {}),
+  };
+}
+
 function wrapWebGatedDeployer(fn) {
   return async (opts = {}) => {
     const candidateLabel = opts.companyName || opts.label || '';
@@ -3126,3 +3207,4 @@ registerHfsTypeDeployer("BETTING_EXCHANGE", wrapWebGatedDeployer(deployNewBettin
 registerHfsTypeDeployer("WEATHER_INSURANCE", wrapWebGatedDeployer(deployNewWeatherInsuranceHfs));
 registerHfsTypeDeployer("JONES_BLOCKCHAIN", wrapWebGatedDeployer(deployNewJonesBlockchainHfs));
 registerHfsTypeDeployer("HALTFREE_ECOSYSTEM", wrapWebGatedDeployer(deployNewHaltfreeEcosystemHfs));
+registerHfsTypeDeployer("SWARM_MESH", wrapWebGatedDeployer(deployNewSwarmMeshHfs));

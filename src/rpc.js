@@ -915,6 +915,7 @@ function _scopedCacheStorageKey() {
 const _SLUG_MANIFEST_BINDINGS = Object.freeze({
   jones: { objKey: 'jonesBlockchain', addrField: 'contractAddr', wasmKey: 'jones_blockchain' },
   'haltfree-ecosystem': { objKey: 'haltfreeEcosystem', addrField: 'contractAddr', wasmKey: 'haltfree_ecosystem' },
+  'swarm-mesh': { objKey: 'swarmMesh', addrField: 'contractAddr', wasmKey: 'swarm_mesh' },
   'volatile-voles': { objKey: 'volatileVoles', addrField: 'contractAddr', wasmKey: 'volatile_voles' },
   rides: { objKey: 'rideExchange', addrField: 'contractAddr', wasmKey: 'ride_exchange' },
   betting: { objKey: 'bettingExchange', addrField: 'contractAddr', wasmKey: 'betting_exchange' },

@@ -296,6 +296,16 @@ export const USE_CASE_DEFS = Object.freeze({
     border: 'rgba(74,222,128,0.42)',
     bg: 'rgba(34,197,94,0.12)',
   },
+  'swarm-mesh': {
+    key: 'swarm-mesh',
+    icon: '🛸',
+    title: 'SwarmMesh Autonomous Subnet',
+    shortTitle: 'SwarmMesh',
+    appHref: '/swarm-mesh.html',
+    accent: '#38bdf8',
+    border: 'rgba(56,189,248,0.42)',
+    bg: 'rgba(14,165,233,0.12)',
+  },
   'hfs-ide': {
     key: 'hfs-ide',
     icon: '💻',
@@ -348,6 +358,7 @@ const CODEHASH_KEY_TO_USE_CASE = Object.freeze({
   volatile_voles: 'volatile-voles',
   jones_blockchain: 'jones',
   haltfree_ecosystem: 'haltfree-ecosystem',
+  swarm_mesh: 'swarm-mesh',
   app_store: 'hfs-ide',
   subnet_registry: 'hfs-ide',
   identity: 'identity-faucet',
@@ -381,6 +392,7 @@ const HFS_TYPE_TO_USE_CASE = Object.freeze({
   VOLATILE_VOLES: 'volatile-voles',
   JONES_BLOCKCHAIN: 'jones',
   HALTFREE_ECOSYSTEM: 'haltfree-ecosystem',
+  SWARM_MESH: 'swarm-mesh',
   APP_STORE: 'hfs-ide',
   SUBNET_REGISTRY: 'hfs-ide',
 });
@@ -429,6 +441,9 @@ const KNOWN_SELECTOR_ACTIONS = (() => {
     ['setHfsAssociation(address,bytes32,uint8,string)', 'Updated HFS Whitelist Association'],
     ['setHfsAssociationBatch(bytes)', 'Batch-Updated HFS Whitelist'],
     ['publishApp(bytes32,address,address,bytes32,bytes32,uint32,string,string)', 'Published App to On-Chain AppStore'],
+    ['startMission(address,uint64,bytes32)', 'Launched Autonomous SwarmMesh Mission'],
+    ['stepMission(address,uint64,uint64,uint64,uint64)', 'Executed SwarmMesh Frontier & Quorum Tick'],
+    ['setScenarioMode(address,uint64)', 'Switched SwarmMesh Scenario Mode'],
   ];
   const m = new Map();
   for (const [sig, label] of pairs) {
@@ -501,6 +516,7 @@ export function normalizeAppIdToUseCaseKey(rawAppId, rawLabel = '') {
   if (lbl.includes('voles')) return 'volatile-voles';
   if (lbl.includes('jones')) return 'jones';
   if (lbl.includes('haltfree') || lbl.includes('ecosystem')) return 'haltfree-ecosystem';
+  if (lbl.includes('swarm') || lbl.includes('sar')) return 'swarm-mesh';
   if (lbl.includes('appstore') || lbl.includes('bundle') || lbl.includes('bytecode')) return 'hfs-ide';
   return 'identity-faucet';
 }
@@ -623,6 +639,7 @@ export function buildAddressUseCaseMap({
   put(manifest?.volatileVoles?.contractAddr, 'volatile-voles', manifest?.volatileVoles?.label || 'Volatile Voles Burrow', 22);
   put(manifest?.jonesBlockchain?.contractAddr, 'jones', manifest?.jonesBlockchain?.label || 'Jones in the Blockchain', 22);
   put(manifest?.haltfreeEcosystem?.contractAddr, 'haltfree-ecosystem', manifest?.haltfreeEcosystem?.label || 'Haltfree Ecosystem Lab', 22);
+  put(manifest?.swarmMesh?.contractAddr, 'swarm-mesh', manifest?.swarmMesh?.label || 'SwarmMesh Autonomous Subnet', 22);
 
   // Identity, Faucet & Canonical PUSD (lower priority so specific protocol emitters win!)
   put(

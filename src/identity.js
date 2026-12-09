@@ -4429,6 +4429,14 @@ export const HFS_TYPES = {
     modalTitle: 'Deploy & Register New Haltfree Ecosystem Classroom Sanctuary',
     placeholder: 'e.g. Grade 5 Permaculture Pond Lab',
   },
+  SWARM_MESH: {
+    typeName: 'SWARM_MESH',
+    icon: '🛸',
+    shortLabel: 'SwarmMesh',
+    deployBtnText: '+ New Swarm Subnet',
+    modalTitle: 'Deploy & Register New Autonomous SwarmMesh Search & Quorum HFS',
+    placeholder: 'e.g. Maritime SAR & Tactical Grid Subnet #2',
+  },
   RIDE_EXCHANGE: {
     typeName: 'RIDE_EXCHANGE',
     icon: '🚖',

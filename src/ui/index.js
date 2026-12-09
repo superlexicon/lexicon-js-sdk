@@ -4303,6 +4303,15 @@ export const SLX_PLATFORM_APPS = [
     href: '/haltfree-ecosystem.html',
     group: '7. Games',
   },
+  {
+    id: 'swarm-mesh',
+    icon: '🛸',
+    label: 'SwarmMesh',
+    shortLabel: 'SwarmMesh',
+    sub: 'Autonomous Drone Swarm Area Search, Identity & Multi-Angle Quorum Sim',
+    href: '/swarm-mesh.html',
+    group: '7. Games',
+  },
 ];
 
 const APP_ID_ALIASES = {
@@ -4322,6 +4331,8 @@ const APP_ID_ALIASES = {
   'fast-lane': 'jones',
   ecosystem: 'haltfree-ecosystem',
   haltfree_ecosystem: 'haltfree-ecosystem',
+  swarm: 'swarm-mesh',
+  swarm_mesh: 'swarm-mesh',
   'secret-ballot': 'ballot',
   ciphervote: 'ballot',
   secretvote: 'ballot',
