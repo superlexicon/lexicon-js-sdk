@@ -377,6 +377,7 @@ export const RETIRED_APP_SLUGS = Object.freeze([
   'rf-micro-poll',
   'mesh-repeater-wall',
   'hfs-bounty-splits',
+  'betting',
 ]);
 
 const _RETIRED_APP_SLUG_SET = new Set(RETIRED_APP_SLUGS);
@@ -390,6 +391,8 @@ const _RETIRED_APP_TITLE_FRAGMENTS = [
   'rf mesh pulse poll',
   'mesh repeater beacon wall',
   'hfs r&d bounty splits',
+  'event exchange',
+  'eventx',
 ];
 
 export function isRetiredApp(appOrSlug) {
@@ -1535,7 +1538,7 @@ export class AppStoreClient {
         'latest',
       ]);
       const rec = decodeSingleAppHex(hex);
-      return rec && rec.status === APP_STATUS.ACTIVE ? rec : null;
+      return rec && rec.status === APP_STATUS.ACTIVE && !isRetiredApp(rec) ? rec : null;
     } catch (_) {
       return null;
     }

@@ -926,8 +926,8 @@ export function createIdentityHoldingsTabController({
           subline: detailParts.length
             ? detailParts.join(' • ')
             : 'Escrows PUSD in protocol custody for resting Support YES / Counter NO orders & open positions',
-          appHref: '/betting.html',
-          appLabel: '🎯 Event Exchange',
+          appHref: '/lexi-world-cup.html',
+          appLabel: '⚽ World Cup Exchange',
         });
       }
 

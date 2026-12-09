@@ -4047,15 +4047,6 @@ export const SLX_PLATFORM_APPS = [
     group: 'Institutional & Social HFS',
   },
   {
-    id: 'betting',
-    icon: '🎯',
-    label: 'Event Exchange — P2P PUSD Outcomes',
-    shortLabel: 'Event Exchange',
-    sub: '2-Sided Bids & Asks + Bonded BFT Event Oracle',
-    href: '/betting.html',
-    group: 'Institutional & Social HFS',
-  },
-  {
     id: 'weather-insurance',
     icon: '⛈️',
     label: 'WeatherShield — Parametric Insurance',

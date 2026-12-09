@@ -82,8 +82,8 @@ export const USE_CASE_BLOTTER_LINKS = Object.freeze({
     label: '⚽ All-Match Blotter ↗',
   },
   betting: {
-    href: '/betting.html#blotter',
-    label: '🎯 All-Event Blotter ↗',
+    href: '/lexi-world-cup.html#blotter',
+    label: '⚽ World Cup & P2P Odds Blotter ↗',
   },
   'weather-insurance': {
     href: '/weather-insurance.html#blotter',
@@ -121,7 +121,7 @@ export const USE_CASE_DEFS = Object.freeze({
     icon: '🎯',
     title: 'Event Exchange & Predictions',
     shortTitle: 'Event Exchange',
-    appHref: '/betting.html',
+    appHref: '/lexi-world-cup.html',
     accent: '#c084fc',
     border: 'rgba(192,132,252,0.44)',
     bg: 'rgba(168,85,247,0.12)',
@@ -1343,7 +1343,6 @@ export function renderTxHistoryByUseCaseHtml({
           <div style="display:flex;gap:0.32rem;flex-wrap:wrap;">
             <a href="/dex.html#blotter" class="slx-mini-btn sky" style="text-decoration:none;font-size:0.64rem;padding:0.13rem 0.44rem;">📈 All 16 DEXes Blotter ↗</a>
             <a href="/lexi-world-cup.html#blotter" class="slx-mini-btn" style="text-decoration:none;font-size:0.64rem;padding:0.13rem 0.44rem;">⚽ All Soccer Matches Blotter ↗</a>
-            <a href="/betting.html#blotter" class="slx-mini-btn" style="text-decoration:none;font-size:0.64rem;padding:0.13rem 0.44rem;">🎯 Event Exchange Blotter ↗</a>
             <a href="/weather-insurance.html#blotter" class="slx-mini-btn" style="text-decoration:none;font-size:0.64rem;padding:0.13rem 0.44rem;">⛈️ WeatherShield Blotter ↗</a>
           </div>
         </div>

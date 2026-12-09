@@ -1387,7 +1387,7 @@ export const USECASE_DESCRIPTIONS = {
     id: 'betting',
     icon: '🎯',
     title: 'Event Exchange — Peer-to-Peer PaperUSD (PUSD) Outcomes & Bonded BFT Oracle',
-    href: '/betting.html',
+    href: '/lexi-world-cup.html',
     tagline:
       'Discrete-Time MEV-Proof Peer-to-Peer Event Exchange where BOTH Support YES (Bids) and Counter NO (Asks) prefund 100% in PaperUSD (PUSD) on Placement, Close Positions Early, and Settle via a Mandatory Bonded M-of-N Event Oracle.',
     featurePills: [
