@@ -2573,7 +2573,7 @@ export async function deployNewSwarmMeshHfs({
   const { manifest } = await SlxHfsCache.hydrateWithManifest();
   const codeHash =
     manifest?.codeHashes?.swarm_mesh ||
-    '0x07cbdc0c15dc25975f426bcdf645bcbe6d5702fa78c73db39f9bdc3090c61df7';
+    '0xa11e6d0dc5e3abf4cdeb04154e77ca8bbc3858cd4c0583472b5ebdd97308945d';
   const reg = manifest?.hfsRegistry;
   if (!reg) {
     throw new Error('Missing hfsRegistry in manifest');
