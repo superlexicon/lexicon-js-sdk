@@ -1142,6 +1142,11 @@ export const SlxHfsCache = {
       fiatLedgerAddr: manifest?.institutional?.fiatLedger || cached.fiatLedgerAddr || '',
       shareLedgerAddr: manifest?.institutional?.shareLedger || cached.shareLedgerAddr || '',
       accountingLedgerAddr: manifest?.institutional?.accountingLedger || cached.accountingLedgerAddr || '',
+      sandboxFaucetAddr:
+        manifest?.sandboxFaucet ||
+        manifest?.institutional?.sandboxFaucet ||
+        cached.sandboxFaucetAddr ||
+        '',
       institutional: manifest?.institutional || null,
       codeHashes: manifest?.codeHashes || {},
     };

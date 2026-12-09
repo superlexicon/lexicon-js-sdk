@@ -49,6 +49,8 @@ import {
   packInboxPublicKeys,
   sealDiligenceEnvelope,
   buildAdminSealAad,
+  resolveSandboxFaucetAddress,
+  SandboxFaucetAbi,
 } from "./index.js";
 import {
   mountHfsRegistryDropdown,
@@ -730,7 +732,10 @@ export async function deployNewCorporateCharterHfs({
     gasLimit: 4_800_000n,
     lowerBoundHashHex: sSc.txHash,
   });
-  const hasIfrsAuto = Boolean(chAccounting && chIdentity && inst.keeperIdentity && inst.keeperPriv);
+  const chrSandboxFaucet = resolveSandboxFaucetAddress(manifest);
+  const hasIfrsAuto = Boolean(
+    chAccounting && chIdentity && inst.keeperIdentity && (inst.keeperPriv || chrSandboxFaucet)
+  );
   const hasConfAuto = Boolean(hasIfrsAuto && chConfLedger);
   const sTreas = hasIfrsAuto
     ? signOrderedTx({
@@ -1062,59 +1067,78 @@ export async function deployNewCorporateCharterHfs({
   ];
 
   if (hasIfrsAuto) {
-    const keeperEoa = computeAddress(inst.keeperPriv);
-    const regActionHash = await slxNodeRpc(rpcUrl, 'eth_call', [
-      {
-        to: inst.registry,
-        data: encodeSimpleAbi('hashRegisterIdentity(address)', [['address', newTreasuryIdentity]]),
-      },
-      'latest',
-    ]);
-    const kn = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [keeperEoa, 'latest']));
-    const kTargets = [inst.keeperIdentity, inst.registry, treasRegAuth, newTreasuryIdentity];
-    const k1 = signOrderedTx({
-      privateKey: inst.keeperPriv,
-      nonce: kn,
-      to: inst.keeperIdentity,
-      data: encodeSimpleAbi('initOracleAuth(address,address,address,address,bytes32,uint64)', [
+    if (inst.keeperPriv) {
+      const keeperEoa = computeAddress(inst.keeperPriv);
+      const regActionHash = await slxNodeRpc(rpcUrl, 'eth_call', [
+        {
+          to: inst.registry,
+          data: encodeSimpleAbi('hashRegisterIdentity(address)', [['address', newTreasuryIdentity]]),
+        },
+        'latest',
+      ]);
+      const kn = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [keeperEoa, 'latest']));
+      const kTargets = [inst.keeperIdentity, inst.registry, treasRegAuth, newTreasuryIdentity];
+      const k1 = signOrderedTx({
+        privateKey: inst.keeperPriv,
+        nonce: kn,
+        to: inst.keeperIdentity,
+        data: encodeSimpleAbi('initOracleAuth(address,address,address,address,bytes32,uint64)', [
+          ['address', treasRegAuth],
+          ['address', inst.registry],
+          ['address', inst.keeperIdentity],
+          ['address', inst.registry],
+          ['bytes32', regActionHash],
+          ['uint64', 100n],
+        ]),
+        gasLimit: 4_800_000n,
+        extraTargets: kTargets,
+      });
+      const k2 = signOrderedTx({
+        privateKey: inst.keeperPriv,
+        nonce: kn + 1n,
+        to: inst.keeperIdentity,
+        data: encodeSimpleAbi('approveAndFinalizeAuth(address)', [['address', treasRegAuth]]),
+        gasLimit: 4_800_000n,
+        extraTargets: kTargets,
+        lowerBoundHashHex: k1.txHash,
+      });
+      const regInner = encodeSimpleAbi('registerIdentity(address,address)', [
+        ['address', newTreasuryIdentity],
         ['address', treasRegAuth],
-        ['address', inst.registry],
-        ['address', inst.keeperIdentity],
-        ['address', inst.registry],
-        ['bytes32', regActionHash],
-        ['uint64', 100n],
-      ]),
-      gasLimit: 4_800_000n,
-      extraTargets: kTargets,
-    });
-    const k2 = signOrderedTx({
-      privateKey: inst.keeperPriv,
-      nonce: kn + 1n,
-      to: inst.keeperIdentity,
-      data: encodeSimpleAbi('approveAndFinalizeAuth(address)', [['address', treasRegAuth]]),
-      gasLimit: 4_800_000n,
-      extraTargets: kTargets,
-      lowerBoundHashHex: k1.txHash,
-    });
-    const regInner = encodeSimpleAbi('registerIdentity(address,address)', [
-      ['address', newTreasuryIdentity],
-      ['address', treasRegAuth],
-    ]);
-    const k3 = signOrderedTx({
-      privateKey: inst.keeperPriv,
-      nonce: kn + 2n,
-      to: inst.keeperIdentity,
-      data: encodeSimpleAbi('execute(address,bytes)', [
-        ['address', inst.registry],
-        ['bytes', hexToBytes(regInner)],
-      ]),
-      gasLimit: 5_200_000n,
-      extraTargets: kTargets,
-      lowerBoundHashHex: k2.txHash,
-    });
-    b2Hashes.push(await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [k1.raw]));
-    b2Hashes.push(await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [k2.raw]));
-    b2Hashes.push(await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [k3.raw]));
+      ]);
+      const k3 = signOrderedTx({
+        privateKey: inst.keeperPriv,
+        nonce: kn + 2n,
+        to: inst.keeperIdentity,
+        data: encodeSimpleAbi('execute(address,bytes)', [
+          ['address', inst.registry],
+          ['bytes', hexToBytes(regInner)],
+        ]),
+        gasLimit: 5_200_000n,
+        extraTargets: kTargets,
+        lowerBoundHashHex: k2.txHash,
+      });
+      b2Hashes.push(await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [k1.raw]));
+      b2Hashes.push(await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [k2.raw]));
+      b2Hashes.push(await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [k3.raw]));
+    } else if (chrSandboxFaucet) {
+      const b2Seal = signOrderedTx({
+        privateKey: myPriv,
+        nonce: n1 + 4n,
+        to: chrSandboxFaucet,
+        data: SandboxFaucetAbi.sealIdentity(newTreasuryIdentity, treasRegAuth),
+        gasLimit: 8_500_000n,
+        extraTargets: [
+          chrSandboxFaucet,
+          inst.keeperIdentity,
+          inst.registry,
+          treasRegAuth,
+          newTreasuryIdentity,
+        ].filter(Boolean),
+        lowerBoundHashHex: b2Sc.txHash,
+      });
+      b2Hashes.push(await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [b2Seal.raw]));
+    }
   }
 
   await waitReceipts(rpcUrl, b2Hashes);
@@ -1541,6 +1565,7 @@ export async function deployNewQuantumLotteryHfs({
   const fiatLedger = inst?.fiatLedger;
   const vrfBeacon = manifest?.quantumLottery?.vrfBeacon;
   const minVals = BigInt(manifest?.quantumLottery?.minValidators || 5);
+  const lotSandboxFaucet = resolveSandboxFaucetAddress(manifest);
   if (
     !lotteryCodeHash ||
     !idCodeHash ||
@@ -1549,7 +1574,7 @@ export async function deployNewQuantumLotteryHfs({
     !instReg ||
     !fiatLedger ||
     !vrfBeacon ||
-    !inst?.keeperPriv ||
+    (!inst?.keeperPriv && !lotSandboxFaucet) ||
     !inst?.keeperIdentity
   ) {
     throw new Error('Missing Quantum Lottery / Institutional manifest addresses');
@@ -1558,11 +1583,13 @@ export async function deployNewQuantumLotteryHfs({
   const idRec = await wallet.ensureIdentityWithPrompt({ rpcUrl, appName: 'Quantum 4D Jackpot' });
   const myEoa = wallet.keypair.address;
   const myPriv = wallet.keypair.privateKey;
-  const keeperEoa = computeAddress(inst.keeperPriv);
+  const keeperEoa = inst?.keeperPriv ? computeAddress(inst.keeperPriv) : '';
 
   if (onStatus) onStatus('Block 1/3: Instantiating Vault Identity, Auth & lottery.wasm on Subnet 1…');
   const n0 = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
-  const kn0 = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [keeperEoa, 'latest']));
+  const kn0 = keeperEoa
+    ? BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [keeperEoa, 'latest']))
+    : 0n;
   const txVaultDep = signOrderedTx({
     privateKey: myPriv,
     nonce: n0,
@@ -1578,13 +1605,22 @@ export async function deployNewQuantumLotteryHfs({
     gasLimit: 4_500_000n,
     lowerBoundHashHex: txVaultDep.txHash,
   });
-  const txAuthDep = signOrderedTx({
-    privateKey: inst.keeperPriv,
-    nonce: kn0,
-    to: null,
-    data: authCodeHash,
-    gasLimit: 4_500_000n,
-  });
+  const txAuthDep = keeperEoa
+    ? signOrderedTx({
+        privateKey: inst.keeperPriv,
+        nonce: kn0,
+        to: null,
+        data: authCodeHash,
+        gasLimit: 4_500_000n,
+      })
+    : signOrderedTx({
+        privateKey: myPriv,
+        nonce: n0 + 2n,
+        to: null,
+        data: authCodeHash,
+        gasLimit: 4_500_000n,
+        lowerBoundHashHex: txLotDep.txHash,
+      });
   const [rVault, rLot, rAuth] = await waitReceipts(rpcUrl, [
     await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [txVaultDep.raw]),
     await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [txLotDep.raw]),
@@ -1622,63 +1658,82 @@ export async function deployNewQuantumLotteryHfs({
     lowerBoundHashHex: txInitVault.txHash,
   });
 
-  const regActionHash = await slxNodeRpc(rpcUrl, 'eth_call', [
-    {
-      to: instReg,
-      data: encodeSimpleAbi('hashRegisterIdentity(address)', [['address', vaultAddr]]),
-    },
-    'latest',
-  ]);
-  const kn1 = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [keeperEoa, 'latest']));
-  const kTargets = [inst.keeperIdentity, instReg, regAuthAddr, vaultAddr];
-  const k1 = signOrderedTx({
-    privateKey: inst.keeperPriv,
-    nonce: kn1,
-    to: inst.keeperIdentity,
-    data: encodeSimpleAbi('initOracleAuth(address,address,address,address,bytes32,uint64)', [
+  if (keeperEoa) {
+    const regActionHash = await slxNodeRpc(rpcUrl, 'eth_call', [
+      {
+        to: instReg,
+        data: encodeSimpleAbi('hashRegisterIdentity(address)', [['address', vaultAddr]]),
+      },
+      'latest',
+    ]);
+    const kn1 = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [keeperEoa, 'latest']));
+    const kTargets = [inst.keeperIdentity, instReg, regAuthAddr, vaultAddr];
+    const k1 = signOrderedTx({
+      privateKey: inst.keeperPriv,
+      nonce: kn1,
+      to: inst.keeperIdentity,
+      data: encodeSimpleAbi('initOracleAuth(address,address,address,address,bytes32,uint64)', [
+        ['address', regAuthAddr],
+        ['address', instReg],
+        ['address', inst.keeperIdentity],
+        ['address', instReg],
+        ['bytes32', regActionHash],
+        ['uint64', 100n],
+      ]),
+      gasLimit: 4_800_000n,
+      extraTargets: kTargets,
+    });
+    const k2 = signOrderedTx({
+      privateKey: inst.keeperPriv,
+      nonce: kn1 + 1n,
+      to: inst.keeperIdentity,
+      data: encodeSimpleAbi('approveAndFinalizeAuth(address)', [['address', regAuthAddr]]),
+      gasLimit: 4_800_000n,
+      extraTargets: kTargets,
+      lowerBoundHashHex: k1.txHash,
+    });
+    const regInner = encodeSimpleAbi('registerIdentity(address,address)', [
+      ['address', vaultAddr],
       ['address', regAuthAddr],
-      ['address', instReg],
-      ['address', inst.keeperIdentity],
-      ['address', instReg],
-      ['bytes32', regActionHash],
-      ['uint64', 100n],
-    ]),
-    gasLimit: 4_800_000n,
-    extraTargets: kTargets,
-  });
-  const k2 = signOrderedTx({
-    privateKey: inst.keeperPriv,
-    nonce: kn1 + 1n,
-    to: inst.keeperIdentity,
-    data: encodeSimpleAbi('approveAndFinalizeAuth(address)', [['address', regAuthAddr]]),
-    gasLimit: 4_800_000n,
-    extraTargets: kTargets,
-    lowerBoundHashHex: k1.txHash,
-  });
-  const regInner = encodeSimpleAbi('registerIdentity(address,address)', [
-    ['address', vaultAddr],
-    ['address', regAuthAddr],
-  ]);
-  const k3 = signOrderedTx({
-    privateKey: inst.keeperPriv,
-    nonce: kn1 + 2n,
-    to: inst.keeperIdentity,
-    data: encodeSimpleAbi('execute(address,bytes)', [
-      ['address', instReg],
-      ['bytes', hexToBytes(regInner)],
-    ]),
-    gasLimit: 5_200_000n,
-    extraTargets: kTargets,
-    lowerBoundHashHex: k2.txHash,
-  });
+    ]);
+    const k3 = signOrderedTx({
+      privateKey: inst.keeperPriv,
+      nonce: kn1 + 2n,
+      to: inst.keeperIdentity,
+      data: encodeSimpleAbi('execute(address,bytes)', [
+        ['address', instReg],
+        ['bytes', hexToBytes(regInner)],
+      ]),
+      gasLimit: 5_200_000n,
+      extraTargets: kTargets,
+      lowerBoundHashHex: k2.txHash,
+    });
 
-  await waitReceipts(rpcUrl, [
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [txInitVault.raw]),
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [txDelVault.raw]),
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [k1.raw]),
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [k2.raw]),
-    await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [k3.raw]),
-  ]);
+    await waitReceipts(rpcUrl, [
+      await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [txInitVault.raw]),
+      await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [txDelVault.raw]),
+      await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [k1.raw]),
+      await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [k2.raw]),
+      await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [k3.raw]),
+    ]);
+  } else {
+    const txSealVault = signOrderedTx({
+      privateKey: myPriv,
+      nonce: n1 + 2n,
+      to: lotSandboxFaucet,
+      data: SandboxFaucetAbi.sealIdentity(vaultAddr, regAuthAddr),
+      gasLimit: 8_500_000n,
+      extraTargets: [lotSandboxFaucet, inst.keeperIdentity, instReg, regAuthAddr, vaultAddr].filter(
+        Boolean
+      ),
+      lowerBoundHashHex: txDelVault.txHash,
+    });
+    await waitReceipts(rpcUrl, [
+      await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [txInitVault.raw]),
+      await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [txDelVault.raw]),
+      await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [txSealVault.raw]),
+    ]);
+  }
 
   if (onStatus) onStatus(`Block 3/3: Initializing ${shortHex(lotteryAddr)} & registering in HfsRegistry…`);
   const n2 = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));

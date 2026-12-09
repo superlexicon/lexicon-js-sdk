@@ -2501,6 +2501,18 @@ export function createIdentityHoldingsTabController({
             if (!succeeded) {
               throw new Error(`Canonical PUSD faucet transfer reverted (${lastHash})`);
             }
+          } else if (typeof wallet.claimSandboxPusd === 'function') {
+            const dec = Math.max(0, Math.min(9, Number(state.canonicalPusdDecimals ?? 4)));
+            const atomicGrant = 25_000n * 10n ** BigInt(dec);
+            await wallet.claimSandboxPusd({
+              identityAddr: myId,
+              amountUnits: atomicGrant,
+              rpcUrl,
+              onStatus: (m) => {
+                setStatus(`⏳ ${m}`);
+                requestRender();
+              },
+            });
           } else if (state.pusdPoolAddr) {
             await sendIdentityExecTx(
               state.pusdPoolAddr,

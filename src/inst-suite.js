@@ -1633,6 +1633,7 @@ export class SlxInstSession {
         'keeperIdentity',
         'director2Identity',
         'firstResolutionAuth',
+        'sandboxFaucet',
       ]) {
         if (this.inst[k]) s.add(this.inst[k].toLowerCase());
       }
@@ -1954,41 +1955,83 @@ export class SlxInstSession {
   async requestFiatTopUp(amount = 25000, onStatus, symbolLabel = '') {
     const qSym = normalizePaperFiatSymbol(symbolLabel || this.activeHfsEntry?.meta?.quoteSymbol || 'PUSD');
     const myId = await this.ensureMyIdentity(onStatus);
-    await this.wallet.awaitRegistrySeal?.(myId, { rpcUrl: this.rpcUrl });
     const scale = await this.getLedgerUnitScale(this.inst.fiatLedger);
     const atomicAmount = BigInt(Math.round(Number(amount) * scale));
     if (onStatus) onStatus(`Crediting +${fmtNum(amount)} ${qSym} from Subnet 1 PaperUSD Reserve…`);
-    await this.sendRawSigned({
-      privateKey: this.inst.faucetPriv,
-      to: this.inst.faucetIdentity,
-      dataHex: encodeAbi('transferBankBalance(address,address,uint64)', [
-        ['address', this.inst.fiatLedger],
-        ['address', myId],
-        ['uint64', atomicAmount],
-      ]),
-      label: `faucetTopUp(+${amount} ${qSym})`,
-      contractLabel: `AssetLedger(${qSym})`,
-      extraTargets: [this.inst.faucetIdentity, this.inst.fiatLedger, myId, this.inst.registry].filter(Boolean),
-    });
+    if (this.inst.faucetPriv) {
+      await this.wallet.awaitRegistrySeal?.(myId, { rpcUrl: this.rpcUrl });
+      await this.sendRawSigned({
+        privateKey: this.inst.faucetPriv,
+        to: this.inst.faucetIdentity,
+        dataHex: encodeAbi('transferBankBalance(address,address,uint64)', [
+          ['address', this.inst.fiatLedger],
+          ['address', myId],
+          ['uint64', atomicAmount],
+        ]),
+        label: `faucetTopUp(+${amount} ${qSym})`,
+        contractLabel: `AssetLedger(${qSym})`,
+        extraTargets: [this.inst.faucetIdentity, this.inst.fiatLedger, myId, this.inst.registry].filter(Boolean),
+      });
+      return myId;
+    }
+
+    const canonPusd = String(
+      this.manifest?.canonicalPusdLedger || this.baseInst?.fiatLedger || ''
+    )
+      .trim()
+      .toLowerCase();
+    const targetFiat = String(this.inst.fiatLedger || '')
+      .trim()
+      .toLowerCase();
+    if (!canonPusd || targetFiat === canonPusd) {
+      await this.wallet.claimSandboxPusd({
+        identityAddr: myId,
+        amountUnits: atomicAmount,
+        rpcUrl: this.rpcUrl,
+        manifest: this.manifest,
+        onStatus,
+      });
+    } else {
+      await this.wallet.claimSandboxAsset({
+        assetLedger: targetFiat,
+        identityAddr: myId,
+        amountUnits: atomicAmount > 50_000n ? 10_000n : atomicAmount,
+        rpcUrl: this.rpcUrl,
+        manifest: this.manifest,
+        onStatus,
+      });
+    }
     return myId;
   }
 
   async requestShareGrant(amount = 10000, onStatus, symbolLabel = '') {
     const bSym = symbolLabel || this.activeHfsEntry?.meta?.baseSymbol || 'NVDAX-EQ';
     const myId = await this.ensureMyIdentity(onStatus);
-    await this.wallet.awaitRegistrySeal?.(myId, { rpcUrl: this.rpcUrl });
     if (onStatus) onStatus(`Transferring +${fmtNum(amount)} ${bSym} units from Subnet 1 Reserve…`);
-    await this.sendRawSigned({
-      privateKey: this.inst.faucetPriv,
-      to: this.inst.faucetIdentity,
-      dataHex: encodeAbi('transferBankBalance(address,address,uint64)', [
-        ['address', this.inst.shareLedger],
-        ['address', myId],
-        ['uint64', amount],
-      ]),
-      label: `grantAsset(+${amount} ${bSym})`,
-      contractLabel: `AssetLedger(${bSym})`,
-      extraTargets: [myId],
+    if (this.inst.faucetPriv) {
+      await this.wallet.awaitRegistrySeal?.(myId, { rpcUrl: this.rpcUrl });
+      await this.sendRawSigned({
+        privateKey: this.inst.faucetPriv,
+        to: this.inst.faucetIdentity,
+        dataHex: encodeAbi('transferBankBalance(address,address,uint64)', [
+          ['address', this.inst.shareLedger],
+          ['address', myId],
+          ['uint64', amount],
+        ]),
+        label: `grantAsset(+${amount} ${bSym})`,
+        contractLabel: `AssetLedger(${bSym})`,
+        extraTargets: [myId],
+      });
+      return myId;
+    }
+
+    await this.wallet.claimSandboxAsset({
+      assetLedger: this.inst.shareLedger,
+      identityAddr: myId,
+      amountUnits: BigInt(Math.max(1, Math.round(Number(amount)))),
+      rpcUrl: this.rpcUrl,
+      manifest: this.manifest,
+      onStatus,
     });
     return myId;
   }

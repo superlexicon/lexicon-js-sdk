@@ -353,6 +353,7 @@ const CODEHASH_KEY_TO_USE_CASE = Object.freeze({
   identity: 'identity-faucet',
   identity_registry: 'identity-faucet',
   authorization: 'identity-faucet',
+  sandbox_faucet: 'identity-faucet',
 });
 
 const HFS_TYPE_TO_USE_CASE = Object.freeze({
@@ -400,6 +401,9 @@ const KNOWN_SELECTOR_ACTIONS = (() => {
     ['claimPayout(bytes32)', 'Claimed Event Payout'],
     ['placeForecastOrder(uint64,uint8,uint8,uint64,uint64)', 'Placed World Cup Match Order'],
     ['claimPaperUsd()', 'Claimed PaperUSD Faucet Grant'],
+    ['claimPusd(address,uint64,address)', 'Universal PaperUSD Faucet Credit'],
+    ['claimAsset(address,address,uint64,address)', 'Demo Market Asset Faucet Grant'],
+    ['sealIdentity(address,address)', 'Sealed Identity in IdentityRegistry'],
     ['settleMyResolvedForecasts()', 'Settled World Cup Winnings'],
     ['transferBankBalance(address,address,uint64)', 'Universal PaperUSD Faucet Credit'],
     ['transferDirect(address,uint64)', 'Direct Ledger Transfer'],
@@ -621,6 +625,12 @@ export function buildAddressUseCaseMap({
   put(manifest?.haltfreeEcosystem?.contractAddr, 'haltfree-ecosystem', manifest?.haltfreeEcosystem?.label || 'Haltfree Ecosystem Lab', 22);
 
   // Identity, Faucet & Canonical PUSD (lower priority so specific protocol emitters win!)
+  put(
+    manifest?.sandboxFaucet || inst.sandboxFaucet || '0xf59ef9bb7a1346f8956dcb6e3371264926510e29',
+    'identity-faucet',
+    'PaperUSD Universal Faucet',
+    12
+  );
   put(inst.faucetIdentity, 'identity-faucet', 'PaperUSD Universal Faucet', 12);
   put(inst.registry, 'identity-faucet', 'Subnet 1 IdentityRegistry', 11);
   put(manifest?.identityHfsExtension, 'identity-faucet', 'Identity HFS Whitelist Extension', 11);

@@ -818,6 +818,156 @@ export async function readOnChainIdentityOwner(rpcUrl, identityAddr) {
   }
 }
 
+export const SUBNET1_SANDBOX_FAUCET_ADDRESS = '0xf59ef9bb7a1346f8956dcb6e3371264926510e29';
+export const SUBNET1_INST_REGISTRY_ADDRESS = '0xc3c478093771b8be813e03cae8c877fa2c063f53';
+export const SUBNET1_FORBIDDEN_SLX_COMMON_LEDGER = '0x05864958971908335cec49dc4352cf94a249b8ce';
+
+export const SandboxFaucetAbi = {
+  sealIdentity: (subject, freshAuthHfs = ZERO_ADDR) =>
+    encodeAbi('sealIdentity(address,address)', [
+      ['address', subject],
+      ['address', freshAuthHfs || ZERO_ADDR],
+    ]),
+  claimPusd: (recipient, requestedUnits = 250_000_000n, optionalSealAuthHfs = ZERO_ADDR) =>
+    encodeAbi('claimPusd(address,uint64,address)', [
+      ['address', recipient],
+      ['uint64', requestedUnits],
+      ['address', optionalSealAuthHfs || ZERO_ADDR],
+    ]),
+  claimAsset: (assetLedger, recipient, requestedUnits = 500n, optionalSealAuthHfs = ZERO_ADDR) =>
+    encodeAbi('claimAsset(address,address,uint64,address)', [
+      ['address', assetLedger],
+      ['address', recipient],
+      ['uint64', requestedUnits],
+      ['address', optionalSealAuthHfs || ZERO_ADDR],
+    ]),
+  config: () => bytesToHex(selectorBytes('config()')),
+};
+
+export function resolveSandboxFaucetAddress(manifest) {
+  const explicit = String(
+    manifest?.sandboxFaucet || manifest?.institutional?.sandboxFaucet || ''
+  )
+    .trim()
+    .toLowerCase();
+  if (/^0x[0-9a-f]{40}$/.test(explicit) && explicit !== ZERO_ADDR) {
+    return explicit;
+  }
+  const instReg = String(manifest?.institutional?.registry || '')
+    .trim()
+    .toLowerCase();
+  if (instReg === SUBNET1_INST_REGISTRY_ADDRESS) {
+    return SUBNET1_SANDBOX_FAUCET_ADDRESS;
+  }
+  return '';
+}
+
+export async function probeInstRegistrySealState(rpcUrl, registryAddr, subjectAddr) {
+  if (!registryAddr || /^0x0{40}$/i.test(registryAddr)) {
+    return { registryDeployed: false, sealed: true };
+  }
+  const target = subjectAddr && !/^0x0{40}$/i.test(subjectAddr) ? subjectAddr : ZERO_ADDR;
+  try {
+    const raw = await slxNodeRpc(rpcUrl, 'eth_call', [
+      { to: registryAddr, data: encodeAbi('isValidIdentity(address)', [['address', target]]) },
+      'latest',
+    ]);
+    return { registryDeployed: true, sealed: decodeUintWord(raw) === 1 };
+  } catch (err) {
+    const msg = String(err?.message || err || '');
+    if (/no account/i.test(msg)) {
+      return { registryDeployed: false, sealed: true };
+    }
+    throw err;
+  }
+}
+
+export async function isHfsAccountDeployedOnChain(rpcUrl, addr) {
+  if (!addr || !/^0x[0-9a-f]{40}$/i.test(addr) || /^0x0{40}$/i.test(addr)) return false;
+  try {
+    await slxNodeRpc(rpcUrl, 'eth_call', [{ to: addr, data: '0x00000000' }, 'latest']);
+    return true;
+  } catch (err) {
+    if (/no account/i.test(String(err?.message || err || ''))) return false;
+    if (err?.isJsonRpcError) return true;
+    return false;
+  }
+}
+
+export async function sealIdentityViaSandboxFaucet({
+  rpcUrl = getDefaultNodeWsUrl(),
+  manifest = null,
+  signerPrivateKey,
+  subjectIdentityAddr,
+  existingAuthAddr = '',
+} = {}) {
+  const low = String(subjectIdentityAddr || '').trim().toLowerCase();
+  if (!low || low === ZERO_ADDR || !signerPrivateKey) return false;
+  const [chainInfo, sovCtx] = await Promise.all([
+    slxResolveSubnetChainInfo(rpcUrl),
+    resolveSovereignRegistryContext(rpcUrl, manifest),
+  ]);
+  const resolvedManifest = sovCtx.manifest;
+  const inst = resolvedManifest?.institutional;
+  const authCodeHash = resolvedManifest?.codeHashes?.authorization;
+  const sandboxFaucetAddr = resolveSandboxFaucetAddress(resolvedManifest);
+  if (!inst?.registry || !sandboxFaucetAddr || !authCodeHash) return false;
+
+  const probe = await probeInstRegistrySealState(rpcUrl, inst.registry, low);
+  if (!probe.registryDeployed || probe.sealed) return true;
+
+  const signerEoa = computeAddress(signerPrivateKey).toLowerCase();
+  const ZERO_LB = '0x' + '00'.repeat(32);
+  let nonceCursor = BigInt(
+    await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [signerEoa, 'latest'])
+  );
+  let prevLb = ZERO_LB;
+  const cleanExistingAuth = String(existingAuthAddr || '').trim().toLowerCase();
+  const useExisting =
+    cleanExistingAuth && (await isHfsAccountDeployedOnChain(rpcUrl, cleanExistingAuth));
+
+  const txObjs = [];
+  let authAddr = cleanExistingAuth;
+  if (!useExisting) {
+    authAddr = computeCreateAddress(signerEoa, nonceCursor).toLowerCase();
+    const tCreate = signOrderedLexiconTx({
+      privateKey: signerPrivateKey,
+      nonce: nonceCursor,
+      to: null,
+      data: authCodeHash,
+      gasLimit: 4_000_000n,
+      chainId: chainInfo.u53ChainId,
+      extraTargets: [authAddr],
+      lowerBoundHashHex: prevLb,
+    });
+    txObjs.push(tCreate);
+    nonceCursor += 1n;
+    prevLb = tCreate.txHash;
+  }
+
+  const tSeal = signOrderedLexiconTx({
+    privateKey: signerPrivateKey,
+    nonce: nonceCursor,
+    to: sandboxFaucetAddr,
+    data: SandboxFaucetAbi.sealIdentity(low, authAddr),
+    gasLimit: 8_500_000n,
+    chainId: chainInfo.u53ChainId,
+    extraTargets: [sandboxFaucetAddr, inst.keeperIdentity, inst.registry, authAddr, low].filter(
+      Boolean
+    ),
+    lowerBoundHashHex: prevLb,
+  });
+  txObjs.push(tSeal);
+
+  const hashes = [];
+  for (const txObj of txObjs) {
+    hashes.push(await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [txObj.raw]));
+  }
+  await waitReceiptsChecked(rpcUrl, hashes, { timeoutMs: 32_000, fallbackPollMs: 240 });
+  const after = await probeInstRegistrySealState(rpcUrl, inst.registry, low);
+  return after.sealed;
+}
+
 /**
  * Checks on-chain whether an `Identity` HFS contract is actually deployed & initialized at `identityAddr`
  * via a single `owner()` `eth_call`. Distinguishes `reachable: false` (transient network failure) from
@@ -940,22 +1090,8 @@ export class SlxWalletManager {
     const authCodeHash = resolvedManifest?.codeHashes?.authorization;
     if (!inst?.registry) return true;
 
-    const regCode = await slxNodeRpc(rpcUrl, 'eth_getCode', [inst.registry, 'latest']).catch(
-      () => '0x'
-    );
-    if (!regCode || regCode === '0x' || regCode === '0x0' || regCode.length <= 4) {
-      return true;
-    }
-
-    const isSealedOnChain = async () => {
-      const raw = await slxNodeRpc(rpcUrl, 'eth_call', [
-        { to: inst.registry, data: encodeAbi('isValidIdentity(address)', [['address', low]]) },
-        'latest',
-      ]);
-      return decodeUintWord(raw) === 1;
-    };
-
-    if (await isSealedOnChain()) {
+    const probe = await probeInstRegistrySealState(rpcUrl, inst.registry, low);
+    if (!probe.registryDeployed || probe.sealed) {
       return true;
     }
 
@@ -971,7 +1107,9 @@ export class SlxWalletManager {
       return false;
     }
 
-    if (!inst.keeperPriv || !inst.keeperIdentity || !authCodeHash) {
+    const sandboxFaucetAddr = resolveSandboxFaucetAddress(resolvedManifest);
+    const hasKeeperCreds = Boolean(inst.keeperPriv && inst.keeperIdentity);
+    if ((!hasKeeperCreds && !sandboxFaucetAddr) || !authCodeHash) {
       return false;
     }
 
@@ -1017,26 +1155,42 @@ export class SlxWalletManager {
       const resolvedManifest = sovCtx.manifest;
       const inst = resolvedManifest?.institutional;
       const authCodeHash = resolvedManifest?.codeHashes?.authorization;
-      if (!inst?.registry || !inst?.keeperPriv || !inst?.keeperIdentity || !authCodeHash) {
+      const sandboxFaucetAddr = resolveSandboxFaucetAddress(resolvedManifest);
+      const hasKeeperCreds = Boolean(inst?.keeperPriv && inst?.keeperIdentity);
+      if (!inst?.registry || (!hasKeeperCreds && !sandboxFaucetAddr) || !authCodeHash) {
         return false;
       }
 
-      const regCode = await slxNodeRpc(rpcUrl, 'eth_getCode', [inst.registry, 'latest']).catch(
-        () => '0x'
-      );
-      if (!regCode || regCode === '0x' || regCode === '0x0' || regCode.length <= 4) {
+      const initialProbe = await probeInstRegistrySealState(rpcUrl, inst.registry, low);
+      if (!initialProbe.registryDeployed || initialProbe.sealed) {
         return true;
       }
 
       const checkSealed = async () => {
-        const raw = await slxNodeRpc(rpcUrl, 'eth_call', [
-          { to: inst.registry, data: encodeAbi('isValidIdentity(address)', [['address', low]]) },
-          'latest',
-        ]);
-        return decodeUintWord(raw) === 1;
+        const p = await probeInstRegistrySealState(rpcUrl, inst.registry, low);
+        return !p.registryDeployed || p.sealed;
       };
 
-      if (await checkSealed()) return true;
+      // Keyless on-chain SandboxFaucet sealer path (zero private keys in manifest)
+      if (!hasKeeperCreds && sandboxFaucetAddr) {
+        if (!this.keypair?.privateKey) return false;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            if (attempt > 0 && (await checkSealed())) return true;
+            const ok = await sealIdentityViaSandboxFaucet({
+              rpcUrl,
+              manifest: resolvedManifest,
+              signerPrivateKey: this.keypair.privateKey,
+              subjectIdentityAddr: low,
+              existingAuthAddr: attempt === 0 ? existingAuthAddr : '',
+            });
+            if (ok) return true;
+          } catch (_) {
+            if (await checkSealed().catch(() => false)) return true;
+          }
+        }
+        return await checkSealed().catch(() => false);
+      }
 
       const regActionHash = await slxNodeRpc(rpcUrl, 'eth_call', [
         {
@@ -1057,13 +1211,7 @@ export class SlxWalletManager {
           let useExistingAuth = false;
           const cleanExistingAuth = String(existingAuthAddr || '').toLowerCase();
           if (attempt === 0 && cleanExistingAuth) {
-            const authCode = await slxNodeRpc(rpcUrl, 'eth_getCode', [
-              cleanExistingAuth,
-              'latest',
-            ]).catch(() => '0x');
-            if (authCode && authCode !== '0x' && authCode !== '0x0' && authCode.length > 4) {
-              useExistingAuth = true;
-            }
+            useExistingAuth = await isHfsAccountDeployedOnChain(rpcUrl, cleanExistingAuth);
           }
 
           const txObjs = [];
@@ -1190,6 +1338,303 @@ export class SlxWalletManager {
 
     this._pendingRegistrySeals.set(sealKey, sealPromise);
     return sealPromise;
+  }
+
+  /**
+   * Keyless 1-block canonical PaperUSD (`PUSD`) faucet claim via the on-chain `SandboxFaucet` HFS.
+   * Signed strictly by the user's own browser session keypair (`this.keypair.privateKey`) — zero
+   * institutional private keys required! If the user's `Identity` HFS is not yet sealed in
+   * `inst.registry`, automatically pipelines `CREATE Authorization` + `SandboxFaucet.claimPusd`
+   * in the exact same block.
+   */
+  async claimSandboxPusd({
+    identityAddr = '',
+    amountUnits = 250_000_000n,
+    rpcUrl = getDefaultNodeWsUrl(),
+    manifest = null,
+    onStatus = null,
+  } = {}) {
+    if (!this.keypair?.privateKey) {
+      throw new Error('Wallet session keypair is not initialized.');
+    }
+    let targetId = String(identityAddr || '').trim().toLowerCase();
+    if (!targetId || targetId === ZERO_ADDR) {
+      const rec = await this.resolveVerifiedIdentity(rpcUrl);
+      targetId = String(rec?.identityAddr || '').trim().toLowerCase();
+    }
+    if (!targetId || targetId === ZERO_ADDR) {
+      throw new Error('No verified Identity HFS found to credit PaperUSD.');
+    }
+
+    const pendingSeal = this._pendingRegistrySeals.get(
+      `${normalizeSubnetScopeKey({ rpcUrl })}:${targetId}`
+    );
+    if (pendingSeal) {
+      await pendingSeal.catch(() => false);
+    }
+
+    const [chainInfo, sovCtx] = await Promise.all([
+      slxResolveSubnetChainInfo(rpcUrl),
+      resolveSovereignRegistryContext(rpcUrl, manifest),
+    ]);
+    const resolvedManifest = sovCtx.manifest;
+    const inst = resolvedManifest?.institutional;
+    const sandboxFaucetAddr = resolveSandboxFaucetAddress(resolvedManifest);
+    if (!sandboxFaucetAddr) {
+      throw new Error('On-chain SandboxFaucet HFS is not configured for this subnet.');
+    }
+
+    const fiatLedger = String(
+      resolvedManifest?.canonicalPusdLedger || inst?.fiatLedger || ''
+    )
+      .trim()
+      .toLowerCase();
+    const authCodeHash = resolvedManifest?.codeHashes?.authorization;
+    const probe = inst?.registry
+      ? await probeInstRegistrySealState(rpcUrl, inst.registry, targetId)
+      : { registryDeployed: false, sealed: true };
+    const needsAutoSeal = Boolean(probe.registryDeployed && !probe.sealed);
+    if (needsAutoSeal && !authCodeHash) {
+      throw new Error('Missing Authorization bytecode hash to seal Identity in IdentityRegistry.');
+    }
+
+    const MAX_PER_TX = 250_000_000n;
+    let remaining = BigInt(amountUnits ?? MAX_PER_TX);
+    if (remaining <= 0n) remaining = MAX_PER_TX;
+    const chunks = [];
+    while (remaining > 0n && chunks.length < 8) {
+      const step = remaining > MAX_PER_TX ? MAX_PER_TX : remaining;
+      chunks.push(step);
+      remaining -= step;
+    }
+
+    const myEoa = this.keypair.address;
+    const myPriv = this.keypair.privateKey;
+    const ZERO_LB = '0x' + '00'.repeat(32);
+    let nonceCursor = BigInt(
+      await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest'])
+    );
+    let prevLb = ZERO_LB;
+    const txObjs = [];
+    let sealAuthAddr = ZERO_ADDR;
+
+    if (needsAutoSeal) {
+      if (typeof onStatus === 'function') {
+        onStatus('Sealing Identity HFS & crediting PaperUSD from Subnet 1 SandboxFaucet…');
+      }
+      sealAuthAddr = computeCreateAddress(myEoa, nonceCursor).toLowerCase();
+      const tAuth = signOrderedLexiconTx({
+        privateKey: myPriv,
+        nonce: nonceCursor,
+        to: null,
+        data: authCodeHash,
+        gasLimit: 4_000_000n,
+        chainId: chainInfo.u53ChainId,
+        extraTargets: [sealAuthAddr],
+        lowerBoundHashHex: prevLb,
+      });
+      txObjs.push({ signed: tAuth, label: 'instantiate(Authorization)', dataHex: authCodeHash, to: '(instantiate Authorization)' });
+      nonceCursor += 1n;
+      prevLb = tAuth.txHash;
+    }
+
+    for (let i = 0; i < chunks.length; i++) {
+      const optAuth = i === 0 && needsAutoSeal ? sealAuthAddr : ZERO_ADDR;
+      const cd = SandboxFaucetAbi.claimPusd(targetId, chunks[i], optAuth);
+      const targets = [
+        sandboxFaucetAddr,
+        inst?.keeperIdentity,
+        inst?.faucetIdentity,
+        inst?.registry,
+        fiatLedger,
+        optAuth !== ZERO_ADDR ? optAuth : '',
+        targetId,
+      ].filter(Boolean);
+      const tClaim = signOrderedLexiconTx({
+        privateKey: myPriv,
+        nonce: nonceCursor,
+        to: sandboxFaucetAddr,
+        data: cd,
+        gasLimit: 8_500_000n,
+        chainId: chainInfo.u53ChainId,
+        extraTargets: targets,
+        lowerBoundHashHex: prevLb,
+      });
+      txObjs.push({
+        signed: tClaim,
+        label: `claimPusd(${chunks[i]})`,
+        dataHex: cd,
+        to: sandboxFaucetAddr,
+      });
+      nonceCursor += 1n;
+      prevLb = tClaim.txHash;
+    }
+
+    const txHashes = [];
+    for (const item of txObjs) {
+      const h = await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [item.signed.raw]);
+      txHashes.push(h);
+      this.recordExternalRpcTx({
+        txHash: h,
+        rawTx: item.signed.raw,
+        from: myEoa,
+        to: item.to,
+        contractLabel: 'SandboxFaucet',
+        fnLabel: item.label,
+        dataHex: item.dataHex,
+      });
+    }
+    await waitReceiptsChecked(rpcUrl, txHashes, { timeoutMs: 42_000, fallbackPollMs: 240 });
+    return { identityAddr: targetId, txHashes, sandboxFaucetAddr, fiatLedger };
+  }
+
+  /**
+   * Keyless 1-block `[SIM-BOT]` DEX demo asset claim via the on-chain `SandboxFaucet` HFS.
+   * Rejects sovereign `SLX-COMMON` equity on-chain and client-side.
+   */
+  async claimSandboxAsset({
+    assetLedger,
+    identityAddr = '',
+    amountUnits = 500n,
+    rpcUrl = getDefaultNodeWsUrl(),
+    manifest = null,
+    onStatus = null,
+  } = {}) {
+    if (!this.keypair?.privateKey) {
+      throw new Error('Wallet session keypair is not initialized.');
+    }
+    const cleanLedger = String(assetLedger || '').trim().toLowerCase();
+    if (!cleanLedger || cleanLedger === ZERO_ADDR) {
+      throw new Error('AssetLedger address is required for demo asset grant.');
+    }
+    if (cleanLedger === SUBNET1_FORBIDDEN_SLX_COMMON_LEDGER) {
+      throw new Error('Sovereign SLX-COMMON equity cannot be minted or granted from the demo faucet.');
+    }
+
+    let targetId = String(identityAddr || '').trim().toLowerCase();
+    if (!targetId || targetId === ZERO_ADDR) {
+      const rec = await this.resolveVerifiedIdentity(rpcUrl);
+      targetId = String(rec?.identityAddr || '').trim().toLowerCase();
+    }
+    if (!targetId || targetId === ZERO_ADDR) {
+      throw new Error('No verified Identity HFS found to receive demo asset grant.');
+    }
+
+    const pendingSeal = this._pendingRegistrySeals.get(
+      `${normalizeSubnetScopeKey({ rpcUrl })}:${targetId}`
+    );
+    if (pendingSeal) {
+      await pendingSeal.catch(() => false);
+    }
+
+    const [chainInfo, sovCtx] = await Promise.all([
+      slxResolveSubnetChainInfo(rpcUrl),
+      resolveSovereignRegistryContext(rpcUrl, manifest),
+    ]);
+    const resolvedManifest = sovCtx.manifest;
+    const inst = resolvedManifest?.institutional;
+    const sandboxFaucetAddr = resolveSandboxFaucetAddress(resolvedManifest);
+    if (!sandboxFaucetAddr) {
+      throw new Error('On-chain SandboxFaucet HFS is not configured for this subnet.');
+    }
+
+    const authCodeHash = resolvedManifest?.codeHashes?.authorization;
+    const probe = inst?.registry
+      ? await probeInstRegistrySealState(rpcUrl, inst.registry, targetId)
+      : { registryDeployed: false, sealed: true };
+    const needsAutoSeal = Boolean(probe.registryDeployed && !probe.sealed);
+    if (needsAutoSeal && !authCodeHash) {
+      throw new Error('Missing Authorization bytecode hash to seal Identity in IdentityRegistry.');
+    }
+
+    const MAX_ASSET_TX = 10_000n;
+    let remaining = BigInt(amountUnits ?? 500n);
+    if (remaining <= 0n) remaining = 500n;
+    const chunks = [];
+    while (remaining > 0n && chunks.length < 5) {
+      const step = remaining > MAX_ASSET_TX ? MAX_ASSET_TX : remaining;
+      chunks.push(step);
+      remaining -= step;
+    }
+
+    const myEoa = this.keypair.address;
+    const myPriv = this.keypair.privateKey;
+    const ZERO_LB = '0x' + '00'.repeat(32);
+    let nonceCursor = BigInt(
+      await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest'])
+    );
+    let prevLb = ZERO_LB;
+    const txObjs = [];
+    let sealAuthAddr = ZERO_ADDR;
+
+    if (needsAutoSeal) {
+      if (typeof onStatus === 'function') {
+        onStatus('Sealing Identity HFS & transferring demo asset units…');
+      }
+      sealAuthAddr = computeCreateAddress(myEoa, nonceCursor).toLowerCase();
+      const tAuth = signOrderedLexiconTx({
+        privateKey: myPriv,
+        nonce: nonceCursor,
+        to: null,
+        data: authCodeHash,
+        gasLimit: 4_000_000n,
+        chainId: chainInfo.u53ChainId,
+        extraTargets: [sealAuthAddr],
+        lowerBoundHashHex: prevLb,
+      });
+      txObjs.push({ signed: tAuth, label: 'instantiate(Authorization)', dataHex: authCodeHash, to: '(instantiate Authorization)' });
+      nonceCursor += 1n;
+      prevLb = tAuth.txHash;
+    }
+
+    for (let i = 0; i < chunks.length; i++) {
+      const optAuth = i === 0 && needsAutoSeal ? sealAuthAddr : ZERO_ADDR;
+      const cd = SandboxFaucetAbi.claimAsset(cleanLedger, targetId, chunks[i], optAuth);
+      const targets = [
+        sandboxFaucetAddr,
+        inst?.keeperIdentity,
+        inst?.faucetIdentity,
+        inst?.registry,
+        cleanLedger,
+        optAuth !== ZERO_ADDR ? optAuth : '',
+        targetId,
+      ].filter(Boolean);
+      const tClaim = signOrderedLexiconTx({
+        privateKey: myPriv,
+        nonce: nonceCursor,
+        to: sandboxFaucetAddr,
+        data: cd,
+        gasLimit: 8_500_000n,
+        chainId: chainInfo.u53ChainId,
+        extraTargets: targets,
+        lowerBoundHashHex: prevLb,
+      });
+      txObjs.push({
+        signed: tClaim,
+        label: `claimAsset(${chunks[i]})`,
+        dataHex: cd,
+        to: sandboxFaucetAddr,
+      });
+      nonceCursor += 1n;
+      prevLb = tClaim.txHash;
+    }
+
+    const txHashes = [];
+    for (const item of txObjs) {
+      const h = await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [item.signed.raw]);
+      txHashes.push(h);
+      this.recordExternalRpcTx({
+        txHash: h,
+        rawTx: item.signed.raw,
+        from: myEoa,
+        to: item.to,
+        contractLabel: 'SandboxFaucet',
+        fnLabel: item.label,
+        dataHex: item.dataHex,
+      });
+    }
+    await waitReceiptsChecked(rpcUrl, txHashes, { timeoutMs: 42_000, fallbackPollMs: 240 });
+    return { identityAddr: targetId, assetLedger: cleanLedger, txHashes, sandboxFaucetAddr };
   }
 
   _loadOrCreate() {
@@ -1761,14 +2206,17 @@ export class SlxWalletManager {
         .slice(0, 20) || 'user';
     const handle = `${slug}.${truncAddr4(myEoa)}`;
 
+    const sandboxFaucetAddr = resolveSandboxFaucetAddress(resolvedManifest);
     let canRegisterInst = Boolean(
-      inst?.registry && inst?.keeperPriv && inst?.keeperIdentity && authCodeHash
+      inst?.registry &&
+        ((inst?.keeperPriv && inst?.keeperIdentity) || sandboxFaucetAddr) &&
+        authCodeHash
     );
     if (canRegisterInst && chainInfo.chainUuid !== SUBNET1_KNOWN_CHAIN_UUID) {
-      const instCode = await slxNodeRpc(rpcUrl, 'eth_getCode', [inst.registry, 'latest']).catch(
-        () => '0x'
+      const probe = await probeInstRegistrySealState(rpcUrl, inst.registry, ZERO_ADDR).catch(
+        () => ({ registryDeployed: false })
       );
-      canRegisterInst = Boolean(instCode && instCode !== '0x' && instCode !== '0x0' && instCode.length > 4);
+      canRegisterInst = Boolean(probe.registryDeployed);
     }
 
     // 1. Fetch user's uncontended nonce on target subnet and precompute deterministic CREATE addresses!
@@ -1885,6 +2333,7 @@ export class SlxWalletManager {
     }
 
     const dynRegAuthAddr = canRegisterInst ? computeCreateAddress(myEoa, myNonce0 + nextNonceOffset) : '';
+    const inlineSandboxSeal = Boolean(canRegisterInst && !inst?.keeperPriv && sandboxFaucetAddr);
     if (canRegisterInst) {
       const authInstSigned = signOrderedLexiconTx({
         privateKey: myPriv,
@@ -1900,6 +2349,28 @@ export class SlxWalletManager {
       userRawTxs.push(authInstSigned.raw);
       prevUserTxHash = authInstSigned.txHash;
       nextNonceOffset += 1n;
+
+      if (inlineSandboxSeal) {
+        const sealInstSigned = signOrderedLexiconTx({
+          privateKey: myPriv,
+          nonce: myNonce0 + nextNonceOffset,
+          to: sandboxFaucetAddr,
+          data: SandboxFaucetAbi.sealIdentity(newIdAddr, dynRegAuthAddr),
+          gasLimit: 8_500_000n,
+          chainId: subnetChainId,
+          extraTargets: [
+            sandboxFaucetAddr,
+            inst?.keeperIdentity,
+            inst?.registry,
+            dynRegAuthAddr,
+            newIdAddr,
+          ].filter(Boolean),
+          lowerBoundHashHex: prevUserTxHash,
+        });
+        userRawTxs.push(sealInstSigned.raw);
+        prevUserTxHash = sealInstSigned.txHash;
+        nextNonceOffset += 1n;
+      }
     }
 
     let profileSealTxInfo = null;
@@ -1988,8 +2459,9 @@ export class SlxWalletManager {
         ? (userRcpts[regAuthCreateIdx]?.contractAddress || dynRegAuthAddr).toLowerCase()
         : '';
 
-    // 4. Launch non-blocking post-commit IdentityRegistry oracle seal (tracked & verified via `awaitRegistrySeal`).
-    if (canRegisterInst && confirmedRegAuth) {
+    // 4. Launch non-blocking post-commit IdentityRegistry oracle seal when using separate keeperPriv
+    // (when inlineSandboxSeal is active, the Identity was already sealed atomically in Block 1 above!).
+    if (canRegisterInst && confirmedRegAuth && !inlineSandboxSeal) {
       const sealPromise = this._sealIdentityInRegistryOnChain(confirmedAddr, {
         rpcUrl,
         manifest: resolvedManifest,
@@ -2350,14 +2822,17 @@ export class SlxWalletManager {
       await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [sessEoa, 'latest'])
     );
     const newIdAddr = computeCreateAddress(sessEoa, baseNonce).toLowerCase();
+    const pkSandboxFaucet = resolveSandboxFaucetAddress(resolvedManifest);
     let canRegisterInst = Boolean(
-      inst?.registry && inst?.keeperPriv && inst?.keeperIdentity && authCodeHash
+      inst?.registry &&
+        ((inst?.keeperPriv && inst?.keeperIdentity) || pkSandboxFaucet) &&
+        authCodeHash
     );
     if (canRegisterInst && chainInfo.chainUuid !== SUBNET1_KNOWN_CHAIN_UUID) {
-      const instCode = await slxNodeRpc(rpcUrl, 'eth_getCode', [inst.registry, 'latest']).catch(
-        () => '0x'
+      const probe = await probeInstRegistrySealState(rpcUrl, inst.registry, ZERO_ADDR).catch(
+        () => ({ registryDeployed: false })
       );
-      canRegisterInst = Boolean(instCode && instCode !== '0x' && instCode !== '0x0' && instCode.length > 4);
+      canRegisterInst = Boolean(probe.registryDeployed);
     }
 
     const slug =
@@ -2520,6 +2995,7 @@ export class SlxWalletManager {
     const dynPkAuthAddr = canRegisterInst
       ? computeCreateAddress(sessEoa, baseNonce + pkNonceOffset).toLowerCase()
       : '';
+    const inlinePkSandboxSeal = Boolean(canRegisterInst && !inst?.keeperPriv && pkSandboxFaucet);
     if (canRegisterInst) {
       const authInstSigned = signOrderedLexiconTx({
         privateKey: sessPriv,
@@ -2533,6 +3009,30 @@ export class SlxWalletManager {
       });
       pkAuthCreateIdx = rawTxs.length;
       rawTxs.push(authInstSigned.raw);
+      prevPkTxHash = authInstSigned.txHash;
+      pkNonceOffset += 1n;
+
+      if (inlinePkSandboxSeal) {
+        const pkSealSigned = signOrderedLexiconTx({
+          privateKey: sessPriv,
+          nonce: baseNonce + pkNonceOffset,
+          to: pkSandboxFaucet,
+          data: SandboxFaucetAbi.sealIdentity(newIdAddr, dynPkAuthAddr),
+          gasLimit: 8_500_000n,
+          chainId: subnetChainId,
+          extraTargets: [
+            pkSandboxFaucet,
+            inst?.keeperIdentity,
+            inst?.registry,
+            dynPkAuthAddr,
+            newIdAddr,
+          ].filter(Boolean),
+          lowerBoundHashHex: prevPkTxHash,
+        });
+        rawTxs.push(pkSealSigned.raw);
+        prevPkTxHash = pkSealSigned.txHash;
+        pkNonceOffset += 1n;
+      }
     }
 
     emitStatus(`Broadcasting Passkey Identity "${nickname}" (${shortHex(newIdAddr)})…`, {
@@ -2563,7 +3063,7 @@ export class SlxWalletManager {
       this.importPrivateKey(sessPriv);
     }
 
-    if (canRegisterInst && confirmedRegAuth) {
+    if (canRegisterInst && confirmedRegAuth && !inlinePkSandboxSeal) {
       const sealPromise = this._sealIdentityInRegistryOnChain(confirmedAddr, {
         rpcUrl,
         manifest: resolvedManifest,
@@ -2877,7 +3377,7 @@ export class SlxWalletManager {
     if (
       chainInfo.chainUuid === SUBNET1_KNOWN_CHAIN_UUID &&
       resolvedManifest?.institutional?.registry &&
-      resolvedManifest?.institutional?.keeperPriv
+      (resolvedManifest?.institutional?.keeperPriv || resolveSandboxFaucetAddress(resolvedManifest))
     ) {
       this._sealIdentityInRegistryOnChain(targetIdAddr, {
         rpcUrl,

@@ -37,6 +37,8 @@ import {
   encodeHfsTypeId,
   fetchRegisteredHfsByType,
   HfsRegistryAbi,
+  resolveSandboxFaucetAddress,
+  sealIdentityViaSandboxFaucet,
 } from './identity.js';
 
 export const HFS_TYPE_CROWDFUNDING = 'CROWDFUNDING';
@@ -989,6 +991,27 @@ export async function claimCrowdfundingDemoPusd({
     return { bankLedger: targetLedger, symbol: 'PUSD', grantedUsd: 2500 };
   }
 
+  const sandboxFaucetAddr = resolveSandboxFaucetAddress(resolvedManifest);
+  const canonPusd = String(resolvedManifest?.canonicalPusdLedger || inst.fiatLedger || '').toLowerCase();
+  if (
+    sandboxFaucetAddr &&
+    typeof wallet?.claimSandboxPusd === 'function' &&
+    (!canonPusd || targetLedger === canonPusd)
+  ) {
+    if (onStatus) onStatus('Crediting +$2,500 Demo PUSD from Subnet 1 SandboxFaucet…');
+    const decHex = await safeCall(rpcUrl, targetLedger, encodeAbi('decimals()'));
+    const dec = Math.min(9, Math.max(0, decodeUintWord(decHex) || 4));
+    const amtUnits = 2_500n * 10n ** BigInt(dec);
+    await wallet.claimSandboxPusd({
+      identityAddr: myId,
+      amountUnits: amtUnits,
+      rpcUrl,
+      manifest: resolvedManifest,
+      onStatus,
+    });
+    return { bankLedger: targetLedger, symbol: 'PUSD', grantedUsd: 2500 };
+  }
+
   if (faucetHfs && faucetHfs !== ZERO_ADDR) {
     if (onStatus) onStatus('Minting +$2,500 Demo PUSD to your Identity HFS…');
     const claimInner = CrowdfundingAbi.claimSandboxPusd(targetLedger);
@@ -1671,11 +1694,12 @@ export async function ensureEscrowIdentityRegistered({
   rpcUrl = getDefaultNodeWsUrl(),
   manifest = null,
   escrowIdentityAddr,
+  signerPrivateKey = '',
 }) {
   const resolvedManifest = manifest || (await SlxHfsCache.hydrateWithManifest()).manifest;
   const inst = resolvedManifest?.institutional;
   const authHash = resolvedManifest?.codeHashes?.authorization;
-  if (!inst?.keeperPriv || !inst?.keeperIdentity || !inst?.registry || !authHash) return false;
+  if (!inst?.registry || !authHash) return false;
 
   const validHex = await safeCall(
     rpcUrl,
@@ -1683,6 +1707,19 @@ export async function ensureEscrowIdentityRegistered({
     encodeAbi('isValidIdentity(address)', [['address', escrowIdentityAddr]])
   );
   if (decodeUintWord(validHex) === 1) return true;
+
+  if (!inst.keeperPriv || !inst.keeperIdentity) {
+    const sandboxFaucetAddr = resolveSandboxFaucetAddress(resolvedManifest);
+    if (sandboxFaucetAddr && signerPrivateKey) {
+      return sealIdentityViaSandboxFaucet({
+        rpcUrl,
+        manifest: resolvedManifest,
+        signerPrivateKey,
+        subjectIdentityAddr: escrowIdentityAddr,
+      });
+    }
+    return false;
+  }
 
   const keeperEoa = computeAddress(inst.keeperPriv).toLowerCase();
   const [rAuth] = await sendOrderedAccountBatch({
@@ -1754,13 +1791,14 @@ export async function ensureEscrowIdentityRegistered({
 async function ensureCitizenIdentitySealed(wallet, myId, rpcUrl, manifest) {
   if (wallet && typeof wallet.awaitRegistrySeal === 'function') {
     try {
-      await wallet.awaitRegistrySeal(myId, { rpcUrl });
+      await wallet.awaitRegistrySeal(myId, { rpcUrl, manifest });
     } catch (_) {}
   }
   await ensureEscrowIdentityRegistered({
     rpcUrl,
     manifest,
     escrowIdentityAddr: myId,
+    signerPrivateKey: wallet?.keypair?.privateKey || '',
   });
 }
 
@@ -1853,6 +1891,7 @@ export async function deployAndLaunchCrowdfundingCampaign({
     rpcUrl,
     manifest: resolvedManifest,
     escrowIdentityAddr: newEscrowAddr,
+    signerPrivateKey: wallet?.keypair?.privateKey || '',
   });
 
   const [supportsViaAcc, charterRegistry] = await Promise.all([
@@ -2193,6 +2232,7 @@ export async function createCrowdfundingDraft({
     rpcUrl,
     manifest: resolvedManifest,
     escrowIdentityAddr: newEscrowAddr,
+    signerPrivateKey: wallet?.keypair?.privateKey || '',
   });
 
   const [supportsViaAcc, charterRegistry, bankMeta] = await Promise.all([
@@ -2988,6 +3028,7 @@ export async function incorporateCanonicalPusdCompany({
     rpcUrl,
     manifest: resolvedManifest,
     escrowIdentityAddr: newTreasuryIdentity,
+    signerPrivateKey: wallet?.keypair?.privateKey || '',
   });
 
   const u16BE = (n) => new Uint8Array([(n >> 8) & 0xff, n & 0xff]);
