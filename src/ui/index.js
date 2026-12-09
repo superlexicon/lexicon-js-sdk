@@ -168,6 +168,10 @@ const FALLBACK_CSS = `
 .slx-tab-btn{padding:.46rem .62rem;border-radius:.55rem .55rem 0 0;border:1px solid transparent;border-bottom:none;background:transparent;color:#94a3b8;font-family:monospace;font-size:.7rem;font-weight:700;cursor:pointer;flex-shrink:0}
 .slx-tab-btn.active{background:#0b1222;border-color:rgba(56,189,248,.45);color:#7dd3fc}
 .slx-modal-body{padding:1rem 1.15rem 1.2rem;display:flex;flex-direction:column;gap:.9rem;font-size:.78rem}
+.slx-modal-card.slx-persona-inline-card{max-width:1120px!important;max-height:none!important;overflow:visible!important;margin:0 auto;border:1.5px solid rgba(56,189,248,.42)!important;border-radius:1rem!important;box-shadow:0 20px 52px rgba(2,6,23,.55)}
+.slx-persona-inline-card .slx-modal-header{position:static;border-radius:.92rem .92rem 0 0;padding:1.05rem 1.3rem}
+.slx-persona-inline-card .slx-modal-tabs{padding:.7rem 1.3rem 0}
+.slx-persona-inline-card .slx-modal-body{padding:1.15rem 1.3rem 1.35rem}
 .slx-panel-box{background:#0f192d;border:1px solid rgba(100,116,139,.38);border-radius:.75rem;padding:.85rem;display:flex;flex-direction:column;gap:.55rem}
 .slx-kv-row{display:flex;flex-direction:column;gap:.2rem}
 .slx-kv-label{font-family:monospace;font-size:.67rem;font-weight:700;text-transform:uppercase;color:#94a3b8}
@@ -954,13 +958,17 @@ registerIdentityPromptHandler(openIdentityCreateModal);
 export function mountSlxWalletHeader({
   wallet,
   mountContainer = null,
+  inlineMountContainer = null,
+  initialTab = 'wallet',
+  onTabChange = null,
   appTitle = 'SuperLexicon HFS App',
   onWalletSwitch = null,
   hideHeaderPill = false,
   onStateUpdate = null,
 }) {
   if (!wallet || typeof document === 'undefined') return null;
-  if (!hideHeaderPill && !mountContainer) return null;
+  const isInline = Boolean(inlineMountContainer);
+  if (!isInline && !hideHeaderPill && !mountContainer) return null;
   if (typeof window !== 'undefined' && wallet) {
     window.__SLX_WALLET__ = wallet;
   }
@@ -988,7 +996,7 @@ export function mountSlxWalletHeader({
 
   const wrap = document.createElement('div');
   wrap.className = 'slx-wallet-pill-group';
-  if (!hideHeaderPill) {
+  if (!isInline && !hideHeaderPill) {
     wrap.innerHTML = `
       <button type="button" class="slx-wallet-btn ${hasDeployedIdentity() ? '' : 'spectator'}" id="slxWalletOpenBtn" title="Inspect On-Chain Identity, Nickname & secp256k1 Keypair">
         <span class="slx-wallet-dot ${hasDeployedIdentity() ? '' : 'spectator'}" id="slxWalletDot"></span>
@@ -999,15 +1007,20 @@ export function mountSlxWalletHeader({
     mountContainer.prepend(wrap);
   }
 
-  let modal = document.getElementById('slxWalletModalBackdrop');
-  if (!modal) {
-    modal = document.createElement('div');
-    modal.id = 'slxWalletModalBackdrop';
-    modal.className = 'slx-modal-backdrop';
-    document.body.appendChild(modal);
+  let modal = null;
+  if (!isInline) {
+    modal = document.getElementById('slxWalletModalBackdrop');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'slxWalletModalBackdrop';
+      modal.className = 'slx-modal-backdrop';
+      document.body.appendChild(modal);
+    }
   }
+  const hostRoot = isInline ? inlineMountContainer : modal;
 
-  let activeTab = 'wallet';
+  const VALID_TABS = new Set(['wallet', 'holdings', 'security', 'whitelist', 'txs']);
+  let activeTab = VALID_TABS.has(initialTab) ? initialTab : 'wallet';
   let privRevealed = false;
   let statusBanner = '';
   let walletAssocItems = [];
@@ -1032,8 +1045,9 @@ export function mountSlxWalletHeader({
     },
     requestRender: () => renderModal(),
     onSwitchTab: (nextTab) => {
-      activeTab = nextTab;
+      activeTab = VALID_TABS.has(nextTab) ? nextTab : 'wallet';
       statusBanner = '';
+      onTabChange?.(activeTab);
       renderModal();
       if (activeTab === 'whitelist') refreshWalletAssocList();
       else if (activeTab === 'security') securityCtrl.refresh();
@@ -1087,7 +1101,7 @@ export function mountSlxWalletHeader({
         : holdingsCtrl.state.txSummary?.totalCount || 0
       : totalUnifiedTxCount;
 
-    if (!modal.classList.contains('is-open')) return;
+    if (!isInline && !modal.classList.contains('is-open')) return;
 
     const wlValid = walletAssocItems.filter((x) => x.status === HFS_ASSOC_STATUS.WHITELISTED);
     const wlSpam = walletAssocItems.filter(
@@ -1098,8 +1112,8 @@ export function mountSlxWalletHeader({
       holdingsCtrl.state.equityHoldings.filter((x) => x.hasAssociation).length +
       holdingsCtrl.state.protocolHoldings.filter((x) => x.hasActive).length;
 
-    modal.innerHTML = `
-      <div class="slx-modal-card" onclick="event.stopPropagation()">
+    hostRoot.innerHTML = `
+      <div class="slx-modal-card${isInline ? ' slx-persona-inline-card' : ''}" ${isInline ? '' : 'onclick="event.stopPropagation()"'}>
         <div class="slx-modal-header">
           <div>
             <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
@@ -1110,7 +1124,14 @@ export function mountSlxWalletHeader({
               ${escapeHtmlText(appTitle)} — Sovereign Identity HFS across Fiat/PaperUSD Ledgers, Equity, DEX &amp; Protocols (<code>${cachedRpc}</code>).
             </div>
           </div>
-          <button type="button" class="slx-mini-btn" id="slxModalCloseBtn">✕ Close</button>
+          ${
+            isInline
+              ? `<button type="button" class="slx-mini-btn" id="slxPersonaSyncBtn">↻ Sync On-Chain</button>`
+              : `<div style="display:inline-flex;align-items:center;gap:0.4rem;flex-shrink:0;">
+                   <a href="/persona.html" class="slx-mini-btn" style="text-decoration:none;" title="Open full-page Persona Identity &amp; Wallet app">↗ Persona App</a>
+                   <button type="button" class="slx-mini-btn" id="slxModalCloseBtn">✕ Close</button>
+                 </div>`
+          }
         </div>
 
         <div class="slx-modal-tabs">
@@ -1354,13 +1375,32 @@ export function mountSlxWalletHeader({
       </div>
     `;
 
-    modal.querySelector('#slxModalCloseBtn')?.addEventListener('click', () => {
-      modal.classList.remove('is-open');
+    hostRoot.querySelector('#slxModalCloseBtn')?.addEventListener('click', () => {
+      modal?.classList.remove('is-open');
     });
-    modal.querySelectorAll('[data-slx-tab]').forEach((btn) => {
+    hostRoot.querySelector('#slxPersonaSyncBtn')?.addEventListener('click', async (ev) => {
+      const btn = ev.currentTarget;
+      btn.disabled = true;
+      btn.textContent = '⏳ Syncing…';
+      try {
+        await wallet.resolveVerifiedIdentity?.(cachedRpc, { force: true }).catch(() => null);
+        await Promise.allSettled([
+          holdingsCtrl.refresh({ force: true }),
+          securityCtrl.refresh(),
+          refreshWalletAssocList(),
+        ]);
+        statusBanner = '✓ Synchronized Identity HFS, holdings, passkeys & subroutine whitelist.';
+      } catch (err) {
+        statusBanner = `⚠ ${err.message || err}`;
+      }
+      renderModal();
+    });
+    hostRoot.querySelectorAll('[data-slx-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        activeTab = btn.getAttribute('data-slx-tab');
+        const nextT = btn.getAttribute('data-slx-tab');
+        activeTab = VALID_TABS.has(nextT) ? nextT : 'wallet';
         statusBanner = '';
+        onTabChange?.(activeTab);
         renderModal();
         if (activeTab === 'whitelist') {
           refreshWalletAssocList();
@@ -1372,18 +1412,18 @@ export function mountSlxWalletHeader({
       });
     });
     if (activeTab === 'security') {
-      securityCtrl.wireEvents(modal);
+      securityCtrl.wireEvents(hostRoot);
     }
     if (activeTab === 'holdings' || activeTab === 'wallet' || activeTab === 'txs') {
-      holdingsCtrl.wireEvents(modal);
+      holdingsCtrl.wireEvents(hostRoot);
     }
-    modal.querySelector('#slxBtnRefreshWlModal')?.addEventListener('click', () => {
+    hostRoot.querySelector('#slxBtnRefreshWlModal')?.addEventListener('click', () => {
       refreshWalletAssocList();
     });
     const submitWlModalAdd = async (targetStatus) => {
-      const addrInp = modal.querySelector('#slxWlAddAddr');
-      const typeSel = modal.querySelector('#slxWlAddType');
-      const lblInp = modal.querySelector('#slxWlAddLabel');
+      const addrInp = hostRoot.querySelector('#slxWlAddAddr');
+      const typeSel = hostRoot.querySelector('#slxWlAddType');
+      const lblInp = hostRoot.querySelector('#slxWlAddLabel');
       const hfsAddr = String(addrInp?.value || '').trim();
       const tName = String(typeSel?.value || '');
       const lbl = String(lblInp?.value || '').trim();
@@ -1407,13 +1447,13 @@ export function mountSlxWalletHeader({
         renderModal();
       }
     };
-    modal.querySelector('#slxBtnAddWhitelist')?.addEventListener('click', () => {
+    hostRoot.querySelector('#slxBtnAddWhitelist')?.addEventListener('click', () => {
       submitWlModalAdd(HFS_ASSOC_STATUS.WHITELISTED);
     });
-    modal.querySelector('#slxBtnAddSpam')?.addEventListener('click', () => {
+    hostRoot.querySelector('#slxBtnAddSpam')?.addEventListener('click', () => {
       submitWlModalAdd(HFS_ASSOC_STATUS.SPAM);
     });
-    modal.querySelectorAll('[data-wl-set-status]').forEach((btn) => {
+    hostRoot.querySelectorAll('[data-wl-set-status]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const nextSt = Number(btn.getAttribute('data-wl-set-status'));
         const hfsAddr = btn.getAttribute('data-wl-addr');
@@ -1440,7 +1480,7 @@ export function mountSlxWalletHeader({
         }
       });
     });
-    modal.querySelectorAll('[data-copy]').forEach((btn) => {
+    hostRoot.querySelectorAll('[data-copy]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const val = btn.getAttribute('data-copy');
         navigator.clipboard?.writeText(val);
@@ -1448,33 +1488,33 @@ export function mountSlxWalletHeader({
         renderModal();
       });
     });
-    modal.querySelectorAll('[data-verify-tx]').forEach((link) => {
+    hostRoot.querySelectorAll('[data-verify-tx]').forEach((link) => {
       link.addEventListener('click', (ev) => {
         const txHash = link.getAttribute('data-verify-tx');
         const path = window.location?.pathname || '';
         if (path === '/' || path.endsWith('/index.html')) {
           ev.preventDefault();
-          modal.classList.remove('is-open');
+          modal?.classList.remove('is-open');
           if (typeof window.goToSlide === 'function') window.goToSlide(3);
           window.dispatchEvent(new CustomEvent('slx:inspect-tx', { detail: { txHash } }));
         }
       });
     });
-    modal.querySelector('#slxEditSameAsBillChk')?.addEventListener('change', (ev) => {
+    hostRoot.querySelector('#slxEditSameAsBillChk')?.addEventListener('change', (ev) => {
       const chk = ev.currentTarget;
-      const billInp = modal.querySelector('#slxEditBillingInput');
-      const shipInp = modal.querySelector('#slxEditShippingInput');
+      const billInp = hostRoot.querySelector('#slxEditBillingInput');
+      const shipInp = hostRoot.querySelector('#slxEditShippingInput');
       if (chk.checked && billInp && shipInp) {
         shipInp.value = billInp.value;
       }
     });
-    modal.querySelector('#slxBtnSaveNick')?.addEventListener('click', async (ev) => {
+    hostRoot.querySelector('#slxBtnSaveNick')?.addEventListener('click', async (ev) => {
       const btn = ev.currentTarget;
-      const inp = modal.querySelector('#slxEditNickInput');
-      const fnInp = modal.querySelector('#slxEditFullNameInput');
-      const billInp = modal.querySelector('#slxEditBillingInput');
-      const shipInp = modal.querySelector('#slxEditShippingInput');
-      const sameChk = modal.querySelector('#slxEditSameAsBillChk');
+      const inp = hostRoot.querySelector('#slxEditNickInput');
+      const fnInp = hostRoot.querySelector('#slxEditFullNameInput');
+      const billInp = hostRoot.querySelector('#slxEditBillingInput');
+      const shipInp = hostRoot.querySelector('#slxEditShippingInput');
+      const sameChk = hostRoot.querySelector('#slxEditSameAsBillChk');
       const nextNick = String(inp?.value || '').trim();
       if (!nextNick) return;
       const nextFullName = String(fnInp?.value || '').trim();
@@ -1501,21 +1541,25 @@ export function mountSlxWalletHeader({
       }
       renderModal();
     });
-    modal.querySelector('#slxBtnCreateIdModal')?.addEventListener('click', async () => {
-      modal.classList.remove('is-open');
+    hostRoot.querySelector('#slxBtnCreateIdModal')?.addEventListener('click', async () => {
+      modal?.classList.remove('is-open');
       try {
         await wallet.ensureIdentityWithPrompt({ rpcUrl: cachedRpc, appName: appTitle });
         if (onWalletSwitch) await onWalletSwitch(wallet.keypair);
       } catch (_) {}
       renderModal();
     });
-    modal.querySelector('#slxBtnGenNew')?.addEventListener('click', async () => {
+    hostRoot.querySelector('#slxBtnGenNew')?.addEventListener('click', async () => {
       const next = wallet.generateNewKeypair();
-      modal.classList.remove('is-open');
+      modal?.classList.remove('is-open');
       if (onWalletSwitch) await onWalletSwitch(next);
+      if (isInline) {
+        holdingsCtrl.refresh({ force: true });
+        renderModal();
+      }
     });
-    modal.querySelector('#slxBtnImportKey')?.addEventListener('click', async () => {
-      const inp = modal.querySelector('#slxImportPrivInput');
+    hostRoot.querySelector('#slxBtnImportKey')?.addEventListener('click', async () => {
+      const inp = hostRoot.querySelector('#slxImportPrivInput');
       try {
         const imported = wallet.importPrivateKey(inp?.value || '');
         const verified = await wallet.resolveVerifiedIdentity?.(cachedRpc, { force: true }).catch(() => null);
@@ -1532,12 +1576,17 @@ export function mountSlxWalletHeader({
     });
   }
 
-  modal.onclick = () => modal.classList.remove('is-open');
+  if (!isInline && modal) {
+    modal.onclick = () => modal.classList.remove('is-open');
+  }
 
-  function openModal(initialTab = 'wallet') {
-    activeTab = initialTab || 'wallet';
+  function setTab(nextTab = 'wallet') {
+    activeTab = VALID_TABS.has(nextTab) ? nextTab : 'wallet';
     statusBanner = '';
-    modal.classList.add('is-open');
+    onTabChange?.(activeTab);
+    if (!isInline && modal) {
+      modal.classList.add('is-open');
+    }
     renderModal();
     if (activeTab === 'whitelist') {
       refreshWalletAssocList();
@@ -1555,6 +1604,10 @@ export function mountSlxWalletHeader({
     holdingsCtrl.refresh({ force: true });
   }
 
+  function openModal(tab = 'wallet') {
+    setTab(tab);
+  }
+
   wrap.querySelector('#slxWalletOpenBtn')?.addEventListener('click', () => {
     openModal('wallet');
   });
@@ -1562,6 +1615,12 @@ export function mountSlxWalletHeader({
   wallet.onChange(() => {
     renderModal();
   });
+
+  if (isInline) {
+    renderModal();
+    if (activeTab === 'whitelist') refreshWalletAssocList();
+    else if (activeTab === 'security') securityCtrl.refresh();
+  }
 
   // Proactively verify cached Identity HFS & hydrate holdings on mount!
   Promise.resolve()
@@ -1572,11 +1631,43 @@ export function mountSlxWalletHeader({
     })
     .then(() => {
       onStateUpdate?.(getAccountState());
-      return holdingsCtrl.refresh({ force: false });
+      renderModal();
+      if (isInline) {
+        refreshWalletAssocList();
+        securityCtrl.refresh();
+      }
+      return holdingsCtrl.refresh({ force: isInline });
     })
     .catch(() => {});
 
-  return { refresh: renderModal, openModal, getAccountState };
+  return {
+    refresh: renderModal,
+    openModal,
+    setTab,
+    getActiveTab: () => activeTab,
+    getAccountState,
+  };
+}
+
+export function mountSlxPersonaWorkspace({
+  wallet,
+  mountContainer,
+  initialTab = 'wallet',
+  onTabChange = null,
+  appTitle = 'Persona — Sovereign Identity & Wallet',
+  onWalletSwitch = null,
+  onStateUpdate = null,
+}) {
+  return mountSlxWalletHeader({
+    wallet,
+    inlineMountContainer: mountContainer,
+    hideHeaderPill: true,
+    initialTab,
+    onTabChange,
+    appTitle,
+    onWalletSwitch,
+    onStateUpdate,
+  });
 }
 
 var _registeredDeployers;
@@ -3983,6 +4074,15 @@ export const SLX_PLATFORM_APPS = [
     group: 'Institutional & Social HFS',
   },
   {
+    id: 'persona',
+    icon: '🪪',
+    label: 'Persona — Identity & Wallet',
+    shortLabel: 'Persona',
+    sub: 'Sovereign Identity HFS, Passkeys, Holdings & Recovery',
+    href: '/persona.html',
+    group: 'Institutional & Social HFS',
+  },
+  {
     id: 'charter',
     icon: '🏛️',
     label: 'CorporateCharter',
@@ -4892,6 +4992,10 @@ export function mountSlxUnifiedHeader({
 
     refs.walletOpenBtn?.addEventListener('click', () => {
       closeHamburgerMenu();
+      if (canonicalActiveId === 'persona' && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('slx:focus-persona-tab', { detail: { tab: 'wallet' } }));
+        return;
+      }
       walletUi?.openModal?.('wallet');
     });
     refs.messagesOpenBtn?.addEventListener('click', () => {

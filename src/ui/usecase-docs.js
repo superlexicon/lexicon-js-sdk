@@ -52,6 +52,8 @@ const DOC_APP_ALIASES = {
   'cipher-vault': 'vault',
   'diligence-vault': 'vault',
   diligence_vault: 'vault',
+  identity: 'persona',
+  wallet: 'persona',
 };
 
 const GAME_GUIDE_IDS = new Set(['battleship', 'hegemony', 'cipher-noir', 'volatile-voles', 'jones']);
@@ -3325,6 +3327,84 @@ export function registerSlxUseCaseDocs(appId, { description = null, instructions
     GAME_GUIDE_IDS.add(id);
   }
 }
+
+registerSlxUseCaseDocs('persona', {
+  description: {
+    icon: '🪪',
+    title: 'Persona — Sovereign On-Chain Identity, Passkey Custody & Multi-Ledger Wallet',
+    href: '/persona.html',
+    tagline:
+      'One sovereign smart-contract account (identity.wasm) across every SuperLexicon app — hardware NIST P-256 Passkeys, post-quantum & video-selfie recovery, encrypted order profile, HFS spam firewall, and multi-ledger portfolio.',
+    featurePills: [
+      { label: '93.9 KiB identity.wasm Smart Account', tone: 'cyan' },
+      { label: 'NIST P-256 Hardware Passkeys', tone: 'emerald' },
+      { label: 'Video Selfie + Guardian Recovery', tone: 'violet' },
+      { label: 'On-Chain HFS Spam Firewall', tone: 'amber' },
+      { label: 'Unified Fiat, Equity & SLXR Portfolio', tone: 'sky' },
+    ],
+    tabs: {
+      codification: `
+        <div class="slx-ucd-hero">
+          <div class="slx-ucd-hero-title">🪪 Replacing Siloed Logins &amp; Fragile Seed Phrases with an On-Chain Smart Account</div>
+          <p>
+            <strong>Persona</strong> gives every person and corporate entity a dedicated, user-owned
+            <code>identity.wasm</code> Halt-Free Subroutine registered in <code>identity_registry.wasm</code>.
+            Instead of scattering OAuth logins across Web2 databases or exposing a raw seed phrase in a browser
+            extension, root custody stays anchored in hardware Passkeys while disposable browser
+            <code>SessionDelegate</code> keys sign everyday app actions seamlessly.
+          </p>
+        </div>
+      `,
+      primitives: `
+        <div class="slx-ucd-card">
+          <h4>🔐 Multi-Tier Cryptography &amp; Privacy</h4>
+          <ul>
+            <li><strong>Hardware WebAuthn Passkeys:</strong> Native NIST <code>P-256</code> (FaceID, TouchID, YubiKey) signature verification inside <code>identity.wasm</code>.</li>
+            <li><strong>Post-Quantum &amp; Biometric Recovery:</strong> Hybrid <code>ML-DSA-87</code> / <code>ML-KEM-1024</code> vault wrapping plus local-first Video Selfie biometric recovery and social recovery guardians.</li>
+            <li><strong>Encrypted Commerce Profile (<code>enc1</code>):</strong> Cardholder name, billing address, and shipping address are authenticated-encrypted client-side before sealing to your Identity HFS.</li>
+          </ul>
+        </div>
+      `,
+      topology: `
+        <div class="slx-ucd-card">
+          <h4>🧩 Composable Identity Across All 22 On-Chain Apps</h4>
+          <p>
+            Every flagship HFS suite — <strong>LexiComm</strong>, <strong>IFRS Books</strong>, <strong>Corporate Charter</strong>,
+            <strong>CipherVault</strong>, <strong>CipherVote</strong>, <strong>Limit DEX</strong>, <strong>Storefront</strong>, and
+            <strong>Launchpad</strong> — resolves your <code>@handle</code>, permissions, holdings, and subroutine
+            whitelist directly from your Persona Identity HFS.
+          </p>
+        </div>
+      `,
+      audit: `
+        <div class="slx-ucd-card">
+          <h4>🔬 On-Chain Subroutine Firewall &amp; Verifiable Activity</h4>
+          <p>
+            Persona enforces a 3-state on-chain subroutine association firewall (<code>1 = Pending</code>,
+            <code>2 = Whitelisted</code>, <code>3 = Spam / Firewall-Blocked</code>) directly on your Identity HFS
+            and decodes every double-entry Fiat, Equity, and protocol receipt deterministically from chain state.
+          </p>
+        </div>
+      `,
+    },
+  },
+  instructions: {
+    icon: '🪪',
+    title: 'Persona — Identity & Wallet User Guide',
+    tabs: {
+      quickstart: `
+        <div class="slx-ucd-card">
+          <h4>🚀 Quick Start</h4>
+          <ol>
+            <li><strong>Create or Sign In:</strong> In <strong>🪪 Identity &amp; Profile</strong>, deploy a new <code>@handle</code> in 1 block or sign in with an existing Hardware Passkey.</li>
+            <li><strong>Enroll Passkeys &amp; Recovery:</strong> Open <strong>🔐 Passkeys &amp; Recovery</strong> to bind FaceID / TouchID / YubiKey, Video Selfie recovery, or trusted guardians.</li>
+            <li><strong>Inspect Portfolio &amp; Firewall:</strong> Review live balances in <strong>💼 Holdings &amp; Contracts</strong>, curate trusted contracts in <strong>🛡️ HFS Whitelist &amp; Spam</strong>, and audit receipts in <strong>💵 Fiat Tx History</strong>.</li>
+          </ol>
+        </div>
+      `,
+    },
+  },
+});
 
 export function mountSlxUseCaseHeaderDocs({ activeAppId, extraContainer }) {
   if (typeof document === 'undefined' || !extraContainer) return null;

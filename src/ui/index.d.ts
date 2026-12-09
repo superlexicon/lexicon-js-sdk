@@ -10,6 +10,9 @@ export function openIdentityCreateModal(
 export function mountSlxWalletHeader(opts: {
   wallet: SlxWalletManager;
   mountContainer?: HTMLElement | null;
+  inlineMountContainer?: HTMLElement | null;
+  initialTab?: string;
+  onTabChange?: ((tab: string) => void) | null;
   appTitle?: string;
   onWalletSwitch?: ((kp: KeypairInfo) => Promise<void> | void) | null;
   hideHeaderPill?: boolean;
@@ -24,6 +27,8 @@ export function mountSlxWalletHeader(opts: {
 }): {
   refresh: () => void;
   openModal: (initialTab?: string) => void;
+  setTab: (nextTab?: string) => void;
+  getActiveTab: () => string;
   getAccountState: () => {
     deployed: boolean;
     label: string;
@@ -33,6 +38,23 @@ export function mountSlxWalletHeader(opts: {
     tag4: string;
   };
 } | null;
+
+export function mountSlxPersonaWorkspace(opts: {
+  wallet: SlxWalletManager;
+  mountContainer: HTMLElement | null;
+  initialTab?: string;
+  onTabChange?: ((tab: string) => void) | null;
+  appTitle?: string;
+  onWalletSwitch?: ((kp: KeypairInfo) => Promise<void> | void) | null;
+  onStateUpdate?: ((acct: {
+    deployed: boolean;
+    label: string;
+    nickname: string;
+    identityAddr: string;
+    eoaAddr: string;
+    tag4: string;
+  }) => void) | null;
+}): ReturnType<typeof mountSlxWalletHeader>;
 
 export function registerHfsTypeDeployer(
   typeName: string,
