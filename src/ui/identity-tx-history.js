@@ -441,9 +441,10 @@ const KNOWN_SELECTOR_ACTIONS = (() => {
     ['setHfsAssociation(address,bytes32,uint8,string)', 'Updated HFS Whitelist Association'],
     ['setHfsAssociationBatch(bytes)', 'Batch-Updated HFS Whitelist'],
     ['publishApp(bytes32,address,address,bytes32,bytes32,uint32,string,string)', 'Published App to On-Chain AppStore'],
-    ['startMission(address,uint64,bytes32)', 'Launched Autonomous SwarmMesh Mission'],
-    ['stepMission(address,uint64,uint64,uint64,uint64)', 'Executed SwarmMesh Frontier & Quorum Tick'],
-    ['setScenarioMode(address,uint64)', 'Switched SwarmMesh Scenario Mode'],
+    ['launchMission(address,bytes)', 'Configured & Launched SwarmMesh Subnet'],
+    ['stepMission(address)', 'Stepped SwarmMesh Formation & Area Search'],
+    ['commenceOnCommandEvent(address)', 'Executed Synchronized SwarmMesh Command Event'],
+    ['setDroneConnection(address,uint64,uint64)', 'Updated SwarmMesh Drone Subnet Link'],
   ];
   const m = new Map();
   for (const [sig, label] of pairs) {
