@@ -802,7 +802,7 @@ export function openIdentityCreateModal(
         } else {
           if (nickStatusEl) {
             nickStatusEl.style.color = '#fda4af';
-            nickStatusEl.textContent = `✕ ${chk.reason}`;
+            nickStatusEl.textContent = `✕ ${chk.reason} If this is your Persona, click "🔐 Sign in with Passkey" above.`;
           }
           if (takeoverBoxEl) takeoverBoxEl.style.display = 'none';
           if (submitBtn) submitBtn.disabled = true;

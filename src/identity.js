@@ -1596,7 +1596,7 @@ export class SlxWalletManager {
           }
         }
 
-        // Also check manifest actor registry (for genesis/institutional identities deployed via factory/operator)
+        // Also check manifest actor registry and Passkey SessionDelegate authorization for preferred handle / founderIdentity
         const sovCtx = await resolveSovereignRegistryContext(rpcUrl);
         const manifestActor = (sovCtx.manifest?.institutional?.actors || []).find(
           (a) => String(a.eoa || '').toLowerCase() === eoa && a.identityAddr
@@ -1616,6 +1616,63 @@ export class SlxWalletManager {
                 fullName: mProf.fullName || '',
                 billingAddress: mProf.billingAddress || '',
                 shippingAddress: mProf.shippingAddress || '',
+              },
+              eoa,
+              { chainUuid: scope, rpcUrl }
+            );
+            this._verifiedCache.set(cacheKey, { at: Date.now(), record: recovered });
+            return recovered;
+          }
+        }
+
+        // Recover Passkey-authorized `SessionDelegate` sessions (e.g. claimed sovereign/founder identities
+        // or multi-device paired browsers where `owner() == self` and `isOwnerDevice(eoa) == 1`)
+        const candidateAddrs = new Set();
+        const prefNick = this.getPreferredNickname(eoa, { chainUuid: scope, rpcUrl });
+        if (prefNick && sovCtx?.uniqueIdentityRegistry && sovCtx.uniqueIdentityRegistry !== ZERO_ADDR) {
+          const cleanPref = String(prefNick).replace(/^@+/, '').trim().toLowerCase();
+          if (cleanPref) {
+            const resHex = await slxNodeRpc(rpcUrl, 'eth_call', [
+              {
+                to: sovCtx.uniqueIdentityRegistry,
+                data: UniqueIdentityRegistryAbi.resolveNickname(cleanPref),
+              },
+              'latest',
+            ]).catch(() => '0x');
+            const resolvedId = decodeAddrWord(resHex);
+            if (resolvedId && resolvedId !== ZERO_ADDR) {
+              candidateAddrs.add(resolvedId.toLowerCase());
+            }
+          }
+        }
+        if (sovCtx?.founderIdentity && sovCtx.founderIdentity !== ZERO_ADDR) {
+          candidateAddrs.add(String(sovCtx.founderIdentity).toLowerCase());
+        }
+
+        for (const candAddr of candidateAddrs) {
+          const cChk = await checkIdentityDeployedOnChain(rpcUrl, candAddr);
+          if (!cChk.deployed) continue;
+          let authorized = cChk.owner.toLowerCase() === eoa;
+          if (!authorized) {
+            const devRaw = await slxNodeRpc(rpcUrl, 'eth_call', [
+              { to: candAddr, data: encodeAbi('isOwnerDevice(address)', [['address', eoa]]) },
+              'latest',
+            ]).catch(() => '0x0');
+            authorized = decodeUintWord(devRaw) === 1;
+          }
+          if (authorized) {
+            const cProf = await readOnChainIdentityProfile(rpcUrl, candAddr, this.keypair.privateKey);
+            const cNick = cProf.nickname || prefNick || `Capt_${truncAddr4(candAddr)}`;
+            const recovered = this.saveIdentityRecord(
+              {
+                chainUuid: scope,
+                identityAddr: candAddr,
+                nickname: cNick,
+                handle: cNick,
+                fullName: cProf.fullName || '',
+                billingAddress: cProf.billingAddress || '',
+                shippingAddress: cProf.shippingAddress || '',
+                passkeyCustody: cChk.owner.toLowerCase() === candAddr,
               },
               eoa,
               { chainUuid: scope, rpcUrl }

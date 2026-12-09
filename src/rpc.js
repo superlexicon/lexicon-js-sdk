@@ -998,10 +998,39 @@ export const SlxHfsCache = {
   async hydrateWithManifest(manifestUrl = undefined) {
     await SlxSubnetManager.refreshDiscoveryMetadata().catch(() => null);
     const activeProf = SlxSubnetManager.getActiveSubnetProfile();
+    const activeManifestUrl = activeProf?.manifestUrl || '/contracts/subnet1-deployments.json';
     const effectiveManifestUrl =
-      manifestUrl !== undefined
-        ? manifestUrl
-        : activeProf?.manifestUrl || '/contracts/subnet1-deployments.json';
+      manifestUrl !== undefined ? manifestUrl : activeManifestUrl;
+    const normManifestPath = (u) =>
+      String(u || '')
+        .trim()
+        .replace(/^(wss?|https?):\/\/[^/]+/i, '')
+        .split('?')[0];
+    const isForeignSubnetManifest =
+      manifestUrl !== undefined &&
+      String(manifestUrl || '').trim() !== '' &&
+      normManifestPath(manifestUrl) !== normManifestPath(activeManifestUrl);
+
+    if (isForeignSubnetManifest) {
+      let foreignManifest = null;
+      if (typeof fetch !== 'undefined' && /^(\/|https?:\/\/)/i.test(String(effectiveManifestUrl))) {
+        try {
+          const res = await fetch(effectiveManifestUrl, { cache: 'no-store' });
+          if (res.ok) foreignManifest = await res.json();
+        } catch (_) {}
+      }
+      return {
+        cache: {
+          manifestUrl: effectiveManifestUrl,
+          hfsRegistry: foreignManifest?.hfsRegistry || '',
+          deployedAt: foreignManifest?.deployedAt || '',
+          institutional: foreignManifest?.institutional || null,
+          codeHashes: foreignManifest?.codeHashes || {},
+        },
+        manifest: foreignManifest,
+        subnet: null,
+      };
+    }
 
     if (typeof localStorage !== 'undefined') {
       try {
@@ -1022,12 +1051,10 @@ export const SlxHfsCache = {
       manifest?.canonicalPusdLedger || manifest?.institutional?.fiatLedger || ''
     ).toLowerCase();
     const cachedFiat = String(cached.fiatLedgerAddr || '').toLowerCase();
-    const manifestDeployedAt = String(manifest?.deployedAt || '');
-    const cachedDeployedAt = String(cached.deployedAt || '');
     const purgePreResetLocalStorage = () => {
       if (typeof localStorage === 'undefined') return;
       try {
-        // Preserve returning users' chosen nicknames before purging stale pre-reset chain caches
+        // Preserve returning users' chosen nicknames, multi-subnet Passkey/Identity records, and E2EE recovery seeds!
         const prevIdsRaw = localStorage.getItem('slx_unified_identities_v1');
         if (prevIdsRaw) {
           const prevIds = JSON.parse(prevIdsRaw);
@@ -1047,8 +1074,12 @@ export const SlxHfsCache = {
             k &&
             k.startsWith('slx_') &&
             k !== 'slx_wallet_keypair_v1' &&
+            k !== 'slx_multi_subnet_identities_v1' &&
             k !== 'slx_preferred_nicknames_v1' &&
             k !== 'slx_legal_consent_v1' &&
+            k !== 'slx_personal_app_container_v1' &&
+            !k.startsWith('slx_paired_master_seed_') &&
+            !k.startsWith('slx_master_recovery_') &&
             !k.startsWith('slx_game_guide_seen_')
           ) {
             keysToRemove.push(k);
@@ -1057,12 +1088,12 @@ export const SlxHfsCache = {
         for (const k of keysToRemove) localStorage.removeItem(k);
       } catch (_) {}
     };
+    // Only treat an actual change of core Subnet 1 `hfsRegistry` or `fiatLedger` address as a chain reset
+    // (never trigger on `deployedAt` metadata bumps or foreign subnet manifest probes!)
     const isManifestReset =
       activeProf?.key === 'subnet1' &&
       ((manifestReg && cachedReg && cachedReg !== manifestReg) ||
-        (manifestReg && !cachedReg && cachedDeployedAt) ||
-        (manifestFiat && cachedFiat && cachedFiat !== manifestFiat) ||
-        (manifestDeployedAt && cachedDeployedAt && cachedDeployedAt !== manifestDeployedAt));
+        (manifestFiat && cachedFiat && cachedFiat !== manifestFiat));
     if (isManifestReset) {
       purgePreResetLocalStorage();
       cached = {};

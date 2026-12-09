@@ -1237,7 +1237,12 @@ export class SlxMultiSubnetManager {
       // 1. Check manifest-level deprecated duplicate redirects (e.g. Subnet 2 sovereign duplicates -> Subnet 1)
       let manifest = sub.manifest;
       if (!manifest) {
-        const hyd = await SlxHfsCache.hydrateWithManifest(sub.rpcUrl).catch(() => null);
+        const subManifestUrl =
+          sub.manifestUrl ||
+          (String(sub.key || '').toLowerCase() === 'subnet2'
+            ? '/contracts/subnet2-deployments.json'
+            : '/contracts/subnet1-deployments.json');
+        const hyd = await SlxHfsCache.hydrateWithManifest(subManifestUrl).catch(() => null);
         manifest = hyd?.manifest || null;
       }
       const sov = manifest?.sovereignSuperlexicon;
