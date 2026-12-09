@@ -4028,15 +4028,6 @@ export const SLX_PLATFORM_APPS = [
     group: 'Institutional & Social HFS',
   },
   {
-    id: 'rewards',
-    icon: '🎁',
-    label: 'SLXR Hardware Vouchers',
-    shortLabel: 'SLXR Vouchers',
-    sub: '90-Day Validator Gate & Cash-Back Pool',
-    href: '/rewards.html',
-    group: 'Institutional & Social HFS',
-  },
-  {
     id: 'accounting',
     icon: '📒',
     label: 'IFRS Accounting Ledger',

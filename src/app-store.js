@@ -114,10 +114,10 @@ export const APP_CATEGORIES = {
   3: {
     id: 3,
     key: 'commerce',
-    label: 'Commerce, Hardware & Rewards',
+    label: 'Commerce & Hardware Launchpad',
     shortLabel: 'Commerce',
     icon: '🚀',
-    description: 'Retail/B2B storefronts, milestone hardware pre-orders & validator vouchers',
+    description: 'Retail/B2B storefronts & charter-governed milestone hardware pre-orders',
   },
   4: {
     id: 4,
@@ -125,7 +125,7 @@ export const APP_CATEGORIES = {
     label: 'Social, Comms & Guilds',
     shortLabel: 'Social & RF',
     icon: '📡',
-    description: 'Radio-bounded communities, ECIES messaging, guilds & repeater walls',
+    description: 'Radio-bounded communities, ECIES messaging, E2EE guilds & voice/video calls',
   },
   5: {
     id: 5,
@@ -138,10 +138,10 @@ export const APP_CATEGORIES = {
   6: {
     id: 6,
     key: 'rf',
-    label: 'RF, Civic & Dev Utilities',
-    shortLabel: 'Utilities',
+    label: 'Builder Tools & Utilities',
+    shortLabel: 'Builder Tools',
     icon: '⚡',
-    description: 'Mesh diagnostics, civic micro-polls, bounty splits & developer tools',
+    description: 'Browser-based #![no_std] Rust HFS IDE, WASM bundler & developer utilities',
   },
 };
 
@@ -371,6 +371,42 @@ export function slugToBytes32(slug) {
   return keccak256Hex(utf8ToBytes(clean));
 }
 
+export const RETIRED_APP_SLUGS = Object.freeze([
+  'social',
+  'rewards',
+  'rf-micro-poll',
+  'mesh-repeater-wall',
+  'hfs-bounty-splits',
+]);
+
+const _RETIRED_APP_SLUG_SET = new Set(RETIRED_APP_SLUGS);
+const _RETIRED_APP_SLUG_ID_SET = new Set(
+  RETIRED_APP_SLUGS.map((s) => slugToBytes32(s).toLowerCase())
+);
+const _RETIRED_APP_TITLE_FRAGMENTS = [
+  'commonsrf',
+  'slxr 90-day hardware vouchers',
+  'slxr perks',
+  'rf mesh pulse poll',
+  'mesh repeater beacon wall',
+  'hfs r&d bounty splits',
+];
+
+export function isRetiredApp(appOrSlug) {
+  if (!appOrSlug) return false;
+  if (typeof appOrSlug === 'string') {
+    const clean = appOrSlug.trim().toLowerCase();
+    return _RETIRED_APP_SLUG_SET.has(clean) || _RETIRED_APP_SLUG_ID_SET.has(clean);
+  }
+  const slug = String(appOrSlug.slug || '').trim().toLowerCase();
+  if (slug && _RETIRED_APP_SLUG_SET.has(slug)) return true;
+  const slugId = String(appOrSlug.slugId || '').trim().toLowerCase();
+  if (slugId && _RETIRED_APP_SLUG_ID_SET.has(slugId)) return true;
+  const title = String(appOrSlug.title || '').trim().toLowerCase();
+  if (title && _RETIRED_APP_TITLE_FRAGMENTS.some((frag) => title.includes(frag))) return true;
+  return false;
+}
+
 // ---------------------------------------------------------------------------
 // 2. Persistent Content-Addressed Local UI Bundle Cache (`IndexedDB` + `CacheStorage` + Sync Index)
 // ---------------------------------------------------------------------------
@@ -440,7 +476,7 @@ export function cacheCatalogManifestLocal(manifestObj) {
       STORAGE_MANIFEST_CACHE_KEY,
       JSON.stringify({
         cachedAt: Date.now(),
-        apps: manifestObj.apps,
+        apps: manifestObj.apps.filter((a) => !isRetiredApp(a)),
       })
     );
   } catch (_) {}
@@ -452,7 +488,11 @@ export function getCachedCatalogManifestLocal() {
     const raw = localStorage.getItem(STORAGE_MANIFEST_CACHE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    return parsed && Array.isArray(parsed.apps) ? parsed : null;
+    if (!parsed || !Array.isArray(parsed.apps)) return null;
+    return {
+      ...parsed,
+      apps: parsed.apps.filter((a) => !isRetiredApp(a)),
+    };
   } catch (_) {
     return null;
   }
@@ -902,7 +942,8 @@ export function decodeResolvedInstanceHex(hex) {
 export function loadLocalPublishedApps() {
   if (typeof localStorage === 'undefined') return [];
   try {
-    return JSON.parse(localStorage.getItem(STORAGE_LOCAL_PUBLISHED_APPS_KEY) || '[]');
+    const arr = JSON.parse(localStorage.getItem(STORAGE_LOCAL_PUBLISHED_APPS_KEY) || '[]');
+    return Array.isArray(arr) ? arr.filter((a) => !isRetiredApp(a)) : [];
   } catch (_) {
     return [];
   }
@@ -1456,7 +1497,7 @@ export class AppStoreClient {
         ]);
         const { total, items } = decodeAppsSliceHex(sliceHex);
         for (const it of items) {
-          if (it.status === APP_STATUS.ACTIVE) all.push(it);
+          if (it.status === APP_STATUS.ACTIVE && !isRetiredApp(it)) all.push(it);
         }
         offset += items.length;
         if (!items.length || offset >= total) break;
@@ -1468,6 +1509,7 @@ export class AppStoreClient {
   }
 
   async fetchAppBySlug(slug) {
+    if (isRetiredApp(slug)) return null;
     const storeAddr = await this.resolveStoreAddress();
     if (!storeAddr) return null;
     try {
@@ -1477,7 +1519,7 @@ export class AppStoreClient {
         'latest',
       ]);
       const rec = decodeSingleAppHex(hex);
-      return rec && rec.status === APP_STATUS.ACTIVE ? rec : null;
+      return rec && rec.status === APP_STATUS.ACTIVE && !isRetiredApp(rec) ? rec : null;
     } catch (_) {
       return null;
     }
@@ -1871,7 +1913,7 @@ function _readPersonalContainerRaw() {
     const raw = localStorage.getItem(STORAGE_PERSONAL_CONTAINER_KEY);
     if (!raw) return [];
     const arr = JSON.parse(raw);
-    return Array.isArray(arr) ? arr.filter((x) => x && x.slug) : [];
+    return Array.isArray(arr) ? arr.filter((x) => x && x.slug && !isRetiredApp(x)) : [];
   } catch (_) {
     return [];
   }

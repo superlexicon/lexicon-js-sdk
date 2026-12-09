@@ -191,7 +191,7 @@ export const USE_CASE_DEFS = Object.freeze({
     icon: '🎁',
     title: 'Hardware Voucher & Rewards',
     shortTitle: 'Rewards',
-    appHref: '/rewards.html',
+    appHref: '/crowdfunding.html',
     accent: '#f472b6',
     border: 'rgba(244,114,182,0.42)',
     bg: 'rgba(236,72,153,0.12)',
