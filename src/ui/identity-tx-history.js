@@ -109,8 +109,8 @@ export const USE_CASE_DEFS = Object.freeze({
   dex: {
     key: 'dex',
     icon: '📈',
-    title: 'Institutional DEX Markets',
-    shortTitle: 'DEX Markets',
+    title: 'dCLOB DEX Markets',
+    shortTitle: 'dCLOB DEX',
     appHref: '/dex.html',
     accent: '#38bdf8',
     border: 'rgba(56,189,248,0.42)',
@@ -139,8 +139,8 @@ export const USE_CASE_DEFS = Object.freeze({
   rides: {
     key: 'rides',
     icon: '🚖',
-    title: 'Decentralized Ride-Hailing',
-    shortTitle: 'Rides',
+    title: 'TransitDEX Ride-Hailing',
+    shortTitle: 'TransitDEX',
     appHref: '/rides.html',
     accent: '#facc15',
     border: 'rgba(250,204,21,0.42)',
@@ -179,8 +179,8 @@ export const USE_CASE_DEFS = Object.freeze({
   crowdfunding: {
     key: 'crowdfunding',
     icon: '🚀',
-    title: 'Milestone Crowdfunding',
-    shortTitle: 'Crowdfunding',
+    title: 'Launchpad Pre-Orders',
+    shortTitle: 'Launchpad',
     appHref: '/crowdfunding.html',
     accent: '#fb923c',
     border: 'rgba(251,146,60,0.42)',
@@ -209,8 +209,8 @@ export const USE_CASE_DEFS = Object.freeze({
   ballot: {
     key: 'ballot',
     icon: '🗳️',
-    title: 'CipherVote Secret Ballot',
-    shortTitle: 'CipherVote',
+    title: 'SecretVote Private Ballot',
+    shortTitle: 'SecretVote',
     appHref: '/ballot.html',
     accent: '#a78bfa',
     border: 'rgba(167,139,250,0.42)',
@@ -985,9 +985,20 @@ export async function fetchUnifiedIdentityTxHistory({
     const counterparties = new Set();
     let bestUseCaseMatch = null;
     const eventHints = [];
+    const touchedAddrsSet = new Set();
+    const excludedSelfOrVaults = new Set(
+      [cleanMyId, myEoa, ZERO_ADDR, faucetId, escrowId, merchantVaultId].filter(Boolean)
+    );
+    const noteTouchedAddr = (rawAddr) => {
+      const low = String(rawAddr || '').toLowerCase();
+      if (/^0x[0-9a-f]{40}$/.test(low) && !excludedSelfOrVaults.has(low)) {
+        touchedAddrsSet.add(low);
+      }
+    };
 
     for (const lg of rcpt?.logs || []) {
       const em = String(lg.address || '').toLowerCase();
+      noteTouchedAddr(em);
       const t0 = String(lg.topics?.[0] || '').toLowerCase();
       const t1Addr = topicToAddr(lg.topics?.[1]);
       const t2Addr = topicToAddr(lg.topics?.[2]);
@@ -1056,20 +1067,28 @@ export async function fetchUnifiedIdentityTxHistory({
     if (loc) {
       for (const ca of [loc.innerTargetAddr, loc.to]) {
         const low = String(ca || '').toLowerCase();
+        noteTouchedAddr(low);
         const ucInfo = addrMap.get(low);
         if (ucInfo && (!bestUseCaseMatch || ucInfo.priority > bestUseCaseMatch.priority)) {
           bestUseCaseMatch = { ...ucInfo, addr: low };
         }
       }
-      if (!bestUseCaseMatch || bestUseCaseMatch.appKey === 'identity-faucet') {
+      if (!bestUseCaseMatch || bestUseCaseMatch.appKey === 'identity-faucet' || touchedAddrsSet.size === 0) {
         for (const ca of loc.extraTargets || []) {
           const low = String(ca || '').toLowerCase();
           const ucInfo = addrMap.get(low);
+          if (touchedAddrsSet.size === 0 && (!ucInfo || ucInfo.appKey !== 'identity-faucet')) {
+            noteTouchedAddr(low);
+          }
           if (ucInfo && ucInfo.appKey !== 'identity-faucet' && (!bestUseCaseMatch || ucInfo.priority > bestUseCaseMatch.priority)) {
             bestUseCaseMatch = { ...ucInfo, addr: low };
+            noteTouchedAddr(low);
           }
         }
       }
+    }
+    if (netPusdUnits !== 0 && canonPusd) {
+      noteTouchedAddr(canonPusd);
     }
 
     // 3. Counterparty & appId fallback when only `canonicalPusdAddr` emitted logs
@@ -1156,6 +1175,7 @@ export async function fetchUnifiedIdentityTxHistory({
     const isCounterpartySettlement =
       !loc || (loc.from && myEoa && loc.from.toLowerCase() !== myEoa);
 
+    const touchedAddrs = Array.from(touchedAddrsSet);
     unifiedItems.push({
       txHash,
       appKey,
@@ -1168,6 +1188,9 @@ export async function fetchUnifiedIdentityTxHistory({
       pending,
       netPusdUnits,
       shareBadges,
+      touchedAddrs,
+      primaryHfsAddr: bestUseCaseMatch?.addr || touchedAddrs[0] || '',
+      assetDeltaByAddr: Object.fromEntries(assetDeltas.entries()),
       isCounterpartySettlement,
       selector: effSel || '',
       nonce: loc?.nonce ?? null,
@@ -1225,6 +1248,7 @@ export async function fetchUnifiedIdentityTxHistory({
     items: unifiedItems,
     fiatItems,
     groups,
+    addrMetaByAddr: Object.fromEntries(addrMap.entries()),
     totalCount: unifiedItems.length,
     fiatCount: fiatItems.length,
     nonFiatCount: Math.max(0, unifiedItems.length - fiatItems.length),
@@ -1235,6 +1259,74 @@ export async function fetchUnifiedIdentityTxHistory({
     lowestScannedBlock: scanState.lowestScannedBlock || 1,
     highestScannedBlock: scanState.highestScannedBlock || 0,
   };
+}
+
+export function renderSingleDecodedTxRowHtml(tx, { showRawTechDetails = false } = {}) {
+  const pusdBadge =
+    tx.netPusdUnits !== 0
+      ? `<span style="padding:0.12rem 0.48rem;border-radius:999px;background:${
+          tx.netPusdUnits > 0 ? 'rgba(16,185,129,0.2)' : 'rgba(245,158,11,0.18)'
+        };border:1px solid ${
+          tx.netPusdUnits > 0 ? 'rgba(52,211,153,0.48)' : 'rgba(251,191,36,0.45)'
+        };color:${
+          tx.netPusdUnits > 0 ? '#6ee7b7' : '#fde68a'
+        };font-family:monospace;font-size:0.68rem;font-weight:800;">
+          ${esc(formatSignedPusd4(tx.netPusdUnits))}
+        </span>`
+      : '';
+
+  const sharePills = (tx.shareBadges || [])
+    .map(
+      (sb) =>
+        `<span style="padding:0.12rem 0.46rem;border-radius:999px;background:rgba(56,189,248,0.16);border:1px solid rgba(56,189,248,0.42);color:#bae6fd;font-family:monospace;font-size:0.67rem;font-weight:700;">${esc(sb.text)}</span>`
+    )
+    .join('');
+
+  const statusBadge = tx.pending
+    ? `<span style="color:#fde68a;font-family:monospace;font-size:0.67rem;">⏳ Pending Block…</span>`
+    : tx.statusOk
+      ? `<span style="color:#94a3b8;font-family:monospace;font-size:0.67rem;">✓ Blk #${tx.blockNumber}</span>`
+      : `<span style="color:#fda4af;font-family:monospace;font-size:0.67rem;">⚠ Reverted Blk #${tx.blockNumber}</span>`;
+
+  return `
+    <div style="padding:0.46rem 0.65rem;border-bottom:1px solid rgba(148,163,184,0.1);display:flex;flex-direction:column;gap:0.24rem;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:0.45rem;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;">
+          <strong style="font-size:0.75rem;color:${tx.statusOk ? '#f1f5f9' : '#fda4af'};">${esc(tx.actionTitle)}</strong>
+          ${
+            tx.sublabel && !tx.actionTitle.includes(tx.sublabel)
+              ? `<span style="font-size:0.65rem;color:#94a3b8;font-family:monospace;">• ${esc(tx.sublabel)}</span>`
+              : ''
+          }
+          ${
+            tx.isCounterpartySettlement
+              ? `<span style="padding:0.06rem 0.38rem;border-radius:999px;background:rgba(168,85,247,0.18);border:1px solid rgba(192,132,252,0.38);color:#e9d5ff;font-family:monospace;font-size:0.61rem;">Auto-Settlement</span>`
+              : ''
+          }
+        </div>
+        <div style="display:flex;align-items:center;gap:0.35rem;flex-wrap:wrap;">
+          ${pusdBadge}
+          ${sharePills}
+          ${statusBadge}
+        </div>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:0.45rem;flex-wrap:wrap;font-family:monospace;font-size:0.66rem;color:#94a3b8;">
+        <div>
+          tx: <code style="color:#7dd3fc;">${shortHex(tx.txHash, 10, 8)}</code>
+          ${
+            showRawTechDetails
+              ? `${tx.selector ? ` • sel <code>${esc(tx.selector)}</code>` : ''}${tx.nonce !== null ? ` • nonce #${tx.nonce}` : ''}`
+              : ''
+          }
+        </div>
+        <div style="display:inline-flex;align-items:center;gap:0.3rem;">
+          <button type="button" class="slx-mini-btn" data-copy="${esc(tx.txHash)}" style="padding:0.12rem 0.4rem;font-size:0.63rem;">Copy</button>
+          <a href="/explorer.html?tx=${encodeURIComponent(tx.txHash)}" class="slx-mini-btn sky" data-verify-tx="${esc(tx.txHash)}" style="padding:0.12rem 0.44rem;font-size:0.63rem;text-decoration:none;">🔍 Verify ↗</a>
+        </div>
+      </div>
+    </div>
+  `;
 }
 
 export function renderTxHistoryByUseCaseHtml({

@@ -101,7 +101,7 @@ export const APP_CATEGORIES = {
     label: 'Personal',
     shortLabel: 'Personal',
     icon: '🪪',
-    description: 'Sovereign Identity, LexiComm social & calls, encrypted Datarooms & SecretVote',
+    description: 'Persona, LexiComm social & calls, encrypted Datarooms & SecretVote',
   },
   2: {
     id: 2,

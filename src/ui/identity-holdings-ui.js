@@ -27,6 +27,10 @@ import { SlxHfsCache, slxNodeRpc } from '../rpc.js';
 import { slxWaitForReceipt } from '../events.js';
 import {
   HFS_ASSOC_STATUS,
+  HFS_ASSOC_STATUS_LABELS,
+  HFS_TYPES,
+  UniqueIdentityRegistryAbi,
+  resolveSovereignRegistryContext,
   fetchRegisteredHfsByType,
   fetchIdentityHfsAssociations,
 } from '../identity.js';
@@ -52,7 +56,11 @@ import {
   decodeFuturesSliceHex,
 } from '../ride-exchange.js';
 import {
+  USE_CASE_DEFS,
+  USE_CASE_BLOTTER_LINKS,
+  formatSignedPusd4,
   fetchUnifiedIdentityTxHistory,
+  renderSingleDecodedTxRowHtml,
   renderTxHistoryByUseCaseHtml,
 } from './identity-tx-history.js';
 
@@ -187,6 +195,7 @@ export function createIdentityHoldingsTabController({
   setStatus,
   requestRender,
   onSwitchTab,
+  onUpdateWhitelist = null,
 }) {
   const state = {
     loading: false,
@@ -207,6 +216,14 @@ export function createIdentityHoldingsTabController({
     fiatHoldings: [],
     equityHoldings: [],
     protocolHoldings: [],
+    identityAssocItems: [],
+    hfsAssociations: [],
+    selectedAssocId: '',
+    assocKindFilter: 'all', // 'all' | 'fiat' | 'charter' | 'protocol' | 'all-txs'
+    assocSearchQuery: '',
+    showSendPusdForm: false,
+    sendPusdRecipient: '',
+    sendPusdAmount: '',
     whitelistedCount: 0,
     txSummary: {
       items: [],
@@ -482,6 +499,8 @@ export function createIdentityHoldingsTabController({
       state.fiatHoldings = [];
       state.equityHoldings = [];
       state.protocolHoldings = [];
+      state.identityAssocItems = [];
+      state.hfsAssociations = [];
       state.whitelistedCount = 0;
       if (wallet.txHistory?.length) {
         const { manifest } = await SlxHfsCache.hydrateWithManifest().catch(() => ({ manifest: null }));
@@ -533,7 +552,9 @@ export function createIdentityHoldingsTabController({
         fetchIdentityHfsAssociations(rpcUrl, myId, { manifest }).catch(() => ({ items: [] })),
       ]);
 
-      const wlItems = (assocRes?.items || []).filter((x) => x.status === HFS_ASSOC_STATUS.WHITELISTED);
+      const allAssocItems = assocRes?.items || [];
+      const wlItems = allAssocItems.filter((x) => x.status === HFS_ASSOC_STATUS.WHITELISTED);
+      state.identityAssocItems = allAssocItems;
       state.whitelistedCount = wlItems.length;
 
       // Resolve Canonical PUSD Ledger & WorldCupPaperPool
@@ -1079,12 +1100,344 @@ export function createIdentityHoldingsTabController({
       state.txSummary = txSummary;
       state.loadedForIdentity = myId;
       state.lastLoadedAt = Date.now();
+      synthesizeHfsAssociations(myId);
     } catch (_) {
     } finally {
       if (mySeq === refreshSeq) {
         state.loading = false;
         requestRender();
       }
+    }
+  }
+
+  function inferHfsTypeFromAppKey(appKey, fallbackType = 'PRODUCT_LEDGER') {
+    const map = {
+      commerce: 'PRODUCT_LEDGER',
+      dex: 'DEX_CLOB',
+      betting: 'BETTING_EXCHANGE',
+      'lexi-world-cup': 'LEXI_WORLD_CUP',
+      rides: 'RIDE_EXCHANGE',
+      'weather-insurance': 'WEATHER_INSURANCE',
+      charter: 'CORPORATE_CHARTER',
+      accounting: 'IFRS_LEDGER',
+      crowdfunding: 'CROWDFUNDING',
+      lottery: 'QUANTUM_LOTTERY',
+      ballot: 'SECRET_BALLOT',
+      social: 'SOCIAL_CHARTER',
+      telephony: 'WEBRTC_SIGNAL',
+      battleship: 'PHANTOM_FLEET',
+      'cipher-noir': 'CIPHER_NOIR',
+      hegemony: 'FRACTURED_HEGEMONY',
+      'volatile-voles': 'VOLATILE_VOLES',
+      jones: 'JONES_BLOCKCHAIN',
+      'haltfree-ecosystem': 'HALTFREE_ECOSYSTEM',
+      'hfs-ide': 'APP_STORE',
+      'identity-faucet': 'ASSET_LEDGER',
+    };
+    const hit = map[appKey];
+    if (hit && HFS_TYPES?.[hit]) return hit;
+    if (HFS_TYPES?.[fallbackType]) return fallbackType;
+    return Object.keys(HFS_TYPES || {})[0] || 'ASSET_LEDGER';
+  }
+
+  function synthesizeHfsAssociations(myIdInput = '') {
+    const myId = String(myIdInput || state.loadedForIdentity || '').toLowerCase();
+    const wlByAddr = new Map();
+    for (const item of state.identityAssocItems || []) {
+      const a = String(item?.hfsAddr || '').toLowerCase();
+      if (/^0x[0-9a-f]{40}$/.test(a) && a !== ZERO_ADDR && a !== myId) {
+        wlByAddr.set(a, item);
+      }
+    }
+
+    const txsByAddr = new Map();
+    const pushAddrTx = (addr, tx) => {
+      const low = String(addr || '').toLowerCase();
+      if (!/^0x[0-9a-f]{40}$/.test(low) || low === ZERO_ADDR || low === myId) return;
+      let list = txsByAddr.get(low);
+      if (!list) {
+        list = [];
+        txsByAddr.set(low, list);
+      }
+      if (!list.some((x) => x.txHash === tx.txHash)) {
+        list.push(tx);
+      }
+    };
+
+    for (const tx of state.txSummary?.items || []) {
+      for (const a of tx.touchedAddrs || []) {
+        pushAddrTx(a, tx);
+      }
+      if (tx.netPusdUnits !== 0 && state.canonicalPusdAddr) {
+        pushAddrTx(state.canonicalPusdAddr, tx);
+      }
+      for (const ledAddr of Object.keys(tx.assetDeltaByAddr || {})) {
+        pushAddrTx(ledAddr, tx);
+      }
+    }
+
+    const collectUniqueTxs = (addrs) => {
+      const seen = new Set();
+      const out = [];
+      for (const a of addrs || []) {
+        for (const tx of txsByAddr.get(String(a || '').toLowerCase()) || []) {
+          if (!seen.has(tx.txHash)) {
+            seen.add(tx.txHash);
+            out.push(tx);
+          }
+        }
+      }
+      out.sort((a, b) => {
+        if (a.pending !== b.pending) return a.pending ? -1 : 1;
+        if (b.blockNumber !== a.blockNumber) return b.blockNumber - a.blockNumber;
+        return (b.txIndex || 0) - (a.txIndex || 0);
+      });
+      return out;
+    };
+
+    const coveredAddrs = new Set([ZERO_ADDR, myId, state.instFaucetIdentity].filter(Boolean));
+    const list = [];
+
+    // 1. Fiat Ledgers (Canonical PUSD & any active custom fiat AssetLedgers)
+    for (const fiat of state.fiatHoldings || []) {
+      const addr = String(fiat.addr || '').toLowerCase();
+      if (!addr || coveredAddrs.has(addr)) continue;
+      const txs = collectUniqueTxs([addr]);
+      const wl = wlByAddr.get(addr) || null;
+      const interacted =
+        fiat.rawBalance > 0 ||
+        (fiat.isCanonicalPusd && state.escrowedPusdUnits > 0) ||
+        txs.length > 0 ||
+        Boolean(wl);
+      coveredAddrs.add(addr);
+      if (!interacted && !state.showZeroBalances) continue;
+
+      list.push({
+        id: addr,
+        kind: 'fiat',
+        kindBadge: 'Fiat Ledger',
+        typeName: wl?.typeName || 'ASSET_LEDGER',
+        icon: '💵',
+        title: fiat.isCanonicalPusd
+          ? 'PaperUSD (PUSD) Fiat Ledger'
+          : `${fiat.symbol} — ${fiat.label}`,
+        subtitle: fiat.isCanonicalPusd
+          ? 'Canonical Subnet 1 Fiat Settlement Ledger'
+          : fiat.protocolName || 'AssetLedger HFS',
+        primaryAddr: addr,
+        shareLedgerAddr: '',
+        relatedAddrs: [addr],
+        metricBadge: fiat.formattedBalance,
+        metricTone: fiat.rawBalance > 0 ? 'emerald' : 'slate',
+        wlRecord: wl,
+        fiatData: fiat,
+        charterData: null,
+        protoData: null,
+        txs,
+        netPusdUnits: txs.reduce((s, x) => s + (x.netPusdUnits || 0), 0),
+        latestBlock: Math.max(wl?.updatedBlock || 0, txs[0]?.blockNumber || 0),
+        appHref: fiat.appHref || '/commerce.html',
+        appLabel: fiat.appLabel || '🛒 Storefront',
+        priorityRank: fiat.isCanonicalPusd ? 100 : 80,
+      });
+    }
+
+    // 2. Corporate Charters & Equity Shareholding Ledgers
+    for (const eq of state.equityHoldings || []) {
+      const eqAddr = String(eq.addr || '').toLowerCase();
+      const chAddr = String(eq.charterAddr || '').toLowerCase();
+      const primaryAddr = chAddr && chAddr !== ZERO_ADDR ? chAddr : eqAddr;
+      if (!primaryAddr || coveredAddrs.has(primaryAddr)) {
+        if (eqAddr) coveredAddrs.add(eqAddr);
+        continue;
+      }
+      const relatedAddrs = Array.from(new Set([primaryAddr, eqAddr].filter(Boolean)));
+      const txs = collectUniqueTxs(relatedAddrs);
+      const wl = wlByAddr.get(primaryAddr) || (eqAddr ? wlByAddr.get(eqAddr) : null) || null;
+      const interacted =
+        Boolean(eq.hasAssociation) ||
+        eq.rawBalance > 0 ||
+        Boolean(eq.isDirector) ||
+        Boolean(eq.isPendingDirector) ||
+        txs.length > 0 ||
+        Boolean(wl);
+      for (const ra of relatedAddrs) coveredAddrs.add(ra);
+      if (!interacted && !state.showZeroBalances) continue;
+
+      const hasCharter = Boolean(chAddr && chAddr !== ZERO_ADDR);
+      const metricBadge =
+        eq.rawBalance > 0
+          ? `${eq.formattedBalance}${eq.ownershipPct ? ` (${eq.ownershipPct}%)` : ''}`
+          : eq.isDirector
+            ? 'Board Director'
+            : eq.isPendingDirector
+              ? 'Pending Director'
+              : `${txs.length} Tx${txs.length === 1 ? '' : 's'}`;
+
+      list.push({
+        id: primaryAddr,
+        kind: 'charter',
+        kindBadge: hasCharter ? 'Corporate Charter & Shares' : 'Share / Asset Ledger',
+        typeName: wl?.typeName || (hasCharter ? 'CORPORATE_CHARTER' : 'ASSET_LEDGER'),
+        icon: hasCharter ? '🏛️' : '📊',
+        title: wl?.label || eq.label,
+        subtitle: eq.protocolName || 'CorporateCharter Cap Table',
+        primaryAddr,
+        shareLedgerAddr: eqAddr && eqAddr !== primaryAddr ? eqAddr : '',
+        relatedAddrs,
+        metricBadge,
+        metricTone: eq.rawBalance > 0 || eq.isDirector ? 'sky' : 'slate',
+        wlRecord: wl,
+        fiatData: null,
+        charterData: eq,
+        protoData: null,
+        txs,
+        netPusdUnits: txs.reduce((s, x) => s + (x.netPusdUnits || 0), 0),
+        latestBlock: Math.max(wl?.updatedBlock || 0, txs[0]?.blockNumber || 0),
+        appHref: eq.appHref || '/charter.html',
+        appLabel: eq.appLabel || '🏛️ Charter',
+        priorityRank: eq.rawBalance > 0 || eq.isDirector ? 90 : 60,
+      });
+    }
+
+    // 3. Protocol Escrows & Markets (`protocolHoldings`)
+    for (const proto of state.protocolHoldings || []) {
+      const addr = String(proto.addr || '').toLowerCase();
+      if (!addr || coveredAddrs.has(addr)) continue;
+      const txs = collectUniqueTxs([addr]);
+      const wl = wlByAddr.get(addr) || null;
+      const interacted =
+        Boolean(proto.hasActive) ||
+        (proto.escrowedPusdUnits || 0) > 0 ||
+        (proto.claimablePusdUnits || 0) > 0 ||
+        txs.length > 0 ||
+        Boolean(wl);
+      coveredAddrs.add(addr);
+      if (!interacted && !state.showZeroBalances) continue;
+
+      const addrMeta = state.txSummary?.addrMetaByAddr?.[addr] || null;
+      const metricBadge =
+        (proto.escrowedPusdUnits || 0) > 0
+          ? `🔒 ${formatPusd4(proto.escrowedPusdUnits)}`
+          : proto.hasActive
+            ? proto.headline
+            : `${txs.length} Tx${txs.length === 1 ? '' : 's'}`;
+
+      list.push({
+        id: addr,
+        kind: 'protocol',
+        kindBadge: 'Protocol HFS',
+        typeName: wl?.typeName || inferHfsTypeFromAppKey(addrMeta?.appKey || ''),
+        icon: proto.icon || '🧩',
+        title: wl?.label || proto.label,
+        subtitle: proto.subline || 'Halt-Free Subroutine',
+        primaryAddr: addr,
+        shareLedgerAddr: '',
+        relatedAddrs: [addr],
+        metricBadge,
+        metricTone: proto.hasActive || (proto.escrowedPusdUnits || 0) > 0 ? 'amber' : 'slate',
+        wlRecord: wl,
+        fiatData: null,
+        charterData: null,
+        protoData: proto,
+        txs,
+        netPusdUnits: txs.reduce((s, x) => s + (x.netPusdUnits || 0), 0),
+        latestBlock: Math.max(wl?.updatedBlock || 0, txs[0]?.blockNumber || 0),
+        appHref: proto.appHref || '/apps.html',
+        appLabel: proto.appLabel || '↗ Open App',
+        priorityRank: proto.hasActive || (proto.escrowedPusdUnits || 0) > 0 ? 78 : 50,
+      });
+    }
+
+    // 4. All Remaining Interacted or Whitelisted HFS Contracts
+    const allRemainingAddrs = new Set([...wlByAddr.keys(), ...txsByAddr.keys()]);
+    for (const addr of allRemainingAddrs) {
+      if (!addr || coveredAddrs.has(addr)) continue;
+      coveredAddrs.add(addr);
+      const txs = collectUniqueTxs([addr]);
+      const wl = wlByAddr.get(addr) || null;
+      const addrMeta = state.txSummary?.addrMetaByAddr?.[addr] || null;
+      const uc = addrMeta?.appKey ? USE_CASE_DEFS[addrMeta.appKey] : null;
+      const tSpec = wl?.typeName && HFS_TYPES?.[wl.typeName] ? HFS_TYPES[wl.typeName] : null;
+
+      const title =
+        wl?.label ||
+        addrMeta?.sublabel ||
+        (uc ? uc.title : '') ||
+        (tSpec ? `${tSpec.shortLabel} (${shortHex(addr)})` : `HFS Contract ${shortHex(addr)}`);
+      const icon = tSpec?.icon || uc?.icon || '🧩';
+      const subtitle =
+        uc && addrMeta?.sublabel && uc.title !== addrMeta.sublabel
+          ? `${uc.title} • ${tSpec?.shortLabel || 'HFS'}`
+          : tSpec?.shortLabel || uc?.title || 'On-Chain HFS Subroutine';
+      const netPusd = txs.reduce((s, x) => s + (x.netPusdUnits || 0), 0);
+
+      list.push({
+        id: addr,
+        kind: 'protocol',
+        kindBadge: tSpec?.shortLabel || 'App / Protocol HFS',
+        typeName: wl?.typeName || inferHfsTypeFromAppKey(addrMeta?.appKey || ''),
+        icon,
+        title,
+        subtitle,
+        primaryAddr: addr,
+        shareLedgerAddr: '',
+        relatedAddrs: [addr],
+        metricBadge:
+          txs.length > 0
+            ? `${txs.length} Tx${txs.length === 1 ? '' : 's'}`
+            : wl
+              ? HFS_ASSOC_STATUS_LABELS[wl.status] || 'Associated'
+              : 'Associated',
+        metricTone: wl?.status === HFS_ASSOC_STATUS.WHITELISTED ? 'emerald' : 'slate',
+        wlRecord: wl,
+        fiatData: null,
+        charterData: null,
+        protoData: null,
+        txs,
+        netPusdUnits: netPusd,
+        latestBlock: Math.max(wl?.updatedBlock || 0, txs[0]?.blockNumber || 0),
+        appHref: uc?.appHref || '/code-auditor.html',
+        appLabel: uc ? `${uc.icon} ${uc.shortTitle}` : '🔍 Audit HFS',
+        priorityRank: 45,
+      });
+    }
+
+    list.sort((a, b) => {
+      if (b.priorityRank !== a.priorityRank) return b.priorityRank - a.priorityRank;
+      if (b.latestBlock !== a.latestBlock) return b.latestBlock - a.latestBlock;
+      return b.txs.length - a.txs.length;
+    });
+
+    state.hfsAssociations = list;
+    if (
+      state.selectedAssocId !== '__all_txs__' &&
+      (!state.selectedAssocId || !list.some((x) => x.id === state.selectedAssocId))
+    ) {
+      state.selectedAssocId = list[0]?.id || '';
+    }
+  }
+
+  function syncIdentityAssocItems(items = []) {
+    state.identityAssocItems = Array.isArray(items) ? items : [];
+    state.whitelistedCount = state.identityAssocItems.filter(
+      (x) => x.status === HFS_ASSOC_STATUS.WHITELISTED
+    ).length;
+    if (state.loadedForIdentity) {
+      synthesizeHfsAssociations(state.loadedForIdentity);
+    }
+  }
+
+  function selectAssociationByAddr(rawAddr) {
+    const low = String(rawAddr || '').toLowerCase();
+    if (!low) return;
+    const hit = (state.hfsAssociations || []).find(
+      (a) => a.id === low || (a.relatedAddrs || []).includes(low)
+    );
+    if (hit) {
+      state.assocKindFilter = 'all';
+      state.assocSearchQuery = '';
+      state.selectedAssocId = hit.id;
     }
   }
 
@@ -1472,6 +1825,398 @@ export function createIdentityHoldingsTabController({
     `;
   }
 
+  function renderAssocWhitelistBadgeHtml(wlRecord) {
+    if (!wlRecord) {
+      return `<span style="padding:0.08rem 0.42rem;border-radius:999px;background:rgba(100,116,139,0.2);border:1px solid rgba(148,163,184,0.35);color:#cbd5e1;font-family:monospace;font-size:0.62rem;">Interacted</span>`;
+    }
+    if (wlRecord.status === HFS_ASSOC_STATUS.WHITELISTED) {
+      return `<span style="padding:0.08rem 0.42rem;border-radius:999px;background:rgba(16,185,129,0.2);border:1px solid rgba(52,211,153,0.5);color:#6ee7b7;font-family:monospace;font-size:0.62rem;font-weight:700;">✓ Whitelisted</span>`;
+    }
+    if (wlRecord.status === HFS_ASSOC_STATUS.SPAM) {
+      return `<span style="padding:0.08rem 0.42rem;border-radius:999px;background:rgba(244,63,94,0.2);border:1px solid rgba(251,113,133,0.5);color:#fda4af;font-family:monospace;font-size:0.62rem;font-weight:700;">🚫 Blocked</span>`;
+    }
+    return `<span style="padding:0.08rem 0.42rem;border-radius:999px;background:rgba(245,158,11,0.2);border:1px solid rgba(251,191,36,0.5);color:#fde68a;font-family:monospace;font-size:0.62rem;font-weight:700;">⚠ Pending</span>`;
+  }
+
+  function renderSelectedAssociationDetailHtml(sel) {
+    if (!sel) {
+      return `
+        <div class="slx-panel-box" style="min-height:220px;justify-content:center;align-items:center;text-align:center;">
+          <div style="font-size:0.82rem;color:#cbd5e1;font-weight:700;">Select an HFS Association on the left to inspect its live state &amp; transactions</div>
+          <div style="font-size:0.71rem;color:#94a3b8;max-width:440px;">
+            Every HFS contract your Persona has interacted with at least once appears here, enriched with live ledger balances, corporate charter shareholdings, active protocol escrows, and decoded transactions.
+          </div>
+        </div>
+      `;
+    }
+
+    const wlSt = sel.wlRecord?.status || 0;
+    const isWl = wlSt === HFS_ASSOC_STATUS.WHITELISTED;
+    const isBlocked = wlSt === HFS_ASSOC_STATUS.SPAM;
+
+    let stateSectionHtml = '';
+    if (sel.kind === 'fiat' && sel.fiatData) {
+      const fd = sel.fiatData;
+      const totalPusd = state.availablePusdUnits + state.escrowedPusdUnits;
+      stateSectionHtml = `
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:0.45rem;">
+          <div style="padding:0.52rem 0.65rem;border-radius:0.5rem;background:rgba(16,185,129,0.12);border:1px solid rgba(52,211,153,0.4);">
+            <div style="font-size:0.63rem;color:#94a3b8;font-family:monospace;">AVAILABLE BALANCE</div>
+            <div style="font-size:0.94rem;font-weight:800;color:#6ee7b7;font-family:monospace;margin-top:2px;">${esc(fd.formattedBalance)}</div>
+          </div>
+          <div style="padding:0.52rem 0.65rem;border-radius:0.5rem;background:rgba(245,158,11,0.11);border:1px solid rgba(251,191,36,0.38);">
+            <div style="font-size:0.63rem;color:#94a3b8;font-family:monospace;">ESCROWED IN CONTRACTS</div>
+            <div style="font-size:0.94rem;font-weight:800;color:#fcd34d;font-family:monospace;margin-top:2px;">${esc(fd.isCanonicalPusd ? formatPusd4(state.escrowedPusdUnits) : `0.00 ${fd.symbol}`)}</div>
+          </div>
+          <div style="padding:0.52rem 0.65rem;border-radius:0.5rem;background:rgba(56,189,248,0.11);border:1px solid rgba(56,189,248,0.38);">
+            <div style="font-size:0.63rem;color:#94a3b8;font-family:monospace;">TOTAL LEDGER POSITION</div>
+            <div style="font-size:0.94rem;font-weight:800;color:#7dd3fc;font-family:monospace;margin-top:2px;">${esc(fd.isCanonicalPusd ? formatPusd4(totalPusd) : fd.formattedBalance)}</div>
+          </div>
+        </div>
+
+        <div style="display:flex;gap:0.4rem;flex-wrap:wrap;align-items:center;">
+          ${
+            fd.isUniversalFaucet
+              ? `<button type="button" class="slx-mini-btn emerald" data-hld-claim-pusd="1" ${state.busy ? 'disabled' : ''}>💧 +25,000 PUSD Faucet</button>`
+              : ''
+          }
+          ${
+            fd.isCanonicalPusd
+              ? `<button type="button" class="slx-mini-btn sky" id="slxBtnToggleSendPusd" ${state.busy ? 'disabled' : ''}>💸 ${state.showSendPusdForm ? 'Hide Transfer' : 'Transfer PUSD'}</button>`
+              : ''
+          }
+          <a href="${esc(sel.appHref)}" class="slx-mini-btn" style="text-decoration:none;">${esc(sel.appLabel)} ↗</a>
+        </div>
+
+        ${
+          fd.isCanonicalPusd && state.showSendPusdForm
+            ? `
+          <div style="padding:0.55rem 0.68rem;border-radius:0.5rem;background:#050c19;border:1px solid rgba(56,189,248,0.45);display:flex;gap:0.42rem;flex-wrap:wrap;align-items:center;">
+            <input id="slxSendPusdToInput" type="text" class="slx-input-field" placeholder="Recipient @handle or 0x… Identity HFS" value="${esc(state.sendPusdRecipient)}" style="flex:1.4;min-width:190px;font-size:0.72rem;" />
+            <input id="slxSendPusdAmtInput" type="number" min="0.01" step="0.01" class="slx-input-field" placeholder="Amount (PUSD)" value="${esc(state.sendPusdAmount)}" style="max-width:140px;font-size:0.72rem;" />
+            <button type="button" class="slx-mini-btn emerald" id="slxBtnSubmitSendPusd" ${state.busy ? 'disabled' : ''}>💸 Send PUSD</button>
+          </div>
+        `
+            : ''
+        }
+      `;
+    } else if (sel.kind === 'charter' && sel.charterData) {
+      const cd = sel.charterData;
+      const stakeLabel = cd.ownershipPct
+        ? `${cd.ownershipPct}% of ${cd.totalSupply.toLocaleString('en-US')} Issued`
+        : cd.totalSupply > 0
+          ? `0.00% of ${cd.totalSupply.toLocaleString('en-US')} Issued`
+          : 'Governance Register';
+      const roleLabel = cd.isDirector
+        ? '✓ Active Board Director'
+        : cd.isPendingDirector
+          ? '⏳ Pending Director Consent'
+          : cd.rawBalance > 0
+            ? 'Shareholder'
+            : 'Interacted Counterparty';
+
+      stateSectionHtml = `
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:0.45rem;">
+          <div style="padding:0.52rem 0.65rem;border-radius:0.5rem;background:rgba(56,189,248,0.12);border:1px solid rgba(56,189,248,0.42);">
+            <div style="font-size:0.63rem;color:#94a3b8;font-family:monospace;">SHAREHOLDING</div>
+            <div style="font-size:0.92rem;font-weight:800;color:#7dd3fc;font-family:monospace;margin-top:2px;">${esc(cd.formattedBalance)}</div>
+          </div>
+          <div style="padding:0.52rem 0.65rem;border-radius:0.5rem;background:rgba(168,85,247,0.11);border:1px solid rgba(192,132,252,0.38);">
+            <div style="font-size:0.63rem;color:#94a3b8;font-family:monospace;">OWNERSHIP STAKE</div>
+            <div style="font-size:0.84rem;font-weight:800;color:#e9d5ff;font-family:monospace;margin-top:3px;">${esc(stakeLabel)}</div>
+          </div>
+          <div style="padding:0.52rem 0.65rem;border-radius:0.5rem;background:rgba(16,185,129,0.11);border:1px solid rgba(52,211,153,0.38);">
+            <div style="font-size:0.63rem;color:#94a3b8;font-family:monospace;">CHARTER STANDING</div>
+            <div style="font-size:0.84rem;font-weight:800;color:#6ee7b7;font-family:monospace;margin-top:3px;">${esc(roleLabel)}</div>
+          </div>
+        </div>
+        <div style="display:flex;gap:0.4rem;flex-wrap:wrap;align-items:center;">
+          <a href="/charter.html" class="slx-mini-btn sky" style="text-decoration:none;">🏛️ Open Charter ↗</a>
+          <a href="/dex.html" class="slx-mini-btn" style="text-decoration:none;">📈 Trade on dCLOB DEX ↗</a>
+        </div>
+      `;
+    } else if (sel.protoData) {
+      const pd = sel.protoData;
+      stateSectionHtml = `
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:0.45rem;">
+          <div style="padding:0.52rem 0.65rem;border-radius:0.5rem;background:rgba(245,158,11,0.11);border:1px solid rgba(251,191,36,0.4);">
+            <div style="font-size:0.63rem;color:#94a3b8;font-family:monospace;">ACTIVE ORDERS / POSITIONS</div>
+            <div style="font-size:0.82rem;font-weight:800;color:#fde68a;font-family:monospace;margin-top:3px;">${esc(pd.headline)}</div>
+          </div>
+          <div style="padding:0.52rem 0.65rem;border-radius:0.5rem;background:rgba(56,189,248,0.11);border:1px solid rgba(56,189,248,0.38);">
+            <div style="font-size:0.63rem;color:#94a3b8;font-family:monospace;">ESCROWED COLLATERAL</div>
+            <div style="font-size:0.88rem;font-weight:800;color:#7dd3fc;font-family:monospace;margin-top:2px;">${esc(formatPusd4(pd.escrowedPusdUnits || 0))}</div>
+          </div>
+          <div style="padding:0.52rem 0.65rem;border-radius:0.5rem;background:rgba(15,23,42,0.75);border:1px solid rgba(148,163,184,0.28);">
+            <div style="font-size:0.63rem;color:#94a3b8;font-family:monospace;">RECORDED INTERACTIONS</div>
+            <div style="font-size:0.86rem;font-weight:800;color:#f8fafc;font-family:monospace;margin-top:2px;">${sel.txs.length} Tx${sel.txs.length === 1 ? '' : 's'}${sel.latestBlock ? ` • Blk #${sel.latestBlock}` : ''}</div>
+          </div>
+        </div>
+        <div style="display:flex;gap:0.4rem;flex-wrap:wrap;align-items:center;">
+          ${
+            pd.claimablePusdUnits > 0
+              ? `<button type="button" class="slx-mini-btn emerald" id="slxBtnSettleWcHoldings" ${state.busy ? 'disabled' : ''}>💰 Claim +${esc(formatPusdUnits(pd.claimablePusdUnits))}</button>`
+              : ''
+          }
+          <a href="${esc(sel.appHref)}" class="slx-mini-btn sky" style="text-decoration:none;">${esc(sel.appLabel)} ↗</a>
+        </div>
+      `;
+    } else {
+      const netColor = sel.netPusdUnits > 0 ? '#6ee7b7' : sel.netPusdUnits < 0 ? '#fde68a' : '#cbd5e1';
+      stateSectionHtml = `
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:0.45rem;">
+          <div style="padding:0.52rem 0.65rem;border-radius:0.5rem;background:rgba(15,23,42,0.75);border:1px solid rgba(148,163,184,0.28);">
+            <div style="font-size:0.63rem;color:#94a3b8;font-family:monospace;">INTERACTIONS</div>
+            <div style="font-size:0.88rem;font-weight:800;color:#f8fafc;font-family:monospace;margin-top:2px;">${sel.txs.length} Tx${sel.txs.length === 1 ? '' : 's'}${sel.latestBlock ? ` • Blk #${sel.latestBlock}` : ''}</div>
+          </div>
+          <div style="padding:0.52rem 0.65rem;border-radius:0.5rem;background:rgba(56,189,248,0.1);border:1px solid rgba(56,189,248,0.34);">
+            <div style="font-size:0.63rem;color:#94a3b8;font-family:monospace;">NET PUSD FLOW</div>
+            <div style="font-size:0.88rem;font-weight:800;color:${netColor};font-family:monospace;margin-top:2px;">${sel.netPusdUnits !== 0 ? esc(formatSignedPusd4(sel.netPusdUnits)) : '0.00 PUSD'}</div>
+          </div>
+          <div style="padding:0.52rem 0.65rem;border-radius:0.5rem;background:rgba(168,85,247,0.1);border:1px solid rgba(192,132,252,0.34);">
+            <div style="font-size:0.63rem;color:#94a3b8;font-family:monospace;">SUBROUTINE TYPE</div>
+            <div style="font-size:0.8rem;font-weight:800;color:#e9d5ff;font-family:monospace;margin-top:3px;">${esc(sel.kindBadge)}</div>
+          </div>
+        </div>
+        <div style="display:flex;gap:0.4rem;flex-wrap:wrap;align-items:center;">
+          <a href="${esc(sel.appHref)}" class="slx-mini-btn sky" style="text-decoration:none;">${esc(sel.appLabel)} ↗</a>
+          <a href="/code-auditor.html" class="slx-mini-btn" style="text-decoration:none;">🔍 Audit HFS Bytecode ↗</a>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="slx-panel-box" style="border-color:rgba(56,189,248,0.48);">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:0.6rem;flex-wrap:wrap;">
+          <div style="min-width:0;flex:1;">
+            <div style="display:flex;align-items:center;gap:0.42rem;flex-wrap:wrap;">
+              <span style="font-size:1.15rem;">${sel.icon}</span>
+              <strong style="font-size:0.9rem;color:#f8fafc;">${esc(sel.title)}</strong>
+              <span style="padding:0.08rem 0.44rem;border-radius:999px;background:rgba(56,189,248,0.16);border:1px solid rgba(56,189,248,0.42);color:#7dd3fc;font-family:monospace;font-size:0.62rem;font-weight:700;">${esc(sel.kindBadge)}</span>
+              ${renderAssocWhitelistBadgeHtml(sel.wlRecord)}
+            </div>
+            <div style="font-family:monospace;font-size:0.68rem;color:#94a3b8;margin-top:4px;display:flex;align-items:center;gap:0.38rem;flex-wrap:wrap;">
+              <span>HFS <code style="color:#bae6fd;">${sel.primaryAddr}</code></span>
+              <button type="button" class="slx-mini-btn" data-copy="${sel.primaryAddr}" style="padding:0.1rem 0.36rem;font-size:0.61rem;">Copy</button>
+              ${
+                sel.shareLedgerAddr
+                  ? `<span>• Share Ledger <code style="color:#bae6fd;">${shortHex(sel.shareLedgerAddr)}</code></span>
+                     <button type="button" class="slx-mini-btn" data-copy="${sel.shareLedgerAddr}" style="padding:0.1rem 0.36rem;font-size:0.61rem;">Copy</button>`
+                  : ''
+              }
+            </div>
+          </div>
+
+          <div style="display:flex;gap:0.32rem;flex-wrap:wrap;align-items:center;">
+            ${
+              !isWl
+                ? `<button type="button" class="slx-mini-btn emerald" data-assoc-wl-status="2" data-assoc-wl-addr="${sel.primaryAddr}" data-assoc-wl-type="${esc(sel.typeName)}" data-assoc-wl-label="${esc(sel.title)}" ${state.busy ? 'disabled' : ''}>✓ Whitelist</button>`
+                : ''
+            }
+            ${
+              !isBlocked
+                ? `<button type="button" class="slx-mini-btn rose" data-assoc-wl-status="3" data-assoc-wl-addr="${sel.primaryAddr}" data-assoc-wl-type="${esc(sel.typeName)}" data-assoc-wl-label="${esc(sel.title)}" ${state.busy ? 'disabled' : ''}>🚫 Block</button>`
+                : ''
+            }
+          </div>
+        </div>
+
+        ${stateSectionHtml}
+
+        <div style="border-top:1px solid rgba(71,85,105,0.38);padding-top:0.5rem;margin-top:0.15rem;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:0.45rem;flex-wrap:wrap;margin-bottom:0.4rem;">
+            <strong style="font-size:0.77rem;color:#e2e8f0;">📜 Decoded Transactions with This HFS (${sel.txs.length})</strong>
+            <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
+              ${
+                (state.txSummary?.lowestScannedBlock || 1) > 1
+                  ? `<button type="button" class="slx-mini-btn" id="slxBtnScanOlderTxBlocks" ${state.loading ? 'disabled' : ''} style="font-size:0.63rem;padding:0.12rem 0.42rem;">⏪ Load Older Blocks</button>`
+                  : ''
+              }
+              <label style="font-size:0.66rem;color:#94a3b8;display:inline-flex;align-items:center;gap:4px;cursor:pointer;user-select:none;">
+                <input type="checkbox" id="slxTxShowRawChk" ${state.showRawTxDetails ? 'checked' : ''} />
+                ABI selectors &amp; nonces
+              </label>
+            </div>
+          </div>
+
+          <div style="border-radius:0.52rem;border:1px solid rgba(71,85,105,0.4);background:rgba(6,11,22,0.72);max-height:330px;overflow-y:auto;">
+            ${
+              sel.txs.length > 0
+                ? sel.txs
+                    .map((tx) =>
+                      renderSingleDecodedTxRowHtml(tx, {
+                        showRawTechDetails: state.showRawTxDetails,
+                      })
+                    )
+                    .join('')
+                : `<div style="padding:0.75rem;color:#94a3b8;font-size:0.72rem;">
+                     No transactions in the current scanned block window for <code>${shortHex(sel.primaryAddr)}</code>.${
+                       (state.txSummary?.lowestScannedBlock || 1) > 1
+                         ? ' Click <strong>⏪ Load Older Blocks</strong> above to scan earlier chain history.'
+                         : ''
+                     }
+                   </div>`
+            }
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderAssociationsHtml() {
+    const idRec = wallet.getIdentityRecord();
+    if (!idRec?.identityAddr) {
+      return `
+        <div class="slx-panel-box">
+          <strong style="color:#fde68a;font-size:0.84rem;">🪪 Create or Sign In to Your Persona First</strong>
+          <div style="font-size:0.74rem;color:#cbd5e1;">
+            Your HFS contract associations, PaperUSD (<code>PUSD</code>) ledger balance, corporate charter shareholdings, and transaction history belong directly to your on-chain <code>identity.wasm</code> contract.
+          </div>
+          <div>
+            <button type="button" class="slx-mini-btn emerald" id="slxHldCreateIdentityBtn">🚀 Create Persona Identity</button>
+          </div>
+        </div>
+      `;
+    }
+
+    const allAssocs = state.hfsAssociations || [];
+    const fiatCount = allAssocs.filter((a) => a.kind === 'fiat').length;
+    const charterCount = allAssocs.filter((a) => a.kind === 'charter').length;
+    const protoCount = allAssocs.filter((a) => a.kind === 'protocol').length;
+    const allTxCount = state.txSummary?.totalCount || 0;
+
+    const q = String(state.assocSearchQuery || '').trim().toLowerCase();
+    const filteredAssocs = allAssocs.filter((a) => {
+      if (state.assocKindFilter === 'fiat' && a.kind !== 'fiat') return false;
+      if (state.assocKindFilter === 'charter' && a.kind !== 'charter') return false;
+      if (state.assocKindFilter === 'protocol' && a.kind !== 'protocol') return false;
+      if (!q) return true;
+      return (
+        a.title.toLowerCase().includes(q) ||
+        a.subtitle.toLowerCase().includes(q) ||
+        a.primaryAddr.includes(q) ||
+        (a.shareLedgerAddr && a.shareLedgerAddr.includes(q)) ||
+        a.metricBadge.toLowerCase().includes(q)
+      );
+    });
+
+    const showingAllTxs = state.assocKindFilter === 'all-txs';
+    const selectedAssoc =
+      filteredAssocs.find((a) => a.id === state.selectedAssocId) ||
+      filteredAssocs[0] ||
+      null;
+
+    return `
+      <div class="slx-panel-box">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+          <div>
+            <strong style="color:#7dd3fc;font-size:0.84rem;">🔗 HFS Contract Associations (${allAssocs.length})</strong>
+            <div style="font-size:0.7rem;color:#94a3b8;margin-top:2px;">
+              Every HFS contract your Persona (<code>${shortHex(idRec.identityAddr)}</code>) has interacted with at least once — click any HFS to inspect its live balance, shareholding, escrow, or transactions.
+            </div>
+          </div>
+          <div style="display:flex;gap:0.35rem;align-items:center;flex-wrap:wrap;">
+            ${
+              state.canonicalPusdAddr
+                ? `<button type="button" class="slx-mini-btn emerald" data-hld-claim-pusd="1" ${state.busy ? 'disabled' : ''}>💧 +25,000 PUSD Faucet</button>`
+                : ''
+            }
+            <button type="button" class="slx-mini-btn" id="slxBtnRefreshHoldings" ${state.loading ? 'disabled' : ''}>
+              ${state.loading ? '⏳ Syncing…' : '↻ Sync'}
+            </button>
+          </div>
+        </div>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.45rem;flex-wrap:wrap;margin-top:0.25rem;">
+          <div style="display:flex;gap:0.3rem;flex-wrap:wrap;">
+            <button type="button" class="slx-mini-btn ${state.assocKindFilter === 'all' ? 'sky' : ''}" data-assoc-kind="all">All HFSes (${allAssocs.length})</button>
+            <button type="button" class="slx-mini-btn ${state.assocKindFilter === 'fiat' ? 'sky' : ''}" data-assoc-kind="fiat">💵 Fiat Ledgers (${fiatCount})</button>
+            <button type="button" class="slx-mini-btn ${state.assocKindFilter === 'charter' ? 'sky' : ''}" data-assoc-kind="charter">🏛️ Charters &amp; Shares (${charterCount})</button>
+            <button type="button" class="slx-mini-btn ${state.assocKindFilter === 'protocol' ? 'sky' : ''}" data-assoc-kind="protocol">🧩 Apps &amp; Protocols (${protoCount})</button>
+            <button type="button" class="slx-mini-btn ${showingAllTxs ? 'sky' : ''}" data-assoc-kind="all-txs">📜 All Tx Feed (${allTxCount})</button>
+          </div>
+
+          <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
+            <input id="slxAssocSearchInput" type="text" class="slx-input-field" placeholder="Filter HFS name or 0x…" value="${esc(state.assocSearchQuery)}" style="max-width:195px;font-size:0.7rem;padding:0.24rem 0.5rem;" />
+            <label style="font-size:0.67rem;color:#94a3b8;display:inline-flex;align-items:center;gap:4px;cursor:pointer;font-family:monospace;">
+              <input type="checkbox" id="slxChkShowZeroBalances" ${state.showZeroBalances ? 'checked' : ''} />
+              Include unvisited ledgers
+            </label>
+          </div>
+        </div>
+      </div>
+
+      ${
+        showingAllTxs
+          ? renderTxHistoryByUseCaseHtml({
+              txSummary: state.txSummary,
+              selectedAppFilter: state.txAppFilter,
+              fiatOnly: false,
+              showRawTechDetails: state.showRawTxDetails,
+              loading: state.loading,
+            })
+          : !allAssocs.length
+            ? `
+          <div class="slx-panel-box" style="align-items:flex-start;">
+            <strong style="color:#e2e8f0;font-size:0.82rem;">${state.loading ? '⏳ Scanning Subnet 1 HFS Associations &amp; Event Logs…' : 'No HFS Contract Interactions Recorded Yet'}</strong>
+            <div style="font-size:0.73rem;color:#94a3b8;">
+              ${
+                state.loading
+                  ? 'Querying on-chain ledgers, corporate charters, protocol escrows, and receipts for your Persona…'
+                  : 'Claim +25,000 PUSD from the universal faucet above or interact with any SuperLexicon app — every HFS contract you touch will automatically appear here with its live balance, shareholding, or transaction history.'
+              }
+            </div>
+          </div>
+        `
+            : `
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(295px,1fr));gap:0.65rem;align-items:start;">
+            <div class="slx-panel-box" style="padding:0.55rem;gap:0.36rem;max-height:560px;overflow-y:auto;">
+              ${
+                filteredAssocs.length
+                  ? filteredAssocs
+                      .map((a) => {
+                        const isSel = selectedAssoc && selectedAssoc.id === a.id;
+                        const metricColor =
+                          a.metricTone === 'emerald'
+                            ? '#6ee7b7'
+                            : a.metricTone === 'sky'
+                              ? '#7dd3fc'
+                              : a.metricTone === 'amber'
+                                ? '#fde68a'
+                                : '#cbd5e1';
+                        return `
+                          <button type="button" data-assoc-select="${esc(a.id)}" style="text-align:left;width:100%;padding:0.55rem 0.65rem;border-radius:0.55rem;border:1px solid ${
+                            isSel ? 'rgba(56,189,248,0.85)' : 'rgba(71,85,105,0.42)'
+                          };background:${
+                            isSel
+                              ? 'linear-gradient(135deg,rgba(14,165,233,0.2),rgba(16,185,129,0.12))'
+                              : 'rgba(6,11,22,0.72)'
+                          };color:#f8fafc;cursor:pointer;display:flex;flex-direction:column;gap:0.24rem;transition:border-color 0.14s ease,background 0.14s ease;">
+                            <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;width:100%;">
+                              <strong style="font-size:0.77rem;color:#f8fafc;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${a.icon} ${esc(a.title)}</strong>
+                              <span style="font-family:monospace;font-size:0.7rem;font-weight:800;color:${metricColor};white-space:nowrap;">${esc(a.metricBadge)}</span>
+                            </div>
+                            <div style="display:flex;justify-content:space-between;align-items:center;gap:0.35rem;width:100%;font-family:monospace;font-size:0.64rem;color:#94a3b8;">
+                              <span><code>${shortHex(a.primaryAddr)}</code> • ${a.txs.length} tx${a.txs.length === 1 ? '' : 's'}</span>
+                              ${renderAssocWhitelistBadgeHtml(a.wlRecord)}
+                            </div>
+                          </button>
+                        `;
+                      })
+                      .join('')
+                  : `<div style="padding:0.65rem;color:#94a3b8;font-size:0.73rem;">No HFS associations match your filter.</div>`
+              }
+            </div>
+
+            <div>
+              ${renderSelectedAssociationDetailHtml(selectedAssoc)}
+            </div>
+          </div>
+        `
+      }
+    `;
+  }
+
   function wireEvents(modalEl) {
     if (!modalEl) return;
 
@@ -1511,7 +2256,166 @@ export function createIdentityHoldingsTabController({
 
     modalEl.querySelector('#slxChkShowZeroBalances')?.addEventListener('change', (ev) => {
       state.showZeroBalances = Boolean(ev.currentTarget.checked);
+      synthesizeHfsAssociations(state.loadedForIdentity);
       requestRender();
+    });
+
+    modalEl.querySelectorAll('[data-assoc-select]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.selectedAssocId = btn.getAttribute('data-assoc-select') || '';
+        requestRender();
+      });
+    });
+
+    modalEl.querySelectorAll('[data-assoc-kind]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.assocKindFilter = btn.getAttribute('data-assoc-kind') || 'all';
+        requestRender();
+      });
+    });
+
+    modalEl.querySelector('#slxAssocSearchInput')?.addEventListener('input', (ev) => {
+      const inp = ev.currentTarget;
+      const pos = inp.selectionStart ?? inp.value.length;
+      state.assocSearchQuery = inp.value;
+      requestRender();
+      const nextInp = modalEl.querySelector('#slxAssocSearchInput');
+      if (nextInp) {
+        nextInp.focus();
+        try {
+          nextInp.setSelectionRange(pos, pos);
+        } catch (_) {}
+      }
+    });
+
+    modalEl.querySelectorAll('[data-assoc-wl-status]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (state.busy || typeof onUpdateWhitelist !== 'function') return;
+        const nextStatus = Number(btn.getAttribute('data-assoc-wl-status'));
+        const hfsAddr = btn.getAttribute('data-assoc-wl-addr') || '';
+        const typeName = btn.getAttribute('data-assoc-wl-type') || 'ASSET_LEDGER';
+        const label = btn.getAttribute('data-assoc-wl-label') || '';
+        state.busy = true;
+        requestRender();
+        try {
+          await onUpdateWhitelist({ hfsAddr, typeName, status: nextStatus, label });
+        } finally {
+          state.busy = false;
+          requestRender();
+        }
+      });
+    });
+
+    modalEl.querySelector('#slxBtnToggleSendPusd')?.addEventListener('click', () => {
+      state.showSendPusdForm = !state.showSendPusdForm;
+      requestRender();
+    });
+
+    modalEl.querySelector('#slxBtnSubmitSendPusd')?.addEventListener('click', async () => {
+      if (state.busy) return;
+      const toRaw = String(modalEl.querySelector('#slxSendPusdToInput')?.value || '').trim();
+      const amtRaw = String(modalEl.querySelector('#slxSendPusdAmtInput')?.value || '').trim();
+      state.sendPusdRecipient = toRaw;
+      state.sendPusdAmount = amtRaw;
+      const amtNum = Number(amtRaw);
+      if (!toRaw) {
+        setStatus('⚠ Enter a recipient @handle or 0x… Identity HFS address.');
+        requestRender();
+        return;
+      }
+      if (!Number.isFinite(amtNum) || amtNum <= 0) {
+        setStatus('⚠ Enter a positive PUSD transfer amount.');
+        requestRender();
+        return;
+      }
+      state.busy = true;
+      setStatus(`⏳ Resolving recipient "${toRaw}" & transferring ${amtNum.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} PUSD…`);
+      requestRender();
+      try {
+        const rpcUrl = getRpcUrl();
+        await hydrateFaucetManifestState();
+        const myId = await ensureLiveSealedIdentity(rpcUrl, 'Persona PUSD Transfer');
+        let toAddr = '';
+        if (/^0x[0-9a-fA-F]{40}$/.test(toRaw)) {
+          toAddr = toRaw.toLowerCase();
+        } else {
+          const cleanHandle = toRaw.replace(/^@+/, '').trim().toLowerCase();
+          const sovCtx = await resolveSovereignRegistryContext(rpcUrl).catch(() => ({}));
+          const regCandidates = Array.from(
+            new Set([sovCtx?.uniqueIdentityRegistry, state.instRegistry].filter(Boolean))
+          );
+          for (const regAddr of regCandidates) {
+            const resHex = await slxNodeRpc(rpcUrl, 'eth_call', [
+              { to: regAddr, data: UniqueIdentityRegistryAbi.resolveNickname(cleanHandle) },
+              'latest',
+            ]).catch(() => '0x');
+            const cand = decodeAddrWord(resHex);
+            if (cand && cand !== ZERO_ADDR) {
+              toAddr = cand.toLowerCase();
+              break;
+            }
+          }
+          if (!toAddr || toAddr === ZERO_ADDR) {
+            throw new Error(`Could not resolve "@${cleanHandle}" to a registered Identity HFS on Subnet 1.`);
+          }
+        }
+        if (toAddr === myId) {
+          throw new Error('Recipient is already your own Identity HFS.');
+        }
+
+        const dec = Math.max(0, Math.min(9, Number(state.canonicalPusdDecimals ?? 4)));
+        const atomicUnits = BigInt(Math.round(amtNum * 10 ** dec));
+        const priv = wallet.keypair?.privateKey;
+        if (!priv) throw new Error('Browser session keypair unavailable.');
+        const myEoa = computeAddress(priv).toLowerCase();
+        const nonce = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
+        const callData = encodeAbi('transferBankBalance(address,address,uint64)', [
+          ['address', state.canonicalPusdAddr],
+          ['address', toAddr],
+          ['uint64', atomicUnits],
+        ]);
+        const targets = Array.from(
+          new Set([myId, state.canonicalPusdAddr, toAddr, state.instRegistry].filter(Boolean))
+        );
+        const signed = signOrderedLexiconTx({
+          privateKey: priv,
+          nonce,
+          to: myId,
+          data: callData,
+          gasLimit: 6_500_000n,
+          extraTargets: targets,
+        });
+        const txHash = await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [signed.raw]);
+        const rcpt = await slxWaitForReceipt((m, p) => slxNodeRpc(rpcUrl, m, p), txHash, {
+          timeoutMs: 40_000,
+          fallbackPollMs: 320,
+        });
+        if (!rcpt || rcpt.status !== '0x1') {
+          throw new Error(`PUSD transfer reverted (${txHash})`);
+        }
+        wallet.recordExternalRpcTx?.({
+          txHash,
+          rawTx: signed.raw,
+          from: myEoa,
+          to: myId,
+          innerTargetAddr: state.canonicalPusdAddr,
+          contractLabel: 'PaperUSD Ledger',
+          fnLabel: `Transferred ${amtNum.toFixed(2)} PUSD to ${toRaw}`,
+          dataHex: callData,
+          blockNumber: Number(rcpt.blockNumber || 0),
+          nonce: Number(nonce),
+        });
+        state.sendPusdAmount = '';
+        state.showSendPusdForm = false;
+        await refresh({ force: true });
+        setStatus(`✓ Sent ${amtNum.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} PUSD to ${toRaw} (${shortHex(toAddr)})!`);
+        window.dispatchEvent(new CustomEvent('slx:pusd-updated'));
+      } catch (err) {
+        setStatus(`⚠ ${err?.message || err}`);
+      } finally {
+        state.busy = false;
+        requestRender();
+      }
     });
 
     modalEl.querySelectorAll('[data-hld-cat]').forEach((btn) => {
@@ -1645,7 +2549,10 @@ export function createIdentityHoldingsTabController({
   return {
     state,
     refresh,
+    syncIdentityAssocItems,
+    selectAssociationByAddr,
     renderCompactSummaryCardHtml,
+    renderAssociationsHtml,
     renderHtml,
     renderActivityTabHtml,
     wireEvents,

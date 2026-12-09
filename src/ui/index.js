@@ -1019,9 +1019,17 @@ export function mountSlxWalletHeader({
   }
   const hostRoot = isInline ? inlineMountContainer : modal;
 
-  const VALID_TABS = new Set(['wallet', 'holdings', 'security', 'whitelist', 'txs']);
-  let activeTab = VALID_TABS.has(initialTab) ? initialTab : 'wallet';
-  let privRevealed = false;
+  function normalizePersonaTab(rawTab) {
+    const t = String(rawTab || '').trim().toLowerCase();
+    if (t === 'devices' || t === 'wallet') return 'devices';
+    if (t === 'recovery' || t === 'security') return 'recovery';
+    if (t === 'whitelist') return 'whitelist';
+    if (t === 'associations' || t === 'holdings' || t === 'txs') return 'associations';
+    return 'devices';
+  }
+
+  let activeTab = normalizePersonaTab(initialTab);
+  let profileEditorOpen = false;
   let statusBanner = '';
   let walletAssocItems = [];
   let walletAssocVer = 4;
@@ -1045,20 +1053,43 @@ export function mountSlxWalletHeader({
     },
     requestRender: () => renderModal(),
     onSwitchTab: (nextTab) => {
-      activeTab = VALID_TABS.has(nextTab) ? nextTab : 'wallet';
+      const raw = String(nextTab || '').trim().toLowerCase();
+      if (raw === 'txs') holdingsCtrl.state.assocKindFilter = 'all-txs';
+      else if (raw === 'holdings' || raw === 'associations') holdingsCtrl.state.assocKindFilter = 'all';
+      activeTab = normalizePersonaTab(raw);
       statusBanner = '';
       onTabChange?.(activeTab);
       renderModal();
       if (activeTab === 'whitelist') refreshWalletAssocList();
-      else if (activeTab === 'security') securityCtrl.refresh();
-      else if (activeTab === 'holdings' || activeTab === 'txs') holdingsCtrl.refresh({ force: true });
+      else if (activeTab === 'recovery' || activeTab === 'devices') securityCtrl.refresh();
+      else if (activeTab === 'associations') holdingsCtrl.refresh({ force: true });
+    },
+    onUpdateWhitelist: async ({ hfsAddr, typeName, status, label }) => {
+      const cachedRpc = SlxHfsCache.load().rpcUrl || getDefaultNodeWsUrl();
+      await wallet.setHfsAssociation({
+        hfsAddr,
+        typeName,
+        status,
+        label,
+        rpcUrl: cachedRpc,
+      });
+      statusBanner =
+        status === HFS_ASSOC_STATUS.WHITELISTED
+          ? `✓ Whitelisted ${shortHex(hfsAddr)} on your Persona!`
+          : `🛑 Blocked ${shortHex(hfsAddr)} (State = 3) on your Persona!`;
+      await refreshWalletAssocList();
     },
   });
+
+  if (String(initialTab || '').trim().toLowerCase() === 'txs') {
+    holdingsCtrl.state.assocKindFilter = 'all-txs';
+  }
 
   async function refreshWalletAssocList() {
     const idRec = wallet.getIdentityRecord();
     if (!idRec?.identityAddr) {
       walletAssocItems = [];
+      holdingsCtrl.syncIdentityAssocItems?.([]);
       return;
     }
     walletAssocLoading = true;
@@ -1070,6 +1101,7 @@ export function mountSlxWalletHeader({
       });
       walletAssocVer = res.version || 2;
       walletAssocItems = res.items || [];
+      holdingsCtrl.syncIdentityAssocItems?.(walletAssocItems);
     } catch (_) {}
     walletAssocLoading = false;
     renderModal();
@@ -1091,64 +1123,56 @@ export function mountSlxWalletHeader({
     if (iconEl) iconEl.textContent = deployedNow ? '🪪' : '👁️';
     onStateUpdate?.(getAccountState());
 
-    const totalUnifiedTxCount = Math.max(
-      wallet.txHistory.length,
-      holdingsCtrl.state.txSummary?.totalCount || 0
-    );
-    const shownModalTxCount = holdingsCtrl.state.loadedForIdentity
-      ? holdingsCtrl.state.fiatOnlyTxHistory
-        ? holdingsCtrl.state.txSummary?.fiatCount || 0
-        : holdingsCtrl.state.txSummary?.totalCount || 0
-      : totalUnifiedTxCount;
-
     if (!isInline && !modal.classList.contains('is-open')) return;
 
     const wlValid = walletAssocItems.filter((x) => x.status === HFS_ASSOC_STATUS.WHITELISTED);
     const wlSpam = walletAssocItems.filter(
       (x) => x.status === HFS_ASSOC_STATUS.PENDING || x.status === HFS_ASSOC_STATUS.SPAM
     );
-    const activeHoldingsCount =
-      holdingsCtrl.state.fiatHoldings.filter((x) => x.rawBalance > 0).length +
-      holdingsCtrl.state.equityHoldings.filter((x) => x.hasAssociation).length +
-      holdingsCtrl.state.protocolHoldings.filter((x) => x.hasActive).length;
+    const assocList = holdingsCtrl.state.hfsAssociations || [];
+    const assocCount = assocList.length;
+    const unwhitelistedAssocs = assocList.filter(
+      (a) => !a.wlRecord || a.wlRecord.status !== HFS_ASSOC_STATUS.WHITELISTED
+    );
 
     hostRoot.innerHTML = `
       <div class="slx-modal-card${isInline ? ' slx-persona-inline-card' : ''}" ${isInline ? '' : 'onclick="event.stopPropagation()"'}>
         <div class="slx-modal-header">
           <div>
             <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
-              <strong style="font-size:0.96rem;color:#f8fafc;">🪪 SuperLexicon On-Chain Identity, Holdings &amp; Wallet</strong>
-              <span style="padding:0.15rem 0.5rem;border-radius:999px;background:rgba(16,185,129,0.2);border:1px solid rgba(52,211,153,0.5);color:#6ee7b7;font-family:monospace;font-size:0.68rem;font-weight:700;">Live RPC • secp256k1</span>
+              <strong style="font-size:1rem;color:#f8fafc;">🪪 Persona</strong>
+              ${
+                idRec
+                  ? `<span style="padding:0.15rem 0.55rem;border-radius:999px;background:rgba(16,185,129,0.2);border:1px solid rgba(52,211,153,0.5);color:#6ee7b7;font-family:monospace;font-size:0.68rem;font-weight:700;">@${escapeHtmlText(idRec.handle || idRec.nickname.toLowerCase())} • ${shortHex(idRec.identityAddr)}</span>`
+                  : `<span style="padding:0.15rem 0.55rem;border-radius:999px;background:rgba(245,158,11,0.18);border:1px solid rgba(251,191,36,0.45);color:#fde68a;font-family:monospace;font-size:0.68rem;font-weight:700;">Spectator • ${shortHex(kp.address)}</span>`
+              }
             </div>
             <div style="font-size:0.71rem;color:#94a3b8;margin-top:2px;">
-              ${escapeHtmlText(appTitle)} — Sovereign Identity HFS across Fiat/PaperUSD Ledgers, Equity, DEX &amp; Protocols (<code>${cachedRpc}</code>).
+              Keypair &amp; Devices • Master Key Recovery • HFS Whitelist • HFS Contract Associations
             </div>
           </div>
           ${
             isInline
-              ? `<button type="button" class="slx-mini-btn" id="slxPersonaSyncBtn">↻ Sync On-Chain</button>`
+              ? `<button type="button" class="slx-mini-btn" id="slxPersonaSyncBtn">↻ Sync</button>`
               : `<div style="display:inline-flex;align-items:center;gap:0.4rem;flex-shrink:0;">
-                   <a href="/persona.html" class="slx-mini-btn" style="text-decoration:none;" title="Open full-page Persona Identity &amp; Wallet app">↗ Persona App</a>
+                   <a href="/persona.html" class="slx-mini-btn" style="text-decoration:none;" title="Open Persona">↗ Open Persona</a>
                    <button type="button" class="slx-mini-btn" id="slxModalCloseBtn">✕ Close</button>
                  </div>`
           }
         </div>
 
         <div class="slx-modal-tabs">
-          <button type="button" class="slx-tab-btn ${activeTab === 'wallet' ? 'active' : ''}" data-slx-tab="wallet">
-            🪪 Identity &amp; Profile
+          <button type="button" class="slx-tab-btn ${activeTab === 'devices' ? 'active' : ''}" data-slx-tab="devices">
+            🔑 Keypair &amp; Devices
           </button>
-          <button type="button" class="slx-tab-btn ${activeTab === 'holdings' ? 'active' : ''}" data-slx-tab="holdings">
-            💼 Holdings &amp; Contracts${activeHoldingsCount > 0 ? ` (${activeHoldingsCount})` : ''}
-          </button>
-          <button type="button" class="slx-tab-btn ${activeTab === 'security' ? 'active' : ''}" data-slx-tab="security">
-            🔐 Passkeys &amp; Recovery
+          <button type="button" class="slx-tab-btn ${activeTab === 'recovery' ? 'active' : ''}" data-slx-tab="recovery">
+            🛡️ Master Key Recovery
           </button>
           <button type="button" class="slx-tab-btn ${activeTab === 'whitelist' ? 'active' : ''}" data-slx-tab="whitelist">
-            🛡️ HFS Whitelist &amp; Spam${wlSpam.length ? ` (${wlSpam.length}⚠️)` : wlValid.length ? ` (${wlValid.length})` : ''}
+            ✅ HFS Whitelist${wlSpam.length ? ` (${wlSpam.length}⚠️)` : wlValid.length ? ` (${wlValid.length})` : ''}
           </button>
-          <button type="button" class="slx-tab-btn ${activeTab === 'txs' ? 'active' : ''}" data-slx-tab="txs">
-            💵 Fiat Tx History (${shownModalTxCount})
+          <button type="button" class="slx-tab-btn ${activeTab === 'associations' ? 'active' : ''}" data-slx-tab="associations">
+            🔗 HFS Associations${assocCount > 0 ? ` (${assocCount})` : ''}
           </button>
         </div>
 
@@ -1156,144 +1180,166 @@ export function mountSlxWalletHeader({
           ${statusBanner ? `<div style="padding:0.48rem 0.7rem;border-radius:0.5rem;background:rgba(16,185,129,0.16);border:1px solid rgba(52,211,153,0.45);color:#a7f3d0;font-family:monospace;font-size:0.72rem;">${escapeHtmlText(statusBanner)}</div>` : ''}
 
           ${
-            activeTab === 'wallet'
+            activeTab === 'devices'
               ? `
             <div class="slx-panel-box">
-              <strong style="color:#7dd3fc;font-size:0.82rem;">🪪 Shared On-Chain Identity HFS (<code>identity.wasm</code>) &amp; Order Profile</strong>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+                <div>
+                  <strong style="color:#7dd3fc;font-size:0.84rem;">🪪 Persona Identity &amp; Browser Session Keypair</strong>
+                  <div style="font-size:0.7rem;color:#94a3b8;margin-top:2px;">
+                    Your shared on-chain <code>identity.wasm</code> account and the disposable browser <code>SessionDelegate</code> key signing app transactions on this device.
+                  </div>
+                </div>
+                <button type="button" class="slx-mini-btn" id="slxBtnGenNew" title="Sign out of this browser by rotating its disposable SessionDelegate keypair">🔄 Sign Out / Rotate Keypair</button>
+              </div>
+
               ${
                 idRec
                   ? `
                     <div class="slx-kv-row">
-                      <span class="slx-kv-label">Nickname &amp; 4-Char Tag</span>
+                      <span class="slx-kv-label">Persona Handle &amp; Nickname</span>
                       <div class="slx-kv-val">
-                        <strong style="color:#fde047;font-size:0.86rem;">${escapeHtmlText(idRec.nickname)} · ${truncAddr4(kp.address)}</strong>
+                        <strong style="color:#fde047;font-size:0.85rem;">${escapeHtmlText(idRec.nickname)}</strong>
                         <span style="color:#94a3b8;">(@${escapeHtmlText(idRec.handle)})</span>
                       </div>
                     </div>
                     <div class="slx-kv-row">
-                      <span class="slx-kv-label">Deployed Identity HFS Address</span>
+                      <span class="slx-kv-label">On-Chain Identity HFS</span>
                       <div class="slx-kv-val">
                         <span style="color:#6ee7b7;font-weight:700;">${idRec.identityAddr}</span>
                         <button type="button" class="slx-mini-btn" data-copy="${idRec.identityAddr}">Copy</button>
                       </div>
                     </div>
-                    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:0.45rem;margin-top:0.35rem;">
-                      <div>
-                        <label style="font-size:0.68rem;color:#94a3b8;display:block;margin-bottom:2px;">Public Nickname (1–24 chars)</label>
-                        <input id="slxEditNickInput" type="text" maxlength="24" class="slx-input-field" value="${escapeHtmlText(idRec.nickname)}" placeholder="Public nickname" style="width:100%;box-sizing:border-box;" />
-                      </div>
-                      <div>
-                        <label style="font-size:0.68rem;color:#94a3b8;display:block;margin-bottom:2px;">Full Name (as per Credit Card)</label>
-                        <input id="slxEditFullNameInput" type="text" maxlength="160" class="slx-input-field" value="${escapeHtmlText(idRec.fullName || '')}" placeholder="Cardholder full legal name (optional)" style="width:100%;box-sizing:border-box;" />
-                      </div>
-                    </div>
-                    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:0.45rem;margin-top:0.4rem;">
-                      <div>
-                        <label style="font-size:0.68rem;color:#94a3b8;display:block;margin-bottom:2px;">Billing Address (Credit Card Account)</label>
-                        <textarea id="slxEditBillingInput" rows="2" maxlength="480" class="slx-input-field" placeholder="Street, unit, city, postal code, country" style="width:100%;box-sizing:border-box;resize:vertical;font-family:inherit;">${escapeHtmlText(idRec.billingAddress || '')}</textarea>
-                      </div>
-                      <div>
-                        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.35rem;margin-bottom:2px;">
-                          <label style="font-size:0.68rem;color:#94a3b8;">Shipping Address (Delivery)</label>
-                          <label style="font-size:0.65rem;color:#38bdf8;cursor:pointer;display:inline-flex;align-items:center;gap:3px;">
-                            <input id="slxEditSameAsBillChk" type="checkbox" ${idRec.billingAddress && idRec.shippingAddress === idRec.billingAddress ? 'checked' : ''} />
-                            Same as Billing
-                          </label>
-                        </div>
-                        <textarea id="slxEditShippingInput" rows="2" maxlength="480" class="slx-input-field" placeholder="Delivery street, unit, city, postal code, country" style="width:100%;box-sizing:border-box;resize:vertical;font-family:inherit;">${escapeHtmlText(idRec.shippingAddress || '')}</textarea>
-                      </div>
-                    </div>
-                    <div style="display:flex;justify-content:space-between;align-items:center;gap:0.45rem;flex-wrap:wrap;margin-top:0.45rem;">
-                      <span style="font-size:0.66rem;color:#94a3b8;">🔒 Name &amp; addresses are encrypted (<code>enc1</code>) before sealing to your Identity HFS. Editable anytime.</span>
-                      <button type="button" class="slx-mini-btn emerald" id="slxBtnSaveNick">💾 Update Profile on Identity HFS</button>
-                    </div>
                   `
                   : `
                     ${
                       wallet.lastClearedIdentityNotice
-                        ? `<div style="padding:0.42rem 0.6rem;border-radius:0.45rem;background:rgba(245,158,11,0.14);border:1px solid rgba(251,191,36,0.42);color:#fde68a;font-size:0.71rem;margin-bottom:0.35rem;">
-                             Cached Identity HFS <code>${shortHex(wallet.lastClearedIdentityNotice.identityAddr)}</code> is no longer deployed on this blockchain (chain reset). Your keypair is intact — deploy a fresh Identity HFS below.
+                        ? `<div style="padding:0.42rem 0.6rem;border-radius:0.45rem;background:rgba(245,158,11,0.14);border:1px solid rgba(251,191,36,0.42);color:#fde68a;font-size:0.71rem;">
+                             Cached Identity HFS <code>${shortHex(wallet.lastClearedIdentityNotice.identityAddr)}</code> is no longer deployed on this chain. Deploy a fresh Identity below.
                            </div>`
                         : ''
                     }
-                    <div style="color:#cbd5e1;font-size:0.74rem;">
-                      No Identity HFS deployed on-chain yet for keypair <code>${shortHex(kp.address)}</code>.
-                    </div>
-                    <div>
-                      <button type="button" class="slx-mini-btn emerald" id="slxBtnCreateIdModal">🚀 Create Identity${wallet.getPreferredNickname?.() ? ` ("${escapeHtmlText(wallet.getPreferredNickname())}")` : ''} on Subnet 1</button>
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;padding:0.45rem 0.6rem;border-radius:0.48rem;background:rgba(14,165,233,0.1);border:1px solid rgba(56,189,248,0.35);">
+                      <span style="color:#cbd5e1;font-size:0.73rem;">No on-chain Persona deployed for this browser session yet.</span>
+                      <button type="button" class="slx-mini-btn emerald" id="slxBtnCreateIdModal">🚀 Create Persona${wallet.getPreferredNickname?.() ? ` ("${escapeHtmlText(wallet.getPreferredNickname())}")` : ''}</button>
                     </div>
                   `
               }
-            </div>
-
-            ${holdingsCtrl.renderCompactSummaryCardHtml()}
-
-            <div class="slx-panel-box">
-              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
-                <div>
-                  <strong style="color:#6ee7b7;font-size:0.82rem;">🔐 Hardware Passkey Custody &amp; Browser <code>SessionDelegate</code></strong>
-                  <div style="font-size:0.69rem;color:#94a3b8;margin-top:2px;">
-                    Root custody lives in your Hardware Passkeys + Option A Master Key (never stored as a hot browser wallet). This browser signs zero-gas transactions via its disposable <code>SessionDelegate</code> key.
-                  </div>
-                </div>
-                <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
-                  <button type="button" class="slx-mini-btn emerald" data-slx-tab="security">🔐 Manage Passkeys &amp; Video Selfie</button>
-                  <button type="button" class="slx-mini-btn" id="slxBtnGenNew" title="Sign out of this browser by rotating its disposable SessionDelegate">🔄 Sign Out / Reset Session</button>
-                </div>
-              </div>
 
               <div class="slx-kv-row">
-                <span class="slx-kv-label">Active Browser <code>SessionDelegate</code> EOA (<code>${truncAddr4(kp.address)}</code>)</span>
+                <span class="slx-kv-label">Browser <code>SessionDelegate</code> Keypair (<code>${truncAddr4(kp.address)}</code>)</span>
                 <div class="slx-kv-val">
                   <span style="color:#7dd3fc;font-weight:700;">${kp.address}</span>
                   <button type="button" class="slx-mini-btn" data-copy="${kp.address}">Copy</button>
                 </div>
               </div>
 
-              <details style="margin-top:0.2rem;padding-top:0.35rem;border-top:1px solid rgba(71,85,105,0.3);">
-                <summary style="cursor:pointer;font-size:0.68rem;color:#64748b;user-select:none;">🔧 Headless / Developer Session Key Override (Non-HTTPS LAN Testing)</summary>
+              ${
+                idRec
+                  ? `
+                    <details id="slxProfileEditDetails" ${profileEditorOpen ? 'open' : ''} style="margin-top:0.15rem;padding-top:0.4rem;border-top:1px solid rgba(71,85,105,0.35);">
+                      <summary style="cursor:pointer;font-size:0.73rem;color:#bae6fd;font-weight:700;user-select:none;">✏️ Edit Nickname &amp; Encrypted Billing / Shipping Profile (<code>enc1</code>)</summary>
+                      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:0.45rem;margin-top:0.45rem;">
+                        <div>
+                          <label style="font-size:0.68rem;color:#94a3b8;display:block;margin-bottom:2px;">Public Nickname (1–24 chars)</label>
+                          <input id="slxEditNickInput" type="text" maxlength="24" class="slx-input-field" value="${escapeHtmlText(idRec.nickname)}" placeholder="Public nickname" style="width:100%;box-sizing:border-box;" />
+                        </div>
+                        <div>
+                          <label style="font-size:0.68rem;color:#94a3b8;display:block;margin-bottom:2px;">Full Name (Encrypted)</label>
+                          <input id="slxEditFullNameInput" type="text" maxlength="160" class="slx-input-field" value="${escapeHtmlText(idRec.fullName || '')}" placeholder="Cardholder full legal name (optional)" style="width:100%;box-sizing:border-box;" />
+                        </div>
+                      </div>
+                      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:0.45rem;margin-top:0.4rem;">
+                        <div>
+                          <label style="font-size:0.68rem;color:#94a3b8;display:block;margin-bottom:2px;">Billing Address (Encrypted)</label>
+                          <textarea id="slxEditBillingInput" rows="2" maxlength="480" class="slx-input-field" placeholder="Street, unit, city, postal code, country" style="width:100%;box-sizing:border-box;resize:vertical;font-family:inherit;">${escapeHtmlText(idRec.billingAddress || '')}</textarea>
+                        </div>
+                        <div>
+                          <div style="display:flex;justify-content:space-between;align-items:center;gap:0.35rem;margin-bottom:2px;">
+                            <label style="font-size:0.68rem;color:#94a3b8;">Shipping Address (Encrypted)</label>
+                            <label style="font-size:0.65rem;color:#38bdf8;cursor:pointer;display:inline-flex;align-items:center;gap:3px;">
+                              <input id="slxEditSameAsBillChk" type="checkbox" ${idRec.billingAddress && idRec.shippingAddress === idRec.billingAddress ? 'checked' : ''} />
+                              Same as Billing
+                            </label>
+                          </div>
+                          <textarea id="slxEditShippingInput" rows="2" maxlength="480" class="slx-input-field" placeholder="Delivery street, unit, city, postal code, country" style="width:100%;box-sizing:border-box;resize:vertical;font-family:inherit;">${escapeHtmlText(idRec.shippingAddress || '')}</textarea>
+                        </div>
+                      </div>
+                      <div style="display:flex;justify-content:space-between;align-items:center;gap:0.45rem;flex-wrap:wrap;margin-top:0.45rem;">
+                        <span style="font-size:0.66rem;color:#94a3b8;">🔒 Name &amp; addresses are authenticated-encrypted (<code>enc1</code>) before sealing on-chain.</span>
+                        <button type="button" class="slx-mini-btn emerald" id="slxBtnSaveNick">💾 Save Profile</button>
+                      </div>
+                    </details>
+                  `
+                  : ''
+              }
+
+              <details style="margin-top:0.1rem;padding-top:0.35rem;border-top:1px solid rgba(71,85,105,0.3);">
+                <summary style="cursor:pointer;font-size:0.68rem;color:#64748b;user-select:none;">🔧 Headless / Developer Session Key Override</summary>
                 <div style="display:flex;gap:0.45rem;flex-wrap:wrap;margin-top:0.42rem;">
-                  <input id="slxImportPrivInput" type="password" class="slx-input-field" placeholder="Paste 0x… headless bot or session key" />
+                  <input id="slxImportPrivInput" type="password" class="slx-input-field" placeholder="Paste 0x… session private key" />
                   <button type="button" class="slx-mini-btn" id="slxBtnImportKey">Load Session Key</button>
                 </div>
               </details>
             </div>
+
+            ${securityCtrl.renderHtml({ section: 'devices' })}
           `
-              : activeTab === 'whitelist'
-                ? `
+              : activeTab === 'recovery'
+                ? securityCtrl.renderHtml({ section: 'recovery' })
+                : activeTab === 'whitelist'
+                  ? `
             <div class="slx-panel-box">
               <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
                 <div>
-                  <strong style="color:#7dd3fc;font-size:0.83rem;">🛡️ On-Chain Identity HFS Subroutine Whitelist Register</strong>
+                  <strong style="color:#7dd3fc;font-size:0.84rem;">✅ Whitelisting HFS Contracts (ABI v${walletAssocVer})</strong>
                   <div style="font-size:0.71rem;color:#94a3b8;margin-top:2px;">
-                    Manages validity states of associated HFS subroutines on your Identity smart contract (<code>1 = Pending</code>, <code>2 = Whitelisted</code>, <code>3 = Spam / Firewall-Blocked</code> • ABI v${walletAssocVer}).
+                    Approve trusted HFS contracts (<code>State = 2 Whitelisted</code>), review inbound requests (<code>State = 1 Pending</code>), or block unwanted contracts (<code>State = 3 Blocked</code>).
                   </div>
                 </div>
-                <button type="button" class="slx-mini-btn" id="slxBtnRefreshWlModal">${walletAssocLoading ? '⏳ Syncing…' : '↻ Sync On-Chain'}</button>
+                <button type="button" class="slx-mini-btn" id="slxBtnRefreshWlModal">${walletAssocLoading ? '⏳ Syncing…' : '↻ Sync'}</button>
               </div>
 
               ${
                 !idRec
-                  ? `<div style="color:#fde68a;font-size:0.74rem;">Create your Identity HFS first to manage your on-chain subroutine whitelist.</div>`
+                  ? `<div style="color:#fde68a;font-size:0.74rem;">Create or sign in to your Persona first to whitelist HFS contracts on-chain.</div>`
                   : `
-                <div style="display:flex;gap:0.4rem;flex-wrap:wrap;margin-top:0.2rem;">
-                  <input id="slxWlAddAddr" type="text" class="slx-input-field" placeholder="0x… HFS Subroutine Address" style="min-width:190px;" />
-                  <select id="slxWlAddType" class="slx-input-field" style="max-width:165px;min-width:130px;">
+                ${
+                  unwhitelistedAssocs.length > 0
+                    ? `
+                  <div style="display:flex;gap:0.4rem;flex-wrap:wrap;align-items:center;">
+                    <span style="font-size:0.68rem;color:#94a3b8;font-family:monospace;">Quick-fill from interacted HFSes:</span>
+                    <select id="slxWlQuickPickAssoc" class="slx-input-field" style="max-width:340px;font-size:0.7rem;">
+                      <option value="">— Pick an interacted HFS contract —</option>
+                      ${unwhitelistedAssocs
+                        .map(
+                          (a) =>
+                            `<option value="${escapeHtmlText(a.primaryAddr)}" data-q-type="${escapeHtmlText(a.typeName)}" data-q-label="${escapeHtmlText(a.title)}">${escapeHtmlText(a.title)} (${shortHex(a.primaryAddr)})</option>`
+                        )
+                        .join('')}
+                    </select>
+                  </div>
+                `
+                    : ''
+                }
+                <div style="display:flex;gap:0.4rem;flex-wrap:wrap;margin-top:0.15rem;">
+                  <input id="slxWlAddAddr" type="text" class="slx-input-field" placeholder="0x… HFS Contract Address" style="min-width:190px;" />
+                  <select id="slxWlAddType" class="slx-input-field" style="max-width:170px;min-width:130px;">
                     ${Object.keys(HFS_TYPES)
                       .map((k) => `<option value="${k}">${escapeHtmlText(HFS_TYPES[k].shortLabel)} (${k})</option>`)
                       .join('')}
                   </select>
-                  <input id="slxWlAddLabel" type="text" maxlength="48" class="slx-input-field" placeholder="Optional label" style="max-width:165px;min-width:120px;" />
+                  <input id="slxWlAddLabel" type="text" maxlength="48" class="slx-input-field" placeholder="Optional label" style="max-width:175px;min-width:120px;" />
                   <button type="button" class="slx-mini-btn emerald" id="slxBtnAddWhitelist">✓ Whitelist</button>
-                  <button type="button" class="slx-mini-btn rose" id="slxBtnAddSpam">🚫 Block Spam</button>
+                  <button type="button" class="slx-mini-btn rose" id="slxBtnAddSpam">🚫 Block</button>
                 </div>
               `
               }
             </div>
 
             <div class="slx-panel-box">
-              <strong style="color:#6ee7b7;font-size:0.81rem;">✅ Valid Whitelisted Subroutines (${wlValid.length})</strong>
-              <div style="display:flex;flex-direction:column;gap:0.4rem;max-height:200px;overflow-y:auto;">
+              <strong style="color:#6ee7b7;font-size:0.81rem;">✅ Whitelisted HFS Contracts (${wlValid.length})</strong>
+              <div style="display:flex;flex-direction:column;gap:0.4rem;max-height:240px;overflow-y:auto;">
                 ${
                   wlValid.length
                     ? wlValid
@@ -1304,31 +1350,29 @@ export function mountSlxWalletHeader({
                               <div style="display:flex;flex-direction:column;gap:2px;">
                                 <div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;">
                                   <strong>${tSpec.icon} ${escapeHtmlText(item.label || tSpec.shortLabel)}</strong>
-                                  <span style="font-family:monospace;font-size:0.66rem;color:#6ee7b7;">State 2 • WHITELISTED</span>
+                                  <span style="font-family:monospace;font-size:0.65rem;color:#6ee7b7;">WHITELISTED</span>
                                 </div>
-                                <div style="font-family:monospace;font-size:0.69rem;color:#94a3b8;">
+                                <div style="font-family:monospace;font-size:0.68rem;color:#94a3b8;">
                                   ${escapeHtmlText(item.typeName || 'HFS')} • <code>${item.hfsAddr}</code> • Blk #${item.updatedBlock}
                                 </div>
                               </div>
                               <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
+                                <button type="button" class="slx-mini-btn sky" data-wl-inspect-assoc="${item.hfsAddr}">🔗 View Data</button>
                                 <button type="button" class="slx-mini-btn" data-copy="${item.hfsAddr}">Copy</button>
-                                <button type="button" class="slx-mini-btn rose" data-wl-set-status="3" data-wl-addr="${item.hfsAddr}" data-wl-type="${escapeHtmlText(item.typeName)}" data-wl-label="${escapeHtmlText(item.label)}">🚫 Mark Spam</button>
+                                <button type="button" class="slx-mini-btn rose" data-wl-set-status="3" data-wl-addr="${item.hfsAddr}" data-wl-type="${escapeHtmlText(item.typeName)}" data-wl-label="${escapeHtmlText(item.label)}">🚫 Block</button>
                               </div>
                             </div>
                           `;
                         })
                         .join('')
-                    : `<div style="color:#94a3b8;font-size:0.73rem;">No subroutines explicitly recorded yet. Deploying any HFS or clicking <strong>+ Whitelist</strong> in any app records it here on-chain.</div>`
+                    : `<div style="color:#94a3b8;font-size:0.73rem;">No HFS contracts explicitly whitelisted yet. Add one above or click <strong>✓ Whitelist</strong> on any interacted contract in <strong>🔗 HFS Associations</strong>.</div>`
                 }
               </div>
             </div>
 
             <div class="slx-panel-box" style="border-color:rgba(245,158,11,0.45);">
-              <strong style="color:#fcd34d;font-size:0.81rem;">⚠️ Spam &amp; Unverified Subroutines (${wlSpam.length})</strong>
-              <div style="font-size:0.7rem;color:#cbd5e1;">
-                Subroutines that attempted to associate with your Identity (<code>State = 1 Pending</code>) or were blocked as Spam (<code>State = 3 Firewall-Blocked</code>).
-              </div>
-              <div style="display:flex;flex-direction:column;gap:0.4rem;max-height:200px;overflow-y:auto;">
+              <strong style="color:#fcd34d;font-size:0.81rem;">⚠️ Pending Requests &amp; Blocked HFS Contracts (${wlSpam.length})</strong>
+              <div style="display:flex;flex-direction:column;gap:0.4rem;max-height:210px;overflow-y:auto;">
                 ${
                   wlSpam.length
                     ? wlSpam
@@ -1341,10 +1385,10 @@ export function mountSlxWalletHeader({
                                 <div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;">
                                   <strong>${tSpec.icon} ${escapeHtmlText(item.label || tSpec.shortLabel)}</strong>
                                   <span style="font-family:monospace;font-size:0.66rem;color:${isBlocked ? '#fda4af' : '#fde68a'};">
-                                    State ${item.status} • ${escapeHtmlText(HFS_ASSOC_STATUS_LABELS[item.status])}
+                                    ${escapeHtmlText(HFS_ASSOC_STATUS_LABELS[item.status])}
                                   </span>
                                 </div>
-                                <div style="font-family:monospace;font-size:0.69rem;color:#cbd5e1;">
+                                <div style="font-family:monospace;font-size:0.68rem;color:#cbd5e1;">
                                   ${escapeHtmlText(item.typeName || 'HFS')} • <code>${item.hfsAddr}</code> • From ${shortHex(item.actor)}
                                 </div>
                               </div>
@@ -1352,7 +1396,7 @@ export function mountSlxWalletHeader({
                                 <button type="button" class="slx-mini-btn emerald" data-wl-set-status="2" data-wl-addr="${item.hfsAddr}" data-wl-type="${escapeHtmlText(item.typeName)}" data-wl-label="${escapeHtmlText(item.label)}">✓ Whitelist</button>
                                 ${
                                   !isBlocked
-                                    ? `<button type="button" class="slx-mini-btn rose" data-wl-set-status="3" data-wl-addr="${item.hfsAddr}" data-wl-type="${escapeHtmlText(item.typeName)}" data-wl-label="${escapeHtmlText(item.label)}">🚫 Block Spam</button>`
+                                    ? `<button type="button" class="slx-mini-btn rose" data-wl-set-status="3" data-wl-addr="${item.hfsAddr}" data-wl-type="${escapeHtmlText(item.typeName)}" data-wl-label="${escapeHtmlText(item.label)}">🚫 Block</button>`
                                     : ''
                                 }
                               </div>
@@ -1360,16 +1404,12 @@ export function mountSlxWalletHeader({
                           `;
                         })
                         .join('')
-                    : `<div style="color:#94a3b8;font-size:0.73rem;">✓ Zero pending or blocked spam subroutines in your Identity register.</div>`
+                    : `<div style="color:#94a3b8;font-size:0.73rem;">✓ Zero pending or blocked HFS contracts.</div>`
                 }
               </div>
             </div>
           `
-                : activeTab === 'holdings'
-                  ? holdingsCtrl.renderHtml()
-                  : activeTab === 'security'
-                    ? securityCtrl.renderHtml()
-                    : holdingsCtrl.renderActivityTabHtml()
+                  : holdingsCtrl.renderAssociationsHtml()
           }
         </div>
       </div>
@@ -1377,6 +1417,9 @@ export function mountSlxWalletHeader({
 
     hostRoot.querySelector('#slxModalCloseBtn')?.addEventListener('click', () => {
       modal?.classList.remove('is-open');
+    });
+    hostRoot.querySelector('#slxProfileEditDetails')?.addEventListener('toggle', (ev) => {
+      profileEditorOpen = Boolean(ev.currentTarget.open);
     });
     hostRoot.querySelector('#slxPersonaSyncBtn')?.addEventListener('click', async (ev) => {
       const btn = ev.currentTarget;
@@ -1389,7 +1432,7 @@ export function mountSlxWalletHeader({
           securityCtrl.refresh(),
           refreshWalletAssocList(),
         ]);
-        statusBanner = '✓ Synchronized Identity HFS, holdings, passkeys & subroutine whitelist.';
+        statusBanner = '✓ Synchronized Persona devices, recovery state, whitelist & HFS associations.';
       } catch (err) {
         statusBanner = `⚠ ${err.message || err}`;
       }
@@ -1398,25 +1441,50 @@ export function mountSlxWalletHeader({
     hostRoot.querySelectorAll('[data-slx-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const nextT = btn.getAttribute('data-slx-tab');
-        activeTab = VALID_TABS.has(nextT) ? nextT : 'wallet';
+        activeTab = normalizePersonaTab(nextT);
         statusBanner = '';
         onTabChange?.(activeTab);
         renderModal();
         if (activeTab === 'whitelist') {
           refreshWalletAssocList();
-        } else if (activeTab === 'security') {
+        } else if (activeTab === 'devices' || activeTab === 'recovery') {
           securityCtrl.refresh();
-        } else if (activeTab === 'holdings' || activeTab === 'wallet' || activeTab === 'txs') {
-          holdingsCtrl.refresh({ force: activeTab === 'holdings' || activeTab === 'txs' });
+        } else if (activeTab === 'associations') {
+          holdingsCtrl.refresh({ force: true });
         }
       });
     });
-    if (activeTab === 'security') {
+    if (activeTab === 'devices' || activeTab === 'recovery') {
       securityCtrl.wireEvents(hostRoot);
     }
-    if (activeTab === 'holdings' || activeTab === 'wallet' || activeTab === 'txs') {
+    if (activeTab === 'associations') {
       holdingsCtrl.wireEvents(hostRoot);
     }
+    hostRoot.querySelector('#slxWlQuickPickAssoc')?.addEventListener('change', (ev) => {
+      const sel = ev.currentTarget;
+      const opt = sel.options[sel.selectedIndex];
+      const addrInp = hostRoot.querySelector('#slxWlAddAddr');
+      const typeSel = hostRoot.querySelector('#slxWlAddType');
+      const lblInp = hostRoot.querySelector('#slxWlAddLabel');
+      if (opt && opt.value) {
+        if (addrInp) addrInp.value = opt.value;
+        const qType = opt.getAttribute('data-q-type') || '';
+        if (typeSel && qType && HFS_TYPES[qType]) typeSel.value = qType;
+        const qLbl = opt.getAttribute('data-q-label') || '';
+        if (lblInp) lblInp.value = qLbl.slice(0, 48);
+      }
+    });
+    hostRoot.querySelectorAll('[data-wl-inspect-assoc]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const addr = btn.getAttribute('data-wl-inspect-assoc') || '';
+        holdingsCtrl.selectAssociationByAddr?.(addr);
+        activeTab = 'associations';
+        statusBanner = '';
+        onTabChange?.(activeTab);
+        renderModal();
+        holdingsCtrl.refresh({ force: false });
+      });
+    });
     hostRoot.querySelector('#slxBtnRefreshWlModal')?.addEventListener('click', () => {
       refreshWalletAssocList();
     });
@@ -1439,8 +1507,8 @@ export function mountSlxWalletHeader({
         });
         statusBanner =
           targetStatus === HFS_ASSOC_STATUS.WHITELISTED
-            ? `✓ Whitelisted ${shortHex(hfsAddr)} on your Identity HFS!`
-            : `🛑 Blocked ${shortHex(hfsAddr)} as Spam (State = 3) on your Identity HFS!`;
+            ? `✓ Whitelisted ${shortHex(hfsAddr)} on your Persona!`
+            : `🛑 Blocked ${shortHex(hfsAddr)} (State = 3) on your Persona!`;
         await refreshWalletAssocList();
       } catch (err) {
         statusBanner = `⚠ ${err.message || err}`;
@@ -1471,8 +1539,8 @@ export function mountSlxWalletHeader({
           });
           statusBanner =
             nextSt === HFS_ASSOC_STATUS.WHITELISTED
-              ? `✓ Promoted ${shortHex(hfsAddr)} to Valid Whitelisted (State = 2)!`
-              : `🛑 Moved ${shortHex(hfsAddr)} to Spam / Blocked (State = 3)!`;
+              ? `✓ Whitelisted ${shortHex(hfsAddr)} (State = 2)!`
+              : `🛑 Blocked ${shortHex(hfsAddr)} (State = 3)!`;
           await refreshWalletAssocList();
         } catch (err) {
           statusBanner = `⚠ ${err.message || err}`;
@@ -1534,7 +1602,7 @@ export function mountSlxWalletHeader({
           },
           { rpcUrl: cachedRpc }
         );
-        statusBanner = `✓ Updated Identity HFS profile ("${nextNick}")!`;
+        statusBanner = `✓ Updated Persona profile ("${nextNick}")!`;
         if (onWalletSwitch) await onWalletSwitch(wallet.keypair);
       } catch (err) {
         statusBanner = `⚠ ${err.message || err}`;
@@ -1564,8 +1632,8 @@ export function mountSlxWalletHeader({
         const imported = wallet.importPrivateKey(inp?.value || '');
         const verified = await wallet.resolveVerifiedIdentity?.(cachedRpc, { force: true }).catch(() => null);
         statusBanner = verified
-          ? `Loaded session key ${shortHex(imported.address)} (Identity HFS ${shortHex(verified.identityAddr)} verified on-chain)`
-          : `Loaded session key ${shortHex(imported.address)} — no Identity HFS deployed on this chain yet`;
+          ? `Loaded session key ${shortHex(imported.address)} (Persona ${shortHex(verified.identityAddr)} verified on-chain)`
+          : `Loaded session key ${shortHex(imported.address)} — no Persona deployed on this chain yet`;
         if (onWalletSwitch) await onWalletSwitch(imported);
         holdingsCtrl.refresh({ force: true });
         renderModal();
@@ -1580,8 +1648,11 @@ export function mountSlxWalletHeader({
     modal.onclick = () => modal.classList.remove('is-open');
   }
 
-  function setTab(nextTab = 'wallet') {
-    activeTab = VALID_TABS.has(nextTab) ? nextTab : 'wallet';
+  function setTab(nextTab = 'devices') {
+    const raw = String(nextTab || '').trim().toLowerCase();
+    if (raw === 'txs') holdingsCtrl.state.assocKindFilter = 'all-txs';
+    else if (raw === 'holdings' || raw === 'associations') holdingsCtrl.state.assocKindFilter = 'all';
+    activeTab = normalizePersonaTab(raw);
     statusBanner = '';
     onTabChange?.(activeTab);
     if (!isInline && modal) {
@@ -1590,7 +1661,7 @@ export function mountSlxWalletHeader({
     renderModal();
     if (activeTab === 'whitelist') {
       refreshWalletAssocList();
-    } else if (activeTab === 'security') {
+    } else if (activeTab === 'devices' || activeTab === 'recovery') {
       securityCtrl.refresh();
     }
     const cachedRpc = SlxHfsCache.load().rpcUrl || getDefaultNodeWsUrl();
@@ -1598,18 +1669,19 @@ export function mountSlxWalletHeader({
       .resolveVerifiedIdentity?.(cachedRpc, { force: true })
       .then(() => {
         renderModal();
+        refreshWalletAssocList();
         return holdingsCtrl.refresh({ force: true });
       })
       .catch(() => {});
     holdingsCtrl.refresh({ force: true });
   }
 
-  function openModal(tab = 'wallet') {
+  function openModal(tab = 'devices') {
     setTab(tab);
   }
 
   wrap.querySelector('#slxWalletOpenBtn')?.addEventListener('click', () => {
-    openModal('wallet');
+    openModal('devices');
   });
 
   wallet.onChange(() => {
@@ -1619,10 +1691,10 @@ export function mountSlxWalletHeader({
   if (isInline) {
     renderModal();
     if (activeTab === 'whitelist') refreshWalletAssocList();
-    else if (activeTab === 'security') securityCtrl.refresh();
+    else if (activeTab === 'devices' || activeTab === 'recovery') securityCtrl.refresh();
   }
 
-  // Proactively verify cached Identity HFS & hydrate holdings on mount!
+  // Proactively verify cached Identity HFS & hydrate associations on mount!
   Promise.resolve()
     .then(() => SlxHfsCache.hydrateWithManifest())
     .then(({ cache }) => {
@@ -1632,10 +1704,8 @@ export function mountSlxWalletHeader({
     .then(() => {
       onStateUpdate?.(getAccountState());
       renderModal();
-      if (isInline) {
-        refreshWalletAssocList();
-        securityCtrl.refresh();
-      }
+      refreshWalletAssocList();
+      securityCtrl.refresh();
       return holdingsCtrl.refresh({ force: isInline });
     })
     .catch(() => {});
@@ -1652,9 +1722,9 @@ export function mountSlxWalletHeader({
 export function mountSlxPersonaWorkspace({
   wallet,
   mountContainer,
-  initialTab = 'wallet',
+  initialTab = 'devices',
   onTabChange = null,
-  appTitle = 'Persona — Sovereign Identity & Wallet',
+  appTitle = 'Persona',
   onWalletSwitch = null,
   onStateUpdate = null,
 }) {
@@ -4032,9 +4102,9 @@ export const SLX_PLATFORM_APPS = [
   {
     id: 'persona',
     icon: '🪪',
-    label: 'Identity — Sovereign Account & Wallet',
-    shortLabel: 'Identity',
-    sub: 'Sovereign Identity HFS, Passkeys, Holdings & Recovery',
+    label: 'Persona',
+    shortLabel: 'Persona',
+    sub: 'Keypairs & Devices, Master Key Recovery, HFS Whitelist & Associations',
     href: '/persona.html',
     group: '1. Personal',
   },

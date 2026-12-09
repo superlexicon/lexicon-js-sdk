@@ -3331,10 +3331,10 @@ export function registerSlxUseCaseDocs(appId, { description = null, instructions
 registerSlxUseCaseDocs('persona', {
   description: {
     icon: '🪪',
-    title: 'Persona — Sovereign On-Chain Identity, Passkey Custody & Multi-Ledger Wallet',
+    title: 'Persona',
     href: '/persona.html',
     tagline:
-      'One sovereign smart-contract account (identity.wasm) across every SuperLexicon app — hardware NIST P-256 Passkeys, post-quantum & video-selfie recovery, encrypted order profile, HFS spam firewall, and multi-ledger portfolio.',
+      'Keypair & device management, master key & video-selfie recovery, HFS contract whitelisting, and live HFS contract associations with inline balances, shareholdings, and transactions.',
     featurePills: [
       { label: '93.9 KiB identity.wasm Smart Account', tone: 'cyan' },
       { label: 'NIST P-256 Hardware Passkeys', tone: 'emerald' },

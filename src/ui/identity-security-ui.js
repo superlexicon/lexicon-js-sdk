@@ -401,7 +401,7 @@ export function createIdentitySecurityTabController({
     requestRender();
   }
 
-  function renderHtml() {
+  function renderHtml({ section = 'all' } = {}) {
     const idRec = wallet.getIdentityRecord?.();
     const myEoa = wallet.keypair.address.toLowerCase();
     const activePasskeys = state.passkeys.filter((p) => p.status === PASSKEY_STATUS_ACTIVE);
@@ -451,9 +451,9 @@ export function createIdentitySecurityTabController({
       <div class="slx-panel-box" style="border-color:rgba(56,189,248,0.45);">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
           <div>
-            <strong style="color:#6ee7b7;font-size:0.84rem;">🔐 Seedless Hardware WebAuthn Passkeys (<code>Identity</code> v8 • <code>NIST P-256</code>)</strong>
+            <strong style="color:#6ee7b7;font-size:0.84rem;">🔐 Hardware WebAuthn Passkeys (<code>Identity</code> v8 • <code>NIST P-256</code>)</strong>
             <div style="font-size:0.7rem;color:#94a3b8;margin-top:2px;">
-              Up to 4 hardware Passkey slots (FaceID, TouchID, Android Biometric, YubiKey Bio). Ephemeral browser <code>SessionDelegate</code> (<code>${shortHex(myEoa)}</code>) signs zero-gas txs with zero admin custody power.
+              Up to 4 hardware Passkey slots (FaceID, TouchID, Android Biometric, YubiKey Bio). Ephemeral browser <code>SessionDelegate</code> (<code>${shortHex(myEoa)}</code>) signs everyday app transactions without admin custody power.
             </div>
           </div>
           <button type="button" class="slx-mini-btn" id="slxSecRefreshBtn">${state.loading ? '⏳ Syncing…' : '↻ Sync'}</button>
@@ -632,11 +632,12 @@ export function createIdentitySecurityTabController({
       <div class="slx-panel-box" style="border-color:rgba(16,185,129,0.5);background:linear-gradient(155deg,rgba(6,78,59,0.22) 0%,rgba(15,23,42,0.92) 100%);">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:0.5rem;flex-wrap:wrap;">
           <div>
-            <strong style="color:#6ee7b7;font-size:0.84rem;">🎥 Option A <code>2</code>-Key Custody &amp; 3-Oracle Video-Selfie Recovery (<code>Identity</code> v8)</strong>
+            <strong style="color:#6ee7b7;font-size:0.84rem;">🛡️ Master Key &amp; 3-Oracle Video-Selfie Recovery (<code>Identity</code> v8)</strong>
             <div style="font-size:0.7rem;color:#cbd5e1;margin-top:2px;">
               <strong>Daily txs:</strong> 1 Passkey. <strong>Add/Remove/Rotate:</strong> any 2 distinct keys (<code>Passkey₁ + Passkey₂</code> or <code>Passkey + Master Key</code>). <strong>Lost all devices + Master Key:</strong> <code>2-of-3</code> Video Selfie + 6-Digit Hand-Gesture OTP over WebSocket.
             </div>
           </div>
+          ${section === 'recovery' ? `<button type="button" class="slx-mini-btn" id="slxSecRefreshBtn">${state.loading ? '⏳ Syncing…' : '↻ Sync'}</button>` : ''}
         </div>
 
         ${
@@ -723,6 +724,17 @@ export function createIdentitySecurityTabController({
       </div>
     `;
 
+    if (section === 'devices') {
+      return `
+        ${inboundInviteHtml}
+        ${passkeyCardHtml}
+      `;
+    }
+    if (section === 'recovery') {
+      return `
+        ${optionACardHtml}
+      `;
+    }
     return `
       ${inboundInviteHtml}
       ${passkeyCardHtml}
