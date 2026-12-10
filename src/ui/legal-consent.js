@@ -695,14 +695,19 @@ export function mountLegalConsent() {
   document.body.appendChild(banner);
 
   // -------------------------------------------------------------------------
-  // 3. Persistent Footer Strip Across All Pages
+  // 3. Persistent Footer Strip Across All Pages (Adopts Static #slxLegalFooterBar If Present)
   // -------------------------------------------------------------------------
-  const footerStrip = document.createElement('div');
-  footerStrip.id = 'slxLegalFooterBar';
   const existingFooter = document.querySelector('body > footer');
-  footerStrip.className = existingFooter
-    ? 'slx-legal-footer-strip slx-embedded-in-footer'
-    : 'slx-legal-footer-strip';
+  let footerStrip = document.getElementById('slxLegalFooterBar');
+  const hadExistingStrip = Boolean(footerStrip);
+  if (!footerStrip) {
+    footerStrip = document.createElement('div');
+    footerStrip.id = 'slxLegalFooterBar';
+  }
+  footerStrip.className =
+    existingFooter || footerStrip.closest('footer')
+      ? 'slx-legal-footer-strip slx-embedded-in-footer'
+      : 'slx-legal-footer-strip';
 
   footerStrip.innerHTML = `
     <div class="slx-legal-footer-links">
@@ -724,10 +729,12 @@ export function mountLegalConsent() {
     </div>
   `;
 
-  if (existingFooter) {
-    existingFooter.appendChild(footerStrip);
-  } else {
-    document.body.appendChild(footerStrip);
+  if (!hadExistingStrip) {
+    if (existingFooter) {
+      existingFooter.appendChild(footerStrip);
+    } else {
+      document.body.appendChild(footerStrip);
+    }
   }
 
   // -------------------------------------------------------------------------

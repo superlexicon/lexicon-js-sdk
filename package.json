@@ -10,7 +10,8 @@
   },
   "homepage": "https://github.com/superlexicon/lexicon-js-sdk",
   "sideEffects": [
-    "**/*.css"
+    "**/*.css",
+    "./src/ui/legal-consent.js"
   ],
   "main": "./src/index.js",
   "types": "./src/index.d.ts",
