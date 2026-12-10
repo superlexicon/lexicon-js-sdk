@@ -230,18 +230,18 @@ function injectStyles() {
     /* Persistent Footer Bar */
     .slx-legal-footer-strip {
       max-width: 1600px;
-      margin: 12px auto 0 auto;
-      padding: 10px 16px 18px 16px;
-      border-top: 1px solid rgba(148, 163, 184, 0.16);
+      margin: 16px auto 0 auto;
+      padding: 14px 16px 22px 16px;
+      border-top: 1px solid rgba(148, 163, 184, 0.2);
       text-align: center;
-      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 11px;
-      line-height: 1.6;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      font-size: 11.5px;
+      line-height: 1.65;
       color: #94a3b8;
     }
     .slx-legal-footer-strip.slx-embedded-in-footer {
-      margin-top: 8px;
-      padding: 8px 0 0 0;
+      margin-top: 4px;
+      padding: 12px 0 4px 0;
     }
     .slx-legal-footer-links {
       display: flex;
@@ -249,7 +249,9 @@ function injectStyles() {
       justify-content: center;
       flex-wrap: wrap;
       gap: 6px 14px;
-      margin-bottom: 4px;
+      margin-bottom: 6px;
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
     }
     .slx-legal-footer-link {
       background: none;
@@ -260,19 +262,42 @@ function injectStyles() {
       font-weight: 600;
       cursor: pointer;
       text-decoration: underline;
-      text-decoration-color: rgba(148, 163, 184, 0.4);
+      text-decoration-color: rgba(148, 163, 184, 0.42);
       text-underline-offset: 3px;
       transition: color 0.15s ease;
     }
     .slx-legal-footer-link:hover {
-      color: #fcd34d;
-      text-decoration-color: rgba(252, 211, 77, 0.7);
+      color: #38bdf8;
+      text-decoration-color: rgba(56, 189, 248, 0.75);
+    }
+    .slx-legal-footer-entity {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: #cbd5e1;
+      margin: 2px auto 3px auto;
     }
     .slx-legal-footer-micro {
-      font-size: 10.2px;
+      font-size: 10.5px;
       color: #64748b;
       max-width: 1080px;
       margin: 0 auto;
+    }
+    body.theme-light .slx-legal-footer-strip {
+      border-top-color: rgba(100, 116, 139, 0.28);
+      color: #475569;
+    }
+    body.theme-light .slx-legal-footer-link {
+      color: #1e293b;
+      text-decoration-color: rgba(71, 85, 105, 0.45);
+    }
+    body.theme-light .slx-legal-footer-link:hover {
+      color: #0284c7;
+    }
+    body.theme-light .slx-legal-footer-entity {
+      color: #1e293b;
+    }
+    body.theme-light .slx-legal-footer-micro {
+      color: #64748b;
     }
 
     /* Full Legal, Risk & Cookie Modal */
@@ -522,63 +547,59 @@ export function mountLegalConsent() {
   backdrop.innerHTML = `
     <div class="slx-legal-modal" onclick="event.stopPropagation()">
       <div class="slx-legal-modal-hdr">
-        <h2 id="slxLegalModalTitle">⚖️ SuperLexicon — Risk Disclaimer, Non-Solicitation &amp; Cookie / Storage Policy</h2>
+        <h2 id="slxLegalModalTitle">⚖️ Superlexicon Pte. Ltd. — Legal Terms, Privacy, Cookies &amp; Risk Disclosures</h2>
         <button type="button" class="slx-legal-btn slx-legal-btn-secondary" id="slxLegalCloseTopBtn" aria-label="Close">✕</button>
       </div>
 
       <div class="slx-legal-tabs" role="tablist">
-        <button type="button" class="slx-legal-tab slx-active" data-slx-tab="all">All Clauses</button>
-        <button type="button" class="slx-legal-tab" data-slx-tab="risk">⚠️ Risk &amp; Losses</button>
-        <button type="button" class="slx-legal-tab" data-slx-tab="securities">🚫 No Solicitation</button>
+        <button type="button" class="slx-legal-tab slx-active" data-slx-tab="all">All Policies</button>
+        <button type="button" class="slx-legal-tab" data-slx-tab="terms">📄 Terms &amp; Conditions</button>
+        <button type="button" class="slx-legal-tab" data-slx-tab="privacy">🔒 Privacy Policy</button>
         <button type="button" class="slx-legal-tab" data-slx-tab="cookies">🍪 Cookies &amp; Storage</button>
+        <button type="button" class="slx-legal-tab" data-slx-tab="securities">🚫 Risk &amp; Non-Solicitation</button>
         <button type="button" class="slx-legal-tab" data-slx-tab="testnet">🧪 Testnet &amp; SLXR</button>
       </div>
 
       <div class="slx-legal-modal-body" id="slxLegalModalBody">
-        <div class="slx-legal-callout-cheeky" data-slx-pane="risk">
-          <h3>⚡ THE CHEEKY (YET DEAD-SERIOUS) REALITY CHECK: FUN PROTOCOL ≠ SAFE INVESTMENT</h3>
-          <p style="margin:0;">
-            Let&rsquo;s be honest: firing Sub-GHz radio bursts across rooms without an ISP, matching limit orders on a zero-gas CLOB DEX, and staging simultaneous coups in <em>Fractured Hegemony</em> or <em>Cipher Noir</em> can make the SuperLexicon protocol feel <strong>dangerously fun</strong>. Do <strong>not</strong> let cool RF engineering or slick live dApps trick your brain into thinking an early-stage hardware + Layer-1 blockchain venture is a safe bet. Deep-tech startups and experimental protocols are <strong>brutally risky</strong> — hardware delays, spectrum rules, consensus bugs, zero market adoption, or regulatory shifts can result in <strong>heavy or total (100%, straight-to-$0.00) losses</strong>. Enjoy the tech, verify every block hash yourself, and never commit a single dollar to any high-risk startup or digital asset unless you could watch it evaporate tomorrow without losing sleep.
-          </p>
-        </div>
-
-        <div class="slx-legal-section" data-slx-pane="securities">
-          <h3>1. No Offer, No Solicitation &amp; Private Financing Notice</h3>
+        <div class="slx-legal-section" data-slx-pane="terms">
+          <h3>1. Terms of Service &amp; Conditions of Use</h3>
           <p>
-            Nothing on this website, presentation deck, technical or financial appendix, block explorer, or interactive application constitutes (or should be construed as) an offer to sell, a solicitation of an offer to buy, a public offering, or a recommendation or endorsement of any equity, shares, debt, convertible instrument, SAFE/SAFT, token, or other security or financial instrument in any jurisdiction worldwide — including under the <strong>U.S. Securities Act of 1933</strong> (and <strong>SEC Regulation D Rule 506(b)</strong>), the <strong>U.K. Financial Services and Markets Act 2000 (FSMA) Financial Promotion Order</strong>, the <strong>EU Markets in Crypto-Assets Regulation (MiCA) / Prospectus Regulation</strong>, or the <strong>Singapore Securities and Futures Act (SFA)</strong>.
+            This website, presentation platform, App Directory, Block Explorer, and associated software interfaces (collectively, the <strong>&ldquo;Platform&rdquo;</strong>) are operated by <strong>Superlexicon Pte. Ltd.</strong>, a company incorporated in the Republic of Singapore with its registered office at <strong>B1-65, 3 South Buona Vista Road, Singapore 118136</strong> (<strong>&ldquo;Superlexicon&rdquo;</strong>, <strong>&ldquo;we&rdquo;</strong>, or <strong>&ldquo;us&rdquo;</strong>). By accessing or using the Platform, you agree to be bound by these Terms &amp; Conditions.
           </p>
           <ul>
-            <li><strong>Informational &amp; Technical Demonstration Only:</strong> All materials published by SuperLexicon and its contributors/affiliates are provided strictly for general informational, architectural, and technical evaluation purposes.</li>
-            <li><strong>Definitive Agreements Govern Exclusively:</strong> Any prospective capital-raising transaction, if ever undertaken, will be conducted strictly on a confidential, private-placement basis with verified accredited, qualified, professional, or institutional investors pursuant to definitive written offering memoranda and subscription agreements, which supersede every statement on this site in its entirety.</li>
-            <li><strong>No Investment, Legal, or Tax Advice:</strong> Nothing herein constitutes financial, investment, trading, legal, accounting, or tax advice. Always consult your own independent licensed legal, tax, and financial advisors.</li>
+            <li><strong>Acceptable Use &amp; Spectrum Compliance:</strong> You agree not to misuse the Platform, interfere with validator nodes or WebSocket RPC endpoints, transmit unlawful or malicious payloads, attempt unauthorized access to encrypted data rooms, or operate Sub-GHz radio hardware outside applicable local spectrum regulations (including IMDA SRD, FCC Part 15, and ETSI EN 300 220 rules).</li>
+            <li><strong>Intellectual Property:</strong> Except for components explicitly licensed under open-source licenses on our public repositories, all proprietary protocol software, trademarks, hardware industrial designs, CAD assets, and presentation materials remain the exclusive intellectual property of <strong>Superlexicon Pte. Ltd.</strong> and its licensors.</li>
+            <li><strong>Disclaimer of Warranties &amp; Limitation of Liability:</strong> The Platform, testnet nodes, Halt-Free Subroutines (<code>.wasm</code>), and UI archives are provided strictly <strong>&ldquo;AS IS&rdquo;</strong> and <strong>&ldquo;AS AVAILABLE&rdquo;</strong> without warranties of any kind, express or implied. To the fullest extent permitted by law, Superlexicon Pte. Ltd. and its directors, officers, and employees shall not be liable for any direct, indirect, incidental, consequential, or punitive damages arising from your access to or use of the Platform or experimental testnet networks.</li>
+            <li><strong>Governing Law &amp; Jurisdiction:</strong> These Terms &amp; Conditions and any dispute arising out of or in connection with the Platform are governed by and construed in accordance with the laws of the <strong>Republic of Singapore</strong>, subject to the exclusive jurisdiction of the courts of Singapore.</li>
           </ul>
         </div>
 
-        <div class="slx-legal-section" data-slx-pane="risk">
-          <h3>2. Early-Stage Startup, Protocol &amp; Forward-Looking Statement Risks</h3>
+        <div class="slx-legal-section" data-slx-pane="privacy">
+          <h3>2. Privacy Policy (Singapore PDPA &amp; GDPR Notice)</h3>
           <p>
-            Early-stage deep-tech hardware and decentralized protocol development involves a high degree of risk, uncertainty, and potential illiquidity:
+            <strong>Superlexicon Pte. Ltd.</strong> respects visitor privacy and adheres to data-minimization principles under the <strong>Singapore Personal Data Protection Act 2012 (PDPA)</strong> and, where applicable, the <strong>EU/UK General Data Protection Regulation (GDPR)</strong>.
           </p>
           <ul>
-            <li><strong>Total Loss &amp; Illiquidity Risk:</strong> Early-stage ventures frequently fail. Any investment in an early-stage startup or participation in an experimental protocol is speculative, completely illiquid, and may result in a <strong>100% loss of capital</strong>.</li>
-            <li><strong>Unaudited Forward-Looking Statements:</strong> All enterprise valuation models, 5-year P&amp;L projections, TAM/SAM/SOM figures, unit BOM estimates, execution roadmaps, and RF range/throughput extrapolations (including Slides <code>01–07</code>, <code>B1–B6</code>, and <code>T1–T5</code>) are unaudited, illustrative forward-looking engineering and business targets based on assumptions that may prove materially inaccurate. Actual outcomes may differ drastically.</li>
-            <li><strong>Experimental Cryptography &amp; RF Software/Hardware:</strong> All smart contracts (Halt-Free Subroutines), Rust consensus engines, and Sub-GHz MCU firmware are provided <strong>&ldquo;AS IS&rdquo;</strong> without warranty of any kind. Hardware and radio links must only be operated in compliance with local spectrum laws (e.g., FCC Part 15, ETSI EN 300 220, IMDA SRD bands).</li>
+            <li><strong>Self-Custodied Local Keys (Zero Server Custody):</strong> Cryptographic keypairs, Passkey credential handles, and locally cached UI bundles generated in your browser remain on your device. Private keys are never transmitted to or stored by Superlexicon Pte. Ltd.</li>
+            <li><strong>Network &amp; RPC Telemetry:</strong> Connecting to the website or live validator WebSocket RPC endpoints transmits standard technical connection metadata (IP address, user-agent header, and signed public testnet transactions) strictly as required to deliver web assets, stream block headers, and maintain network security against denial-of-service abuse.</li>
+            <li><strong>Due Diligence Data Room Requests:</strong> If you voluntarily submit an access request for locked due-diligence materials, the contact details you provide (such as your name, firm/organization, email address, and optional note) are end-to-end encrypted to our Data Room Administrator and used solely to verify your identity, evaluate confidentiality eligibility, and manage data-room access grants.</li>
+            <li><strong>No Sale or Third-Party Monetization:</strong> We do <strong>not</strong> sell, rent, or trade personal data to data brokers, advertisers, or third parties.</li>
+            <li><strong>Access, Correction &amp; DPO Contact:</strong> Inquiries regarding personal data access, correction, or withdrawal of consent under the PDPA may be directed in writing to: <em>The Data Protection Officer, Superlexicon Pte. Ltd., B1-65, 3 South Buona Vista Road, Singapore 118136</em>.</li>
           </ul>
         </div>
 
         <div class="slx-legal-section" data-slx-pane="cookies">
-          <h3>3. Cookie, Local Browser Storage &amp; Privacy Policy (GDPR / ePrivacy / PECR / CCPA / PDPA)</h3>
+          <h3>3. Cookie &amp; Local Browser Storage Policy</h3>
           <p>
-            <strong>Zero Tracking, Analytics, or Advertising Cookies:</strong> SuperLexicon does <strong>not</strong> set third-party advertising cookies, cross-site tracking pixels, behavioral profiling identifiers, or analytics cookies (no Google Analytics, Meta Pixel, or ad-tech SDKs), and we never sell or rent visitor data.
+            <strong>Zero Tracking, Analytics, or Advertising Cookies:</strong> Superlexicon Pte. Ltd. does <strong>not</strong> set third-party advertising cookies, cross-site tracking pixels, behavioral profiling identifiers, or analytics cookies (no Google Analytics, Meta Pixel, or ad-tech SDKs).
           </p>
           <p>
-            <strong>Strictly Necessary Local Storage (Functional Exemption):</strong> To operate the interactive presentation, live Block Explorer, and Subnet 1 testnet dApps, your browser stores a small set of strictly necessary local state entries directly on your device:
+            <strong>Strictly Necessary Functional Browser Storage:</strong> To run the presentation, App Directory, Block Explorer, and on-chain applications without centralized user databases, your browser stores strictly necessary functional data locally on your device:
           </p>
           <ul>
-            <li><code>localStorage['${CONSENT_STORAGE_KEY}']</code>: Remembers that you acknowledged this notice so the bottom banner does not reappear on every page navigation.</li>
-            <li><code>sessionStorage</code> (Tab-Scoped Deck Key): Temporarily caches an unlocked slide-deck decryption key inside your active browser tab; automatically erased when you close the tab.</li>
-            <li><code>localStorage['slx_*']</code> (Testnet Wallet &amp; dApp Sandbox State): Stores locally generated <code>secp256k1</code> testnet keypairs, simulated DEX order match history, and Charter/game UI state on your machine. Private keys never leave your browser; only signed zero-value testnet transactions are sent to Subnet 1 RPC nodes.</li>
-            <li><strong>Direct Testnet RPC &amp; Typography Requests:</strong> Viewing live Subnet 1 telemetry opens WebSocket / JSON-RPC connections to SuperLexicon testnet nodes (which process standard IP connection metadata solely to serve blocks and relay testnet transactions) and loads standard web fonts (<code>Inter</code> / <code>JetBrains Mono</code>).</li>
+            <li><code>localStorage['${CONSENT_STORAGE_KEY}']</code>: Records acknowledgement of this policy banner.</li>
+            <li><code>IndexedDB['slx_app_bundle_cas_v1']</code> &amp; <code>localStorage['slx_personal_app_container_v1']</code>: Caches <code>keccak256</code>-verified application UI archives retrieved from validator nodes (<code>0x0101</code>) that you choose to install.</li>
+            <li><code>localStorage['slx_*']</code> &amp; <code>sessionStorage</code>: Stores your local testnet wallet/Identity metadata and temporary tab session state.</li>
           </ul>
           <div class="slx-legal-storage-box">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
@@ -590,12 +611,30 @@ export function mountLegalConsent() {
           </div>
         </div>
 
-        <div class="slx-legal-section" data-slx-pane="testnet">
-          <h3>4. Live Testnet Sandbox &amp; <code>SLXR</code> Contingent Rebate Disclaimers</h3>
+        <div class="slx-legal-callout-cheeky" data-slx-pane="securities">
+          <h3>⚡ IMPORTANT REALITY CHECK: LIVE ENGINEERING DEMO ≠ SAFE INVESTMENT</h3>
+          <p style="margin:0;">
+            Firing Sub-GHz radio consensus bursts without an ISP, trading on a deterministic limit order book, and running sovereign on-chain apps can feel exciting — but early-stage deep-tech hardware and Layer-1 blockchain ventures carry <strong>extreme technical, manufacturing, regulatory, and market risks</strong>, including the risk of <strong>heavy or total (100%) loss of capital</strong>. Nothing on this Platform is an offer to sell or a solicitation of an offer to buy any security, share, or financial instrument.
+          </p>
+        </div>
+
+        <div class="slx-legal-section" data-slx-pane="securities">
+          <h3>4. No Offer, Non-Solicitation &amp; Forward-Looking Statements</h3>
+          <p>
+            Nothing on this Platform constitutes an offer to sell, a solicitation of an offer to buy, a public offering, or a financial promotion of any equity, shares, debt, SAFE/SAFT, token, or other security or regulated product in any jurisdiction — including under the <strong>Singapore Securities and Futures Act 2001 (SFA)</strong>, the <strong>U.S. Securities Act of 1933</strong> (and <strong>SEC Regulation D</strong>), the <strong>U.K. Financial Services and Markets Act 2000 (FSMA)</strong>, or the <strong>EU MiCA / Prospectus Regulation</strong>.
+          </p>
           <ul>
-            <li><strong>Zero-Value Testnet Assets Only:</strong> Every live transaction, block, DEX market (<code>DiscreteTimeCLOB</code>), dark-pool game, Sovereign Charter bond, Commerce escrow, and token balance (including <code>SLXR</code>, <code>SLX</code>, and simulated fiat/commodity tickers such as <code>SGD</code> or <code>USD</code>) runs on an <strong>experimental Testnet</strong> and carries <strong>zero real-world monetary value ($0.00)</strong>. Testnet chains, balances, and deployed subroutines may be reset or wiped at any time without notice.</li>
-            <li><strong>Contingent Hardware Rebate — Worst-Case Rate Is $0.00:</strong> As detailed in Slide 07, the proposed mainnet <code>SLXR</code> mechanism is strictly a contingent future cash-back rebate funded solely if realized manufacturing, logistics, and tariff costs come in below built-in hardware pricing buffers. If cost shocks consume those buffers, the prevailing redemption rate will be <strong>$0.00</strong>.</li>
-            <li><strong>Active Validator Requirement &amp; Non-Security Nature:</strong> <code>SLXR</code> requires active physical RF validator node operation (idle/stored hardware earns <code>0</code> tokens), carries zero guarantee of secondary DEX liquidity or price, and confers <strong>no equity, debt, profit-sharing, dividend, or corporate voting rights</strong> in SuperLexicon or any affiliate.</li>
+            <li><strong>Private Placement Agreements Govern Exclusively:</strong> Any prospective financing transaction by Superlexicon Pte. Ltd., if undertaken, is conducted strictly on a confidential private-placement basis with verified accredited, institutional, or professional investors pursuant to definitive written agreements.</li>
+            <li><strong>Unaudited Forward-Looking Statements:</strong> All market sizing (TAM/SAM/SOM), financial projections, valuation calculators, BOM estimates, hardware timelines, and multi-radio throughput models are illustrative forward-looking engineering and business targets subject to material change and uncertainty.</li>
+            <li><strong>No Professional Advice:</strong> Nothing herein constitutes investment, financial, legal, accounting, or tax advice.</li>
+          </ul>
+        </div>
+
+        <div class="slx-legal-section" data-slx-pane="testnet">
+          <h3>5. Experimental Testnet Sandbox &amp; <code>SLXR</code> Reward Token Disclosures</h3>
+          <ul>
+            <li><strong>Zero-Value Testnet State:</strong> Every live transaction, block, order book, charter share, escrow campaign, and balance currently running on the Platform (including testnet <code>PUSD</code>, <code>SLXR</code>, and demo equities) operates on an <strong>experimental Testnet</strong> and carries <strong>zero real-world monetary value</strong>. Testnet state, balances, and subroutines may be upgraded or reset without notice.</li>
+            <li><strong><code>SLXR</code> Pioneer Hardware &amp; Validator Reward Token:</strong> Proposed mainnet <code>SLXR</code> rewards are utility/ecosystem reward units allocated to early hardware backers and active physical RF validator/repeater operators. <code>SLXR</code> carries no guaranteed market price, redemption value, or secondary DEX liquidity, and confers <strong>no equity, shareholding, dividend, debt, or corporate governance rights</strong> in <strong>Superlexicon Pte. Ltd.</strong></li>
           </ul>
         </div>
       </div>
@@ -667,16 +706,21 @@ export function mountLegalConsent() {
 
   footerStrip.innerHTML = `
     <div class="slx-legal-footer-links">
-      <button type="button" class="slx-legal-footer-link" data-slx-open-tab="risk">⚠️ Risk &amp; Heavy-Loss Warning</button>
+      <button type="button" class="slx-legal-footer-link" data-slx-open-tab="terms">Terms &amp; Conditions</button>
       <span>&bull;</span>
-      <button type="button" class="slx-legal-footer-link" data-slx-open-tab="securities">🚫 No Offer / Non-Solicitation</button>
+      <button type="button" class="slx-legal-footer-link" data-slx-open-tab="privacy">Privacy Policy</button>
       <span>&bull;</span>
-      <button type="button" class="slx-legal-footer-link" data-slx-open-tab="cookies">🍪 Cookie &amp; Local Storage Policy</button>
+      <button type="button" class="slx-legal-footer-link" data-slx-open-tab="cookies">Cookie &amp; Storage Policy</button>
       <span>&bull;</span>
-      <button type="button" class="slx-legal-footer-link" data-slx-open-tab="testnet">🧪 Testnet ($0.00) &amp; SLXR Terms</button>
+      <button type="button" class="slx-legal-footer-link" data-slx-open-tab="securities">Risk &amp; Non-Solicitation</button>
+      <span>&bull;</span>
+      <button type="button" class="slx-legal-footer-link" data-slx-open-tab="testnet">Testnet &amp; SLXR Disclosures</button>
+    </div>
+    <div class="slx-legal-footer-entity">
+      &copy; ${new Date().getFullYear()} <strong>Superlexicon Pte. Ltd.</strong> All rights reserved. &bull; Registered Office: B1-65, 3 South Buona Vista Road, Singapore 118136
     </div>
     <div class="slx-legal-footer-micro">
-      SuperLexicon Protocol &amp; Contributors &bull; Informational &amp; experimental testnet demonstration only &bull; Not investment, legal, or tax advice &bull; Zero third-party advertising or tracking cookies.
+      Operated under the laws of the Republic of Singapore &bull; Informational &amp; experimental testnet demonstration only &bull; Not an offer to sell securities or financial, legal, or tax advice &bull; Zero third-party advertising or tracking cookies.
     </div>
   `;
 

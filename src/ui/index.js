@@ -4611,13 +4611,19 @@ export function mountSlxUnifiedHeader({
     menuUnreadBadge: menuBackdrop.querySelector('[data-uh="menuUnreadBadge"]'),
   };
 
+  let adminMenuItems = [];
+
   const syncBurgerNotificationDot = () => {
     if (!refs.burgerDot) return;
     const pendingUpdCount = SlxPersonalAppContainer.listPendingUpdates().length;
+    const pendingAdminCount = adminMenuItems.reduce(
+      (sum, it) => sum + (Number(it?.pendingCount) || 0),
+      0
+    );
     if (latestUnreadMsgs > 0) {
       refs.burgerDot.style.display = 'inline-block';
       refs.burgerDot.classList.remove('amber');
-    } else if (pendingUpdCount > 0) {
+    } else if (pendingAdminCount > 0 || pendingUpdCount > 0) {
       refs.burgerDot.style.display = 'inline-block';
       refs.burgerDot.classList.add('amber');
     } else {
@@ -4822,9 +4828,53 @@ export function mountSlxUnifiedHeader({
         </div>
       `;
 
+    const adminSectionHtml = adminMenuItems.length
+      ? `
+        <div style="padding:8px 6px 2px;margin-top:4px;border-top:1px solid rgba(51,65,85,0.6);">
+          <span class="slx-uh-apps-group-lbl" style="padding:0;color:#6ee7b7;">${
+            adminMenuItems.some((it) => it.isAdmin !== false) ? '🛡️ Administration' : '🔐 Data Room'
+          }</span>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:2px;">
+          ${adminMenuItems
+            .map((item, idx) => {
+              const badgeTone = item.badgeTone || 'emerald';
+              const badgeStyle =
+                badgeTone === 'amber'
+                  ? 'padding:2px 7px;border-radius:999px;background:#fbbf24;color:#020617;font-family:monospace;font-size:0.59rem;font-weight:900;'
+                  : 'padding:2px 6px;border-radius:6px;background:rgba(16,185,129,0.2);border:1px solid rgba(52,211,153,0.5);color:#6ee7b7;font-family:monospace;font-size:0.59rem;font-weight:800;';
+              return `
+                <button type="button" data-uh-admin-idx="${idx}" class="slx-uh-app-item" style="border-color:${
+                  badgeTone === 'amber' ? 'rgba(251,191,36,0.6)' : 'rgba(52,211,153,0.45)'
+                };background:rgba(6,38,31,0.38);">
+                  <div style="display:flex;align-items:center;gap:0.55rem;min-width:0;">
+                    <span style="font-size:0.95rem;flex-shrink:0;">${escapeHtmlText(item.icon || '🛡️')}</span>
+                    <div style="min-width:0;text-align:left;">
+                      <div style="font-size:0.75rem;font-weight:700;color:#ecfdf5;">${escapeHtmlText(item.label || 'Admin')}</div>
+                      ${
+                        item.sublabel
+                          ? `<div style="font-size:0.61rem;color:#94a3b8;font-family:monospace;">${escapeHtmlText(item.sublabel)}</div>`
+                          : ''
+                      }
+                    </div>
+                  </div>
+                  ${
+                    item.badgeText
+                      ? `<span style="flex-shrink:0;${badgeStyle}">${escapeHtmlText(item.badgeText)}</span>`
+                      : '<span style="color:#6ee7b7;font-size:0.75rem;">→</span>'
+                  }
+                </button>
+              `;
+            })
+            .join('')}
+        </div>
+      `
+      : '';
+
     refs.appsMenu.innerHTML = `
       ${navItemsHtml}
       ${installActiveBarHtml}
+      ${adminSectionHtml}
       <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 6px 2px;margin-top:4px;border-top:1px solid rgba(51,65,85,0.6);">
         <span class="slx-uh-apps-group-lbl" style="padding:0;">📦 My App Container (${installed.length})</span>
         <div style="display:inline-flex;align-items:center;gap:6px;">
@@ -4860,6 +4910,18 @@ export function mountSlxUnifiedHeader({
   }, 850);
 
   refs.appsMenu?.addEventListener('click', async (ev) => {
+    const adminBtn = ev.target.closest('[data-uh-admin-idx]');
+    if (adminBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const idx = Number(adminBtn.getAttribute('data-uh-admin-idx'));
+      const item = adminMenuItems[idx];
+      closeHamburgerMenu();
+      if (typeof item?.onClick === 'function') {
+        item.onClick();
+      }
+      return;
+    }
     const expLink = ev.target.closest('[data-uh-explorer-link]');
     if (expLink) {
       const path = window.location?.pathname || '';
@@ -5131,6 +5193,11 @@ export function mountSlxUnifiedHeader({
     walletUi,
     socialUi,
     chainBar,
+    setAdminMenuItems: (items = []) => {
+      adminMenuItems = Array.isArray(items) ? items : [];
+      renderPersonalAppsMenu();
+      syncBurgerNotificationDot();
+    },
     setTitle: (nextTitle, nextSub = undefined) => {
       if (nextSub !== undefined) currentSubtitle = nextSub;
       if (refs.title && nextTitle !== undefined) {
