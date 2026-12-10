@@ -304,7 +304,7 @@ function injectStyles() {
     .slx-legal-modal-backdrop {
       position: fixed;
       inset: 0;
-      z-index: 9999;
+      z-index: 10120;
       background: rgba(3, 7, 18, 0.82);
       backdrop-filter: blur(8px);
       -webkit-backdrop-filter: blur(8px);
@@ -602,12 +602,7 @@ export function mountLegalConsent() {
             <li><code>localStorage['slx_*']</code> &amp; <code>sessionStorage</code>: Stores your local testnet wallet/Identity metadata and temporary tab session state.</li>
           </ul>
           <div class="slx-legal-storage-box">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-              <span id="slxStorageStatusLabel">Checking browser storage keys…</span>
-              <button type="button" class="slx-legal-btn slx-legal-btn-danger" id="slxClearConsentStorageBtn" style="padding:5px 10px;font-size:10.5px;">
-                🗑️ Clear Consent &amp; Re-Show Banner
-              </button>
-            </div>
+            <span id="slxStorageStatusLabel">Checking browser storage keys…</span>
           </div>
         </div>
 
@@ -640,59 +635,14 @@ export function mountLegalConsent() {
       </div>
 
       <div class="slx-legal-modal-ftr">
-        <span id="slxConsentTimestampNote">Policy version <code>${CONSENT_VERSION}</code> &bull; Strictly-necessary storage only (0 ad/tracking cookies)</span>
+        <span id="slxConsentTimestampNote">Policy version <code>${CONSENT_VERSION}</code> &bull; Strictly-necessary functional storage only (0 tracking cookies &bull; 0 third-party CDNs)</span>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button type="button" class="slx-legal-btn slx-legal-btn-secondary" id="slxLegalCloseBottomBtn">Close</button>
-          <button type="button" class="slx-legal-btn slx-legal-btn-primary" id="slxLegalModalAcceptBtn">✓ I Understand &amp; Accept</button>
+          <button type="button" class="slx-legal-btn slx-legal-btn-primary" id="slxLegalCloseBottomBtn">Close</button>
         </div>
       </div>
     </div>
   `;
   document.body.appendChild(backdrop);
-
-  // -------------------------------------------------------------------------
-  // 2. Non-Blocking Bottom Banner (First Visit)
-  // -------------------------------------------------------------------------
-  const banner = document.createElement('aside');
-  banner.id = 'slxLegalConsentBanner';
-  banner.setAttribute('role', 'region');
-  banner.setAttribute('aria-label', 'Cookie, Local Storage and Risk Disclaimer Notice');
-  banner.className = [
-    'slx-legal-banner',
-    hasMobileBottomNav ? 'slx-has-mobile-nav' : '',
-    existingConsent ? 'slx-hidden' : '',
-  ]
-    .filter(Boolean)
-    .join(' ');
-
-  banner.innerHTML = `
-    <div class="slx-legal-banner-inner">
-      <div class="slx-legal-banner-copy">
-        <div class="slx-legal-badge-row">
-          <span class="slx-legal-pill-warn">⚠️ High-Risk Protocol &amp; No-Solicitation Notice</span>
-          <span class="slx-legal-pill-cookie">🍪 0 Tracking Cookies &bull; Functional Storage Only</span>
-        </div>
-        <div>
-          <span class="slx-legal-desktop-prose">
-            <strong>Cheeky reality check:</strong> Firing Sub-GHz mesh bursts, trading on zero-gas DEXs, and playing on-chain games on SuperLexicon might seem <em>very fun</em> — but don&rsquo;t let that fool you: early-stage hardware/crypto startups and experimental protocols are <strong>extremely risky</strong> and can result in <strong>heavy or total (100%) losses</strong>. Nothing here is an offer or solicitation to invest, all live dApps run on <strong>$0.00 testnet state</strong>, and we use strictly necessary browser <code>localStorage</code>/<code>sessionStorage</code> only (zero ad/analytics cookies).
-          </span>
-          <span class="slx-legal-mobile-prose">
-            <strong>Experimental $0-testnet demo:</strong> High-risk R&amp;D protocol (not an offer to invest) &bull; Functional storage only (0 ad/tracking cookies).
-          </span>
-          <button type="button" class="slx-legal-inline-link" id="slxBannerReadMoreLink">Full Policy</button>.
-        </div>
-      </div>
-      <div class="slx-legal-banner-actions">
-        <button type="button" class="slx-legal-btn slx-legal-btn-secondary" id="slxBannerOpenPolicyBtn">
-          📜 Full Policy
-        </button>
-        <button type="button" class="slx-legal-btn slx-legal-btn-primary" id="slxBannerAcceptBtn">
-          ✓ I Understand &amp; Accept
-        </button>
-      </div>
-    </div>
-  `;
-  document.body.appendChild(banner);
 
   // -------------------------------------------------------------------------
   // 3. Persistent Footer Strip Across All Pages (Adopts Static #slxLegalFooterBar If Present)
@@ -746,17 +696,14 @@ export function mountLegalConsent() {
   const panes = Array.from(backdrop.querySelectorAll('[data-slx-pane]'));
 
   function refreshConsentMetadata() {
-    const cur = readStoredConsent();
     const keys = listLocalSlxKeys();
     if (storageStatusLabel) {
-      storageStatusLabel.textContent = `Active browser keys on this origin: ${keys.length} (${keys.slice(0, 4).join(', ')}${keys.length > 4 ? ', …' : ''})`;
+      storageStatusLabel.textContent = `Active functional browser storage keys on this origin: ${keys.length}${
+        keys.length ? ` (${keys.slice(0, 4).join(', ')}${keys.length > 4 ? ', …' : ''})` : ''
+      }`;
     }
     if (consentTimestampNote) {
-      if (cur && cur.acceptedAt) {
-        consentTimestampNote.innerHTML = `Acknowledged <code>${cur.acceptedAt.replace('T', ' ').slice(0, 19)} UTC</code> &bull; Policy <code>${CONSENT_VERSION}</code>`;
-      } else {
-        consentTimestampNote.innerHTML = `Policy version <code>${CONSENT_VERSION}</code> &bull; Strictly-necessary storage only (0 ad/tracking cookies)`;
-      }
+      consentTimestampNote.innerHTML = `Policy version <code>${CONSENT_VERSION}</code> &bull; Strictly-necessary functional storage only (0 tracking cookies &bull; 0 third-party CDNs)`;
     }
   }
 
@@ -782,13 +729,6 @@ export function mountLegalConsent() {
     backdrop.classList.remove('slx-open');
   }
 
-  function acceptConsent() {
-    saveStoredConsent();
-    banner.classList.add('slx-hidden');
-    refreshConsentMetadata();
-    closeModal();
-  }
-
   tabBtns.forEach((btn) => {
     btn.addEventListener('click', () => {
       setActiveTab(btn.getAttribute('data-slx-tab') || 'all');
@@ -801,25 +741,8 @@ export function mountLegalConsent() {
     });
   });
 
-  document.getElementById('slxBannerReadMoreLink')?.addEventListener('click', () => openModal('all'));
-  document.getElementById('slxBannerOpenPolicyBtn')?.addEventListener('click', () => openModal('all'));
-  document.getElementById('slxBannerAcceptBtn')?.addEventListener('click', acceptConsent);
-  document.getElementById('slxLegalModalAcceptBtn')?.addEventListener('click', acceptConsent);
   document.getElementById('slxLegalCloseTopBtn')?.addEventListener('click', closeModal);
   document.getElementById('slxLegalCloseBottomBtn')?.addEventListener('click', closeModal);
-
-  document.getElementById('slxClearConsentStorageBtn')?.addEventListener('click', () => {
-    try {
-      if (typeof localStorage !== 'undefined') {
-        localStorage.removeItem(CONSENT_STORAGE_KEY);
-      }
-    } catch (_) {
-      // Ignore storage errors
-    }
-    banner.classList.remove('slx-hidden');
-    refreshConsentMetadata();
-    closeModal();
-  });
 
   backdrop.addEventListener('click', closeModal);
   document.addEventListener('keydown', (ev) => {
