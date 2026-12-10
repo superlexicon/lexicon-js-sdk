@@ -1073,15 +1073,15 @@ export function escapeHtml(s) {
 export function mountInstHeader({ activePage, title, subtitle, appTitle }) {
   const headerEl = typeof document !== 'undefined' ? document.getElementById('instHeaderMount') : null;
   const navItems = [
-    { id: 'dex', label: '📈 DEX CLOB', href: '/dex.html' },
-    { id: 'charter', label: '🏛️ CorporateCharter', href: '/charter.html' },
-    { id: 'ballot', label: '🗳️ CipherVote', href: '/ballot.html' },
-    { id: 'commerce', label: '🛒 E-Commerce', href: '/commerce.html' },
-    { id: 'telephony', label: '🌐 LexiComm', href: '/telephony.html' },
-    { id: 'battleship', label: '⚓ Phantom Fleet', href: '/battleship.html' },
-    { id: 'hegemony', label: '⬢ Hegemony', href: '/hegemony.html' },
-    { id: 'noir', label: '🔐 Cipher Noir', href: '/cipher-noir.html' },
-    { id: 'lottery', label: '🎰 4D Lottery', href: '/lottery.html' },
+    { id: 'dex', label: '📈 DEX CLOB', href: '/app/dex' },
+    { id: 'charter', label: '🏛️ CorporateCharter', href: '/app/charter' },
+    { id: 'ballot', label: '🗳️ CipherVote', href: '/app/ballot' },
+    { id: 'commerce', label: '🛒 E-Commerce', href: '/app/commerce' },
+    { id: 'telephony', label: '🌐 LexiComm', href: '/app/telephony' },
+    { id: 'battleship', label: '⚓ Phantom Fleet', href: '/app/battleship' },
+    { id: 'hegemony', label: '⬢ Hegemony', href: '/app/hegemony' },
+    { id: 'noir', label: '🔐 Cipher Noir', href: '/app/cipher-noir' },
+    { id: 'lottery', label: '🎰 4D Lottery', href: '/app/lottery' },
   ];
 
   if (headerEl) {

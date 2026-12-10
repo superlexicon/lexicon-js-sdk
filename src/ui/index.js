@@ -1155,7 +1155,7 @@ export function mountSlxWalletHeader({
             isInline
               ? `<button type="button" class="slx-mini-btn" id="slxPersonaSyncBtn">↻ Sync</button>`
               : `<div style="display:inline-flex;align-items:center;gap:0.4rem;flex-shrink:0;">
-                   <a href="/persona.html" class="slx-mini-btn" style="text-decoration:none;" title="Open Persona">↗ Open Persona</a>
+                   <a href="/app/persona" class="slx-mini-btn" style="text-decoration:none;" title="Open Persona">↗ Open Persona</a>
                    <button type="button" class="slx-mini-btn" id="slxModalCloseBtn">✕ Close</button>
                  </div>`
           }
@@ -3265,7 +3265,7 @@ export function mountSlxSocialWidgets({
             </div>
           </div>
           <div style="display:flex;align-items:center;gap:0.35rem;">
-            <a href="/telephony.html" class="slx-mini-btn sky" style="text-decoration:none;padding:0.22rem 0.5rem;font-size:0.66rem;">↗ LexiComm</a>
+            <a href="/app/telephony" class="slx-mini-btn sky" style="text-decoration:none;padding:0.22rem 0.5rem;font-size:0.66rem;">↗ LexiComm</a>
             <button type="button" class="slx-mini-btn" data-soc="closeBtn">✕</button>
           </div>
         </div>
@@ -4105,7 +4105,7 @@ export const SLX_PLATFORM_APPS = [
     label: 'Persona',
     shortLabel: 'Persona',
     sub: 'Keypairs & Devices, Master Key Recovery, HFS Whitelist & Associations',
-    href: '/persona.html',
+    href: '/app/persona',
     group: '1. Personal',
   },
   {
@@ -4114,7 +4114,7 @@ export const SLX_PLATFORM_APPS = [
     label: 'LexiComm — Social, Groups, DMs & Broadcast',
     shortLabel: 'LexiComm',
     sub: 'Social Network Graph, Groups, DMs, Calls & Live Broadcast',
-    href: '/telephony.html',
+    href: '/app/telephony',
     group: '1. Personal',
   },
   {
@@ -4123,7 +4123,7 @@ export const SLX_PLATFORM_APPS = [
     label: 'Dataroom — Encrypted Files & Archives',
     shortLabel: 'Dataroom',
     sub: 'Post-Quantum Encrypted Files, ZIP Archives & Access Grants',
-    href: '/vault.html',
+    href: '/app/vault',
     group: '1. Personal',
   },
   {
@@ -4132,7 +4132,7 @@ export const SLX_PLATFORM_APPS = [
     label: 'SecretVote — Verifiable Private Voting',
     shortLabel: 'SecretVote',
     sub: 'Threshold Homomorphic Zero-Knowledge Secret Ballots',
-    href: '/ballot.html',
+    href: '/app/ballot',
     group: '1. Personal',
   },
   // 2. Corporate
@@ -4142,7 +4142,7 @@ export const SLX_PLATFORM_APPS = [
     label: 'Charter — Corporate Governance',
     shortLabel: 'Charter',
     sub: 'Company Constitution, Board Quorums & Share Classes',
-    href: '/charter.html',
+    href: '/app/charter',
     group: '2. Corporate',
   },
   {
@@ -4151,7 +4151,7 @@ export const SLX_PLATFORM_APPS = [
     label: 'IFRS Books — Accounting Ledger',
     shortLabel: 'IFRS Books',
     sub: 'Double-Entry IAS/IFRS Statements & Confidential Payroll',
-    href: '/accounting.html',
+    href: '/app/accounting',
     group: '2. Corporate',
   },
   // 3. E-commerce
@@ -4161,7 +4161,7 @@ export const SLX_PLATFORM_APPS = [
     label: 'Storefront — Retail & B2B Catalog',
     shortLabel: 'Storefront',
     sub: 'ProductLedger & Atomic Double-Entry Checkout',
-    href: '/commerce.html',
+    href: '/app/commerce',
     group: '3. E-commerce',
   },
   {
@@ -4170,7 +4170,7 @@ export const SLX_PLATFORM_APPS = [
     label: 'Launchpad — Milestone Pre-Orders',
     shortLabel: 'Launchpad',
     sub: 'Charter-Governed Hardware & Project Pre-Order Vault',
-    href: '/crowdfunding.html',
+    href: '/app/crowdfunding',
     group: '3. E-commerce',
   },
   // 4. Secondary Markets
@@ -4180,7 +4180,7 @@ export const SLX_PLATFORM_APPS = [
     label: 'dCLOB DEX — Central Limit Order Book',
     shortLabel: 'dCLOB DEX',
     sub: 'Zero-MEV Multi-Asset CLOB & Circuit Breakers',
-    href: '/dex.html',
+    href: '/app/dex',
     group: '4. Secondary Markets',
   },
   {
@@ -4189,7 +4189,7 @@ export const SLX_PLATFORM_APPS = [
     label: 'WeatherShield — Parametric Insurance',
     shortLabel: 'WeatherShield',
     sub: 'Cat-Bond Underwriting, TinyML & Multi-Agency Oracle',
-    href: '/weather-insurance.html',
+    href: '/app/weather-insurance',
     group: '4. Secondary Markets',
   },
   {
@@ -4198,7 +4198,7 @@ export const SLX_PLATFORM_APPS = [
     label: 'TransitDEX — Ride Service Futures',
     shortLabel: 'TransitDEX',
     sub: '6-Zone Mobility Futures Orderbook & Delivery Escrow',
-    href: '/rides.html',
+    href: '/app/rides',
     group: '4. Secondary Markets',
   },
   // 5. External Systems
@@ -4208,7 +4208,7 @@ export const SLX_PLATFORM_APPS = [
     label: 'SuperOracle — 21-Domain Truth Feeds',
     shortLabel: 'SuperOracle',
     sub: 'Markets, Weather, Aviation, Shipping & Banking Oracles',
-    href: '/super-oracle.html',
+    href: '/app/super-oracle',
     group: '5. External Systems',
   },
   // 6. Software Engineer
@@ -4218,7 +4218,7 @@ export const SLX_PLATFORM_APPS = [
     label: 'HFS Studio — Rust/WASM IDE & Copilot',
     shortLabel: 'HFS Studio',
     sub: 'Browser #![no_std] Rust IDE, Sandbox VM & Publisher',
-    href: '/hfs-ide.html',
+    href: '/app/hfs-ide',
     group: '6. Software Engineer',
   },
   {
@@ -4227,7 +4227,7 @@ export const SLX_PLATFORM_APPS = [
     label: 'Code Auditor — HFS Safety & Fairness Verifier',
     shortLabel: 'Code Auditor',
     sub: 'Audit Bytecode, Custody Permissions & Fairness Before Engaging',
-    href: '/code-auditor.html',
+    href: '/app/code-auditor',
     group: '6. Software Engineer',
   },
   // 7. Games
@@ -4237,7 +4237,7 @@ export const SLX_PLATFORM_APPS = [
     label: 'World Cup',
     shortLabel: 'World Cup',
     sub: '31-Match Pitch Simulator & P2P Tournament Exchange',
-    href: '/lexi-world-cup.html',
+    href: '/app/lexi-world-cup',
     group: '7. Games',
   },
   {
@@ -4246,7 +4246,7 @@ export const SLX_PLATFORM_APPS = [
     label: 'Phantom Fleet',
     shortLabel: 'Phantom Fleet',
     sub: '100-Player Deterministic Naval Warfare',
-    href: '/battleship.html',
+    href: '/app/battleship',
     group: '7. Games',
   },
   {
@@ -4255,7 +4255,7 @@ export const SLX_PLATFORM_APPS = [
     label: 'Cipher Noir',
     shortLabel: 'Cipher Noir',
     sub: 'Bulletproofs & Threshold ZK Deduction',
-    href: '/cipher-noir.html',
+    href: '/app/cipher-noir',
     group: '7. Games',
   },
   {
@@ -4264,7 +4264,7 @@ export const SLX_PLATFORM_APPS = [
     label: 'Hegemony',
     shortLabel: 'Hegemony',
     sub: 'Simultaneous Commit-Reveal Grand Strategy',
-    href: '/hegemony.html',
+    href: '/app/hegemony',
     group: '7. Games',
   },
   {
@@ -4273,7 +4273,7 @@ export const SLX_PLATFORM_APPS = [
     label: 'Quantum 4D',
     shortLabel: 'Quantum 4D',
     sub: 'Validator-Quorum Threshold-VRF Jackpot',
-    href: '/lottery.html',
+    href: '/app/lottery',
     group: '7. Games',
   },
   {
@@ -4282,7 +4282,7 @@ export const SLX_PLATFORM_APPS = [
     label: 'Volatile Voles',
     shortLabel: 'Volatile Voles',
     sub: 'Chaotic Burrow Sabotage & Counter-Stack Cards',
-    href: '/volatile-voles.html',
+    href: '/app/volatile-voles',
     group: '7. Games',
   },
   {
@@ -4291,7 +4291,7 @@ export const SLX_PLATFORM_APPS = [
     label: 'Jones Life',
     shortLabel: 'Jones Life',
     sub: 'Cyberpunk 1–4P Career, University & Town Economy Sim',
-    href: '/jones.html',
+    href: '/app/jones',
     group: '7. Games',
   },
   {
@@ -4300,7 +4300,7 @@ export const SLX_PLATFORM_APPS = [
     label: 'EcoSim',
     shortLabel: 'EcoSim',
     sub: 'Turn-Based Closed-Loop Permaculture & Biodome Sim',
-    href: '/haltfree-ecosystem.html',
+    href: '/app/haltfree-ecosystem',
     group: '7. Games',
   },
   {
@@ -4309,7 +4309,7 @@ export const SLX_PLATFORM_APPS = [
     label: 'SwarmMesh',
     shortLabel: 'SwarmMesh',
     sub: 'Autonomous Drone Swarm Area Search, Identity & Multi-Angle Quorum Sim',
-    href: '/swarm-mesh.html',
+    href: '/app/swarm-mesh',
     group: '7. Games',
   },
 ];
@@ -4454,7 +4454,7 @@ export function mountSlxUnifiedHeader({
         label: installedHit.title || clean,
         shortLabel: installedHit.title || clean,
         sub: installedHit.summary || '',
-        href: installedHit.route || `/${clean}.html`,
+        href: installedHit.route || `/app/${clean}`,
         meta: installedHit,
       };
     }
@@ -4471,7 +4471,7 @@ export function mountSlxUnifiedHeader({
         label: m.title || platHit?.label || clean,
         shortLabel: platHit?.shortLabel || m.title || clean,
         sub: m.summary || platHit?.sub || '',
-        href: m.route || platHit?.href || `/${clean}.html`,
+        href: (m.route && !m.route.endsWith('.html')) ? m.route : (platHit?.href || `/app/${clean}`),
         meta: m,
       };
     }
@@ -4776,8 +4776,11 @@ export function mountSlxUnifiedHeader({
             const upd = app.availableUpdate || null;
             const isUpdatingThis = updatingMenuSlugs.has(app.slug);
             const href =
-              app.route ||
-              (app.isSystemCore ? `/${app.slug}.html` : `/apps.html?run=${encodeURIComponent(app.slug)}`);
+              app.route && !/^\/(?!apps|explorer|index|app\b)[a-z0-9_-]+\.html/i.test(app.route)
+                ? app.route
+                : app.isSystemCore
+                  ? `/app/${app.slug}`
+                  : `/apps.html?run=${encodeURIComponent(app.slug)}`;
             const updScope = upd
               ? [
                   upd.hasNewUi ? 'UI' : '',

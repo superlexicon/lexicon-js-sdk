@@ -1115,6 +1115,12 @@ export const SlxHfsCache = {
       subnetId: manifest?.subnetId || activeProf?.subnetId || '00000001',
       rpcUrl: useRpc,
       hfsRegistry: manifest?.hfsRegistry || activeProf?.hfsRegistry || cached.hfsRegistry || '',
+      appStoreAddr:
+        (typeof manifest?.appStore === 'string'
+          ? manifest.appStore
+          : manifest?.appStore?.contractAddr) ||
+        cached.appStoreAddr ||
+        '',
       messagingAddr:
         manifest?.messaging || manifest?.commonsRf?.messaging || cached.messagingAddr || '',
       deployedAt: manifest?.deployedAt || cached.deployedAt || '',

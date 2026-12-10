@@ -73,7 +73,7 @@ export const USECASE_DESCRIPTIONS = {
     id: 'dex',
     icon: '📈',
     title: 'DEX Central Limit Order Book — HFS Architecture & Primitives',
-    href: '/dex.html',
+    href: '/app/dex',
     tagline:
       'How price-time order matching, multi-asset custody, and HFT settlement moved out of opaque exchange APIs into deterministic Halt-Free Subroutines across 16 parallel markets.',
     featurePills: [
@@ -209,7 +209,7 @@ export const USECASE_DESCRIPTIONS = {
     id: 'charter',
     icon: '🏛️',
     title: 'CorporateCharter & Cap-Table — HFS Architecture & Primitives',
-    href: '/charter.html',
+    href: '/app/charter',
     tagline:
       'How corporate constitutions, multi-stage board/shareholder quorums, ROFR share auctions, and audit key governance moved out of mutable legal/SaaS portals into Halt-Free Subroutines.',
     featurePills: [
@@ -335,7 +335,7 @@ export const USECASE_DESCRIPTIONS = {
     id: 'ballot',
     icon: '🗳️',
     title: 'CipherVote Secret Ballot — HFS Architecture & Primitives',
-    href: '/ballot.html',
+    href: '/app/ballot',
     tagline:
       'How civic referendums and equity-weighted shareholder votes moved out of trusted e-voting servers into zero-knowledge homomorphic Halt-Free Subroutines with validator-quorum threshold decryption.',
     featurePills: [
@@ -457,7 +457,7 @@ export const USECASE_DESCRIPTIONS = {
     id: 'commerce',
     icon: '🛒',
     title: 'E-Commerce Storefront & Inventory — HFS Architecture & Primitives',
-    href: '/commerce.html',
+    href: '/app/commerce',
     tagline:
       'How B2C/B2B catalog pricing, physical stock deduction, SGD settlement, and double-entry IFRS revenue/COGS booking moved out of brittle webhook APIs into atomic Halt-Free Subroutines.',
     featurePills: [
@@ -563,7 +563,7 @@ export const USECASE_DESCRIPTIONS = {
             <h4>✅ Guaranteed Per-Checkout Invariants</h4>
             <ul>
               <li><strong>Zero Negative Stock / Zero Orphan Payments:</strong> Either stock decrements, cash settles, and GL balances update together—or all three revert untouched.</li>
-              <li><strong>Instant Cross-App Statement Sync:</strong> Buying any SKU here immediately updates Revenue, Gross Margin, Cash, Inventory, and Intrinsic Valuation (<code>V*</code>) on <code>/accounting.html</code>!</li>
+              <li><strong>Instant Cross-App Statement Sync:</strong> Buying any SKU here immediately updates Revenue, Gross Margin, Cash, Inventory, and Intrinsic Valuation (<code>V*</code>) on <code>/app/accounting</code>!</li>
             </ul>
           </div>
           <div class="slx-ucd-card">
@@ -581,7 +581,7 @@ export const USECASE_DESCRIPTIONS = {
     id: 'accounting',
     icon: '📒',
     title: 'IFRS & Confidential Ledger — HFS Architecture & Primitives',
-    href: '/accounting.html',
+    href: '/app/accounting',
     tagline:
       'How IAS/IFRS financial statements, treasury custody, and confidential payroll/defense sub-ledgers moved out of mutable ERP APIs into zero-knowledge homomorphic Halt-Free Subroutines on Layer 1.',
     featurePills: [
@@ -708,7 +708,7 @@ export const USECASE_DESCRIPTIONS = {
     id: 'social',
     icon: '🌐',
     title: 'LexiComm Social & RF Proximity — HFS Architecture & Primitives',
-    href: '/telephony.html',
+    href: '/app/telephony',
     tagline:
       'How community identity, Sybil resistance, DMs, feeds, and local storefronts moved out of surveillance ad-tech APIs into radio-range-grounded Halt-Free Subroutines.',
     featurePills: [
@@ -843,7 +843,7 @@ export const USECASE_DESCRIPTIONS = {
     id: 'battleship',
     icon: '⚓',
     title: 'Phantom Fleet (100p Naval) — HFS Architecture & Primitives',
-    href: '/battleship.html',
+    href: '/app/battleship',
     tagline:
       'How a real-time 100-player tactical naval game, spatial hit detection, and upgrade economy moved out of studio game servers into a deterministic Halt-Free Subroutine.',
     featurePills: [
@@ -967,7 +967,7 @@ export const USECASE_DESCRIPTIONS = {
     id: 'hegemony',
     icon: '⬢',
     title: 'Fractured Hegemony — HFS Architecture & Primitives',
-    href: '/hegemony.html',
+    href: '/app/hegemony',
     tagline:
       'How simultaneous-epoch grand strategy, 36-sector border clashes, and binding diplomatic treaties moved out of turn-biased game servers into a Halt-Free Subroutine.',
     featurePills: [
@@ -1085,7 +1085,7 @@ export const USECASE_DESCRIPTIONS = {
     id: 'cipher-noir',
     icon: '🔐',
     title: 'Cipher Noir — Arbiter-Free Zero-Knowledge HFS Architecture',
-    href: '/cipher-noir.html',
+    href: '/app/cipher-noir',
     tagline:
       'How a hidden-information deduction game eliminated the trusted dealer/server completely using zero-trusted-setup Bulletproofs R1CS, Threshold ElGamal Co-Shuffles, and DDH-blinded hands.',
     featurePills: [
@@ -1209,7 +1209,7 @@ export const USECASE_DESCRIPTIONS = {
     id: 'volatile-voles',
     icon: '🐹',
     title: 'Volatile Voles — Chaotic Burrow & Counter-Stack HFS Architecture',
-    href: '/volatile-voles.html',
+    href: '/app/volatile-voles',
     tagline:
       'How multi-seat tabletop card state, out-of-turn SQUEAK-NO! counter-stacks, Baby Vole Nest recycling, and hybrid PvP/AI turn resolution execute deterministically in a 31 KB Halt-Free Subroutine at $0.00 gas.',
     featurePills: [
@@ -1275,7 +1275,7 @@ export const USECASE_DESCRIPTIONS = {
     id: 'rides',
     icon: '🚖',
     title: 'TransitDEX — Multi-Regime Ride Service Futures Exchange',
-    href: '/rides.html',
+    href: '/app/rides',
     tagline:
       'Replacing opaque 30%-commission ride-hailing dispatch black-boxes with a Multi-Regime Discrete-Time All-Or-Nothing (AON) Orderbook & Physically-Settled Service Futures Escrow on Layer 1.',
     featurePills: [
@@ -1387,7 +1387,7 @@ export const USECASE_DESCRIPTIONS = {
     id: 'betting',
     icon: '🎯',
     title: 'Event Exchange — Peer-to-Peer PaperUSD (PUSD) Outcomes & Bonded BFT Oracle',
-    href: '/lexi-world-cup.html',
+    href: '/app/lexi-world-cup',
     tagline:
       'Discrete-Time MEV-Proof Peer-to-Peer Event Exchange where BOTH Support YES (Bids) and Counter NO (Asks) prefund 100% in PaperUSD (PUSD) on Placement, Close Positions Early, and Settle via a Mandatory Bonded M-of-N Event Oracle.',
     featurePills: [
@@ -1457,7 +1457,7 @@ export const USECASE_DESCRIPTIONS = {
     id: 'lexi-world-cup',
     icon: '⚽',
     title: 'Lexi World Cup v2.3 — Sequential Tournament, Stochastic LSM Telemetry & PaperUSD (PUSD) Forecast Pool',
-    href: '/lexi-world-cup.html',
+    href: '/app/lexi-world-cup',
     tagline:
       'Full 31-Match Sequential World Cup Simulation (Groups A–D → Quarter-Finals → Semi-Finals → Final → Auto-Next) in #![no_std] Fixed-Point WASM with Stationary Cross-Match Elo + xG Form, Multi-Channel Random Upset Variance, and a Demo-Friendly PaperUSD (PUSD) AssetLedger Forecast Desk.',
     featurePills: [
@@ -1502,7 +1502,7 @@ export const USECASE_DESCRIPTIONS = {
     id: 'jones',
     icon: '⚡',
     title: 'Jones in the Blockchain — Cyberpunk Life-Sim HFS Architecture',
-    href: '/jones.html',
+    href: '/app/jones',
     tagline:
       'How a cyberpunk life-sim & career strategy board game inspired by Jones in the Fast Lane runs immortally on Layer 1 with an interactive 12-venue city map, 60-hour weekly batch commits, verified Identity HFS seats, and $0.00 gas.',
     featurePills: [
@@ -1599,7 +1599,7 @@ export const USECASE_DESCRIPTIONS = {
     id: 'lottery',
     icon: '🎰',
     title: 'Quantum 4D Jackpot — Threshold ECVRF HFS Architecture',
-    href: '/lottery.html',
+    href: '/app/lottery',
     tagline:
       'How provably-fair random number generation, rolling jackpot custody, and multi-tier prize payouts moved out of opaque lottery servers & oracle subscriptions into Halt-Free Subroutines.',
     featurePills: [
@@ -1820,7 +1820,7 @@ export const USECASE_DESCRIPTIONS = {
           <div class="slx-ucd-card">
             <h4>🔬 Verify Live on All 12 Core Apps</h4>
             <ul>
-              <li>Every SuperLexicon use case (<code>/dex.html</code>, <code>/charter.html</code>, <code>/crowdfunding.html</code>, <code>/accounting.html</code>, etc.) now runs as a verified App Store UI bundle—check the bottom-left <code>🧩 UI 0x…</code> badge on any page!</li>
+              <li>Every SuperLexicon use case (<code>/app/dex</code>, <code>/app/charter</code>, <code>/app/crowdfunding</code>, <code>/app/accounting</code>, etc.) now runs as a verified App Store UI bundle—check the bottom-left <code>🧩 UI 0x…</code> badge on any page!</li>
             </ul>
           </div>
         </div>
@@ -1831,7 +1831,7 @@ export const USECASE_DESCRIPTIONS = {
     id: 'telephony',
     icon: '🌐',
     title: 'LexiComm — Unified Social Network, E2EE Messenger, Discord Groups & Calls',
-    href: '/telephony.html',
+    href: '/app/telephony',
     tagline:
       'Sovereign social network (News Feed, mutual RF proximity connections, events) unified with secp256k1 ECIES + AES-256-GCM 1:1 DMs, Discord-style multi-topic E2EE group servers, 24/7 voice/video lounges, and DTLS-SRTP calls.',
     featurePills: [
@@ -1940,7 +1940,7 @@ export const USECASE_DESCRIPTIONS = {
     id: 'weather-insurance',
     icon: '⛈️',
     title: 'WeatherShield — Parametric Weather Insurance, Reinsurance & WMO BFT Oracle',
-    href: '/weather-insurance.html',
+    href: '/app/weather-insurance',
     tagline:
       'How climate risk underwriting, statutory reserve custody, proportional linear-ramp claims, and secondary cat-bond reinsurance moved out of opaque insurance carriers into Halt-Free Subroutines.',
     featurePills: [
@@ -2137,7 +2137,7 @@ export const USECASE_INSTRUCTIONS = {
       `,
       tips: `
         <div class="slx-ucd-callout">
-          <strong>💡 Pro Tip — Cross-App Arbitrage with Live Intrinsic Valuation (<code>V*</code>):</strong> Open <code>/accounting.html</code> to check Nvidya Systems’ live fundamental fair value per share (<code>V*</code>), then trade mispricings against autonomous HFT desks right here on <code>NVDAX-EQ</code>!
+          <strong>💡 Pro Tip — Cross-App Arbitrage with Live Intrinsic Valuation (<code>V*</code>):</strong> Open <code>/app/accounting</code> to check Nvidya Systems’ live fundamental fair value per share (<code>V*</code>), then trade mispricings against autonomous HFT desks right here on <code>NVDAX-EQ</code>!
         </div>
       `,
     },
@@ -2195,7 +2195,7 @@ export const USECASE_INSTRUCTIONS = {
       `,
       tips: `
         <div class="slx-ucd-callout">
-          <strong>💡 Pro Tip — Scoped External Auditor Keys:</strong> After incorporating your own company, try granting another Identity a scoped <code>(Epoch, Category, Period)</code> viewing key in the Privacy Audit Governance panel, then switch to <code>/accounting.html#confidential</code> to see selective zero-knowledge audit decryption in action!
+          <strong>💡 Pro Tip — Scoped External Auditor Keys:</strong> After incorporating your own company, try granting another Identity a scoped <code>(Epoch, Category, Period)</code> viewing key in the Privacy Audit Governance panel, then switch to <code>/app/accounting#confidential</code> to see selective zero-knowledge audit decryption in action!
         </div>
       `,
     },
@@ -2251,7 +2251,7 @@ export const USECASE_INSTRUCTIONS = {
       `,
       tips: `
         <div class="slx-ucd-callout">
-          <strong>💡 Need Shares for an Equity-Weighted Poll?</strong> Hop over to <code>/dex.html</code> (or claim a share grant on <code>NVDAX-EQ</code>) first—your new share balance immediately boosts your encrypted voting weight here on CipherVote!
+          <strong>💡 Need Shares for an Equity-Weighted Poll?</strong> Hop over to <code>/app/dex</code> (or claim a share grant on <code>NVDAX-EQ</code>) first—your new share balance immediately boosts your encrypted voting weight here on CipherVote!
         </div>
       `,
     },
@@ -2287,7 +2287,7 @@ export const USECASE_INSTRUCTIONS = {
           <div class="slx-ucd-card">
             <h4>📖 Accounting Integration</h4>
             <ul>
-              <li>Every completed order links directly to <code>/accounting.html</code> where you can watch Cash, Inventory, Revenue, and Gross Margin update in real time.</li>
+              <li>Every completed order links directly to <code>/app/accounting</code> where you can watch Cash, Inventory, Revenue, and Gross Margin update in real time.</li>
             </ul>
           </div>
         </div>
@@ -2364,7 +2364,7 @@ export const USECASE_INSTRUCTIONS = {
       `,
       tips: `
         <div class="slx-ucd-callout">
-          <strong>💡 Try Full Officer Confidential Booking:</strong> Incorporate your own company on <code>/charter.html</code> (which makes your wallet Founder &amp; Finance Officer), then select it here in the top-left dropdown to compose confidential payroll batches, propose blinded stealth B2B contracts, and flush category epochs yourself!
+          <strong>💡 Try Full Officer Confidential Booking:</strong> Incorporate your own company on <code>/app/charter</code> (which makes your wallet Founder &amp; Finance Officer), then select it here in the top-left dropdown to compose confidential payroll batches, propose blinded stealth B2B contracts, and flush category epochs yourself!
         </div>
       `,
     },
@@ -3332,7 +3332,7 @@ registerSlxUseCaseDocs('persona', {
   description: {
     icon: '🪪',
     title: 'Persona',
-    href: '/persona.html',
+    href: '/app/persona',
     tagline:
       'Keypair & device management, master key & video-selfie recovery, HFS contract whitelisting, and live HFS contract associations with inline balances, shareholdings, and transactions.',
     featurePills: [

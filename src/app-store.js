@@ -73,6 +73,7 @@ export const APP_STORE_CODE_HASH =
   '0xeb4814dda67ae256ea63bf3d7b2154d24352368f8538faa250e7fbc380c2a07a';
 export { BYTECODE_STORE_ADDRESS };
 export const UI_BUNDLE_STORE_ADDRESS = '0x0000000000000000000000000000000000000101';
+export const CANONICAL_APP_STORE_HFS_ADDR = '0xd64156efc916f4544ac4bc571f4a2563661619ce';
 
 export const UI_BUNDLE_MULTIPART_MAGIC = new Uint8Array([0x53, 0x4c, 0x58, 0x55, 0x49, 0x01]); // "SLXUI\x01"
 export const UI_BUNDLE_RADIO_SAFE_PART_BYTES = 40_960; // 40 KiB per radio-safe burst
@@ -1009,6 +1010,19 @@ export class AppStoreClient {
       }
     }
 
+    const cachedHfs = SlxHfsCache.load();
+    if (cachedHfs?.appStoreAddr && /^0x[0-9a-f]{40}$/i.test(cachedHfs.appStoreAddr)) {
+      if (await this._probeAppStore(cachedHfs.appStoreAddr)) {
+        this.setStoreAddress(cachedHfs.appStoreAddr);
+        return this.storeAddr;
+      }
+    }
+
+    if (await this._probeAppStore(CANONICAL_APP_STORE_HFS_ADDR)) {
+      this.setStoreAddress(CANONICAL_APP_STORE_HFS_ADDR);
+      return this.storeAddr;
+    }
+
     try {
       const { manifest } = await SlxHfsCache.hydrateWithManifest();
       const fromManifest = manifest?.contracts?.appStore || manifest?.appStore;
@@ -1495,14 +1509,35 @@ export class AppStoreClient {
     return savedLocal;
   }
 
+  async _resolveReadStoreTarget() {
+    const localAddr = await this.resolveStoreAddress();
+    if (localAddr) return { rpcUrl: this.rpcUrl, storeAddr: localAddr };
+    const isHttps =
+      (typeof window !== 'undefined' && window.location?.protocol === 'https:') ||
+      String(this.rpcUrl || '').startsWith('wss://');
+    const s1Rpc = isHttps ? 'wss://node1.superlexicon.com/rpc' : 'ws://192.168.50.91:8545';
+    if (s1Rpc !== this.rpcUrl) {
+      try {
+        const verHex = await slxNodeRpc(s1Rpc, 'eth_call', [
+          { to: CANONICAL_APP_STORE_HFS_ADDR, data: AppStoreAbi.abiVersion() },
+          'latest',
+        ]);
+        if (decodeUintWord(verHex) >= 1) {
+          return { rpcUrl: s1Rpc, storeAddr: CANONICAL_APP_STORE_HFS_ADDR };
+        }
+      } catch (_) {}
+    }
+    return { rpcUrl: this.rpcUrl, storeAddr: '' };
+  }
+
   async fetchOnChainApps() {
-    const storeAddr = await this.resolveStoreAddress();
+    const { rpcUrl, storeAddr } = await this._resolveReadStoreTarget();
     if (!storeAddr) return [];
     try {
       const all = [];
       let offset = 0;
       for (let page = 0; page < 8; page += 1) {
-        const sliceHex = await slxNodeRpc(this.rpcUrl, 'eth_call', [
+        const sliceHex = await slxNodeRpc(rpcUrl, 'eth_call', [
           { to: storeAddr, data: AppStoreAbi.getAppsSlice(offset, 24) },
           'latest',
         ]);
@@ -1521,11 +1556,11 @@ export class AppStoreClient {
 
   async fetchAppBySlug(slug) {
     if (isRetiredApp(slug)) return null;
-    const storeAddr = await this.resolveStoreAddress();
+    const { rpcUrl, storeAddr } = await this._resolveReadStoreTarget();
     if (!storeAddr) return null;
     try {
       const slugId = slugToBytes32(slug);
-      const hex = await slxNodeRpc(this.rpcUrl, 'eth_call', [
+      const hex = await slxNodeRpc(rpcUrl, 'eth_call', [
         { to: storeAddr, data: AppStoreAbi.getAppBySlug(slugId) },
         'latest',
       ]);
@@ -1592,33 +1627,52 @@ export class AppStoreClient {
   /**
    * Retrieves compressed `.html.gz` UI bundle bytes directly from the node's native
    * `UI_BUNDLE_STORE_ADDRESS` (`0x0101`) via dedicated `slx_getUiBundle(uiHash)` RPC.
+   * Automatically queries Subnet 1's validator node if the active RPC is switched to another subnet.
    */
   async fetchUiBundle(uiHash) {
     const cleanHash = String(uiHash || '').trim().toLowerCase();
     if (!cleanHash || cleanHash === ZERO_BYTES32) {
       return { uiHash: cleanHash, exists: false, size: 0, encoding: APP_STORE_ENCODING.GZIP, bytes: new Uint8Array(0) };
     }
-    const res = await slxNodeRpc(this.rpcUrl, 'slx_getUiBundle', [cleanHash]);
-    const bytes = res?.data && res.data !== '0x' ? hexToBytes(res.data) : new Uint8Array(0);
-    const enc =
-      res?.encoding === 'raw' && !(bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b)
-        ? APP_STORE_ENCODING.RAW_UTF8
-        : APP_STORE_ENCODING.GZIP;
-    return {
-      uiHash: res?.uiHash || cleanHash,
-      exists: Boolean(res?.exists && bytes.length > 0),
-      size: bytes.length,
-      encoding: enc,
-      bytes,
+    const queryRpc = async (targetRpc) => {
+      const res = await slxNodeRpc(targetRpc, 'slx_getUiBundle', [cleanHash]);
+      const bytes = res?.data && res.data !== '0x' ? hexToBytes(res.data) : new Uint8Array(0);
+      const enc =
+        res?.encoding === 'raw' && !(bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b)
+          ? APP_STORE_ENCODING.RAW_UTF8
+          : APP_STORE_ENCODING.GZIP;
+      return {
+        uiHash: res?.uiHash || cleanHash,
+        exists: Boolean(res?.exists && bytes.length > 0),
+        size: bytes.length,
+        encoding: enc,
+        bytes,
+      };
     };
+
+    try {
+      const primary = await queryRpc(this.rpcUrl);
+      if (primary.exists) return primary;
+    } catch (_) {}
+
+    // Fallback to Subnet 1 validator node (where 0x0101 UI_BUNDLE_STORE is anchored) over WebSocket RPC
+    const isHttps =
+      (typeof window !== 'undefined' && window.location?.protocol === 'https:') ||
+      String(this.rpcUrl || '').startsWith('wss://');
+    const s1Rpc = isHttps ? 'wss://node1.superlexicon.com/rpc' : 'ws://192.168.50.91:8545';
+    if (s1Rpc !== this.rpcUrl) {
+      const s1Res = await queryRpc(s1Rpc);
+      if (s1Res.exists) return s1Res;
+    }
+    return { uiHash: cleanHash, exists: false, size: 0, encoding: APP_STORE_ENCODING.GZIP, bytes: new Uint8Array(0) };
   }
 
   /**
-   * Content-addressed UI loader with 4-tier fallback:
+   * Content-addressed UI loader:
    *   1. Verified local HTML cache (`SlxUiBundleCache` in-memory + `IndexedDB`)
    *   2. Local raw bundle store (`IndexedDB` / `CacheStorage`)
-   *   3. Dedicated node RPC `slx_getUiBundle(uiHash)` (`UI_BUNDLE_STORE` `0x0101`)
-   *   4. Genesis static fallback URL (`/app-bundles/<slug>.html.gz`)
+   *   3. Dedicated validator node RPC `slx_getUiBundle(uiHash)` (`UI_BUNDLE_STORE` `0x0101`)
+   *   4. Optional static fallback URL (disabled by default so bundles come strictly from the node / local cache)
    */
   async fetchVerifiedBundleHtml({
     uiHash,
@@ -1626,6 +1680,7 @@ export class AppStoreClient {
     slug = '',
     title = '',
     forceRevalidate = false,
+    allowStaticFallback = false,
   }) {
     const cleanHash = String(uiHash || '').trim().toLowerCase();
     const metaHint = { slug, title };
@@ -1651,6 +1706,7 @@ export class AppStoreClient {
       }
     }
 
+    let nodeErr = null;
     if (cleanHash && cleanHash !== ZERO_BYTES32) {
       try {
         const remote = await this.fetchUiBundle(cleanHash);
@@ -1660,10 +1716,12 @@ export class AppStoreClient {
           await SlxUiBundleCache.putVerifiedHtml(cleanHash, verified, metaHint);
           return { ...verified, cacheHit: false, loadedFrom: 'onchain-ui-bundle-store' };
         }
-      } catch (_) {}
+      } catch (err) {
+        nodeErr = err;
+      }
     }
 
-    if (fallbackBundleUrl) {
+    if (allowStaticFallback && fallbackBundleUrl) {
       const bustUrl =
         cleanHash && cleanHash !== ZERO_BYTES32
           ? `${fallbackBundleUrl}${fallbackBundleUrl.includes('?') ? '&' : '?'}h=${cleanHash.slice(2, 14)}`
@@ -1686,7 +1744,10 @@ export class AppStoreClient {
       return { ...verified, cacheHit: false, loadedFrom: 'genesis-cas' };
     }
 
-    throw new Error(`UI bundle ${shortHex(cleanHash)} not found in cache or on-chain AppStore.`);
+    throw new Error(
+      nodeErr?.message ||
+        `UI archive ${shortHex(cleanHash)} could not be retrieved from validator node 0x0101 store.`
+    );
   }
 
   /**
@@ -1828,6 +1889,25 @@ export class AppStoreClient {
 // 4B. Personal App Container ("My Installed Apps" + Eager Local HTML Pinning)
 // ---------------------------------------------------------------------------
 
+const _RESERVED_STATIC_SHELLS = new Set(['index', 'apps', 'explorer', 'app']);
+
+export function normalizeDynamicAppRoute(rawRoute, slug = '', isSystemCore = true) {
+  const cleanSlug = String(slug || '').trim().toLowerCase();
+  const r = String(rawRoute || '').trim();
+  if (r) {
+    const legacyMatch = r.match(/^\/([a-z0-9_-]+)\.html([?#].*)?$/i);
+    if (legacyMatch) {
+      const cand = legacyMatch[1].toLowerCase();
+      if (!_RESERVED_STATIC_SHELLS.has(cand)) {
+        return `/app/${cand}${legacyMatch[2] || ''}`;
+      }
+    }
+    return r;
+  }
+  if (!cleanSlug) return '/apps.html';
+  return isSystemCore ? `/app/${cleanSlug}` : `/apps.html?run=${encodeURIComponent(cleanSlug)}`;
+}
+
 function _normalizePersonalAppRecord(appMeta = {}, prev = null) {
   const cleanSlug = String(appMeta.slug || prev?.slug || '')
     .trim()
@@ -1835,10 +1915,11 @@ function _normalizePersonalAppRecord(appMeta = {}, prev = null) {
   const isSystemCore = Boolean(
     appMeta.isSystemCore ?? prev?.isSystemCore ?? appMeta.execMode === APP_EXEC_MODE.VERIFIED_HOST
   );
-  const route =
-    appMeta.route ||
-    prev?.route ||
-    (isSystemCore && cleanSlug ? `/${cleanSlug}.html` : `/apps.html?run=${encodeURIComponent(cleanSlug)}`);
+  const route = normalizeDynamicAppRoute(
+    appMeta.route || prev?.route || '',
+    cleanSlug,
+    isSystemCore
+  );
   const bundleUrl =
     appMeta.bundleUrl !== undefined
       ? appMeta.bundleUrl
@@ -1948,7 +2029,10 @@ function _writePersonalContainerRaw(list) {
 
 export const SlxPersonalAppContainer = {
   listInstalled() {
-    return _readPersonalContainerRaw();
+    return _readPersonalContainerRaw().map((app) => ({
+      ...app,
+      route: normalizeDynamicAppRoute(app.route, app.slug, app.isSystemCore),
+    }));
   },
 
   countInstalled() {
@@ -1964,9 +2048,13 @@ export const SlxPersonalAppContainer = {
   getInstalled(slug) {
     const clean = String(slug || '').trim().toLowerCase();
     if (!clean) return null;
-    return (
-      _readPersonalContainerRaw().find((a) => String(a.slug || '').toLowerCase() === clean) || null
-    );
+    const hit = _readPersonalContainerRaw().find((a) => String(a.slug || '').toLowerCase() === clean);
+    return hit
+      ? {
+          ...hit,
+          route: normalizeDynamicAppRoute(hit.route, hit.slug, hit.isSystemCore),
+        }
+      : null;
   },
 
   /**
@@ -2100,7 +2188,11 @@ export const SlxPersonalAppContainer = {
       const prevUpdateJson = JSON.stringify(cur.availableUpdate || null);
       const nextUpdateJson = JSON.stringify(nextUpdate || null);
 
-      const nextRoute = latest.route || cur.route;
+      const nextRoute = normalizeDynamicAppRoute(
+        latest.route || cur.route,
+        cur.slug,
+        cur.isSystemCore
+      );
       const nextCategory = Number(latest.category || cur.category || 6);
 
       if (

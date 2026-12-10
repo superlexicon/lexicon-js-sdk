@@ -606,7 +606,7 @@ export function createIdentityHoldingsTabController({
           kind: 'fiat',
           fallbackSymbol: 'PUSD',
           fallbackDecimals: manifest?.canonicalPusdDecimals ?? 4,
-          appHref: '/commerce.html',
+          appHref: '/app/commerce',
           appLabel: '🛒 Storefront',
           isPusd: true,
           isCanonicalPusd: true,
@@ -622,7 +622,7 @@ export function createIdentityHoldingsTabController({
         fallbackSymbol: inst.shareTicker || 'NVDAX-EQ',
         fallbackDecimals: 0,
         charterAddr: String(inst.corporateCharter || '').toLowerCase(),
-        appHref: '/charter.html',
+        appHref: '/app/charter',
         appLabel: '🏛️ Charter',
       });
       addLedger(ifrsSec?.shareLedger, {
@@ -632,7 +632,7 @@ export function createIdentityHoldingsTabController({
         fallbackSymbol: 'BDYNX-EQ',
         fallbackDecimals: 0,
         charterAddr: String(ifrsSec?.corporateCharter || '').toLowerCase(),
-        appHref: '/charter.html',
+        appHref: '/app/charter',
         appLabel: '🏛️ Charter',
       });
 
@@ -648,7 +648,7 @@ export function createIdentityHoldingsTabController({
             kind: 'equity',
             fallbackSymbol: bSym || 'ASSET',
             fallbackDecimals: 0,
-            appHref: '/dex.html',
+            appHref: '/app/dex',
             appLabel: '📈 Trade DEX',
           });
         }
@@ -677,7 +677,7 @@ export function createIdentityHoldingsTabController({
             fallbackSymbol: ch.meta?.sym || ch.meta?.ticker || 'SHARES',
             fallbackDecimals: 0,
             charterAddr: chAddr,
-            appHref: '/charter.html',
+            appHref: '/app/charter',
             appLabel: '🏛️ Charter',
           });
         }
@@ -696,7 +696,7 @@ export function createIdentityHoldingsTabController({
           kind: isLikelyEquitySymbol(symHint, al.meta?.kind) ? 'equity' : 'fiat',
           fallbackSymbol: symHint || 'UNIT',
           fallbackDecimals: al.meta?.decimals ?? 0,
-          appHref: al.meta?.appHref || '/dex.html',
+          appHref: al.meta?.appHref || '/app/dex',
           appLabel: '↗ Open App',
         });
       }
@@ -710,7 +710,7 @@ export function createIdentityHoldingsTabController({
             kind: 'equity',
             fallbackSymbol: 'TOKEN',
             fallbackDecimals: 0,
-            appHref: '/dex.html',
+            appHref: '/app/dex',
             appLabel: '📈 DEX',
           });
         }
@@ -843,7 +843,7 @@ export function createIdentityHoldingsTabController({
             isDirector: r.isDirector,
             isPendingDirector: r.isPendingDirector,
             hasAssociation: true,
-            appHref: '/charter.html',
+            appHref: '/app/charter',
             appLabel: '🏛️ Charter',
           });
         }
@@ -908,7 +908,7 @@ export function createIdentityHoldingsTabController({
           subline: hasDex
             ? dexScan.perMarketSummaries.join(' • ')
             : 'Escrows PUSD only while your limit BUY orders rest on the orderbook',
-          appHref: '/dex.html',
+          appHref: '/app/dex',
           appLabel: '📈 Open DEX',
         });
       }
@@ -947,7 +947,7 @@ export function createIdentityHoldingsTabController({
           subline: detailParts.length
             ? detailParts.join(' • ')
             : 'Escrows PUSD in protocol custody for resting Support YES / Counter NO orders & open positions',
-          appHref: '/lexi-world-cup.html',
+          appHref: '/app/lexi-world-cup',
           appLabel: '⚽ World Cup Exchange',
         });
       }
@@ -978,7 +978,7 @@ export function createIdentityHoldingsTabController({
               ? `Cumulative Settled Returns: ${formatPusdUnits(wcAcct.lifetimePaidOutUnits)}`
               : 'Escrows PUSD in tournament pool until full-time settlement',
           claimablePusdUnits: wcAcct.claimableUnits,
-          appHref: '/lexi-world-cup.html',
+          appHref: '/app/lexi-world-cup',
           appLabel: '⚽ World Cup',
         });
       }
@@ -1012,7 +1012,7 @@ export function createIdentityHoldingsTabController({
           subline: hasWx
             ? `Orders: ${formatPusd4(wxOrderEscrow)} • Policy Reserves: ${formatPusd4(wxPosEscrow)}`
             : 'Statutory PUSD reserve escrow for parametric coverage & catastrophe bonds',
-          appHref: '/weather-insurance.html',
+          appHref: '/app/weather-insurance',
           appLabel: '⛈️ WeatherShield',
         });
       }
@@ -1064,7 +1064,7 @@ export function createIdentityHoldingsTabController({
                   ? `0 Active Rides (${rx.completedRides} Completed)`
                   : '0 Active Rides',
           subline: 'Escrows PUSD rider fare until GPS/telemetry drop-off completion',
-          appHref: '/rides.html',
+          appHref: '/app/rides',
           appLabel: '🚖 Rides',
         });
       }
@@ -1237,7 +1237,7 @@ export function createIdentityHoldingsTabController({
         txs,
         netPusdUnits: txs.reduce((s, x) => s + (x.netPusdUnits || 0), 0),
         latestBlock: Math.max(wl?.updatedBlock || 0, txs[0]?.blockNumber || 0),
-        appHref: fiat.appHref || '/commerce.html',
+        appHref: fiat.appHref || '/app/commerce',
         appLabel: fiat.appLabel || '🛒 Storefront',
         priorityRank: fiat.isCanonicalPusd ? 100 : 80,
       });
@@ -1295,7 +1295,7 @@ export function createIdentityHoldingsTabController({
         txs,
         netPusdUnits: txs.reduce((s, x) => s + (x.netPusdUnits || 0), 0),
         latestBlock: Math.max(wl?.updatedBlock || 0, txs[0]?.blockNumber || 0),
-        appHref: eq.appHref || '/charter.html',
+        appHref: eq.appHref || '/app/charter',
         appLabel: eq.appLabel || '🏛️ Charter',
         priorityRank: eq.rawBalance > 0 || eq.isDirector ? 90 : 60,
       });
@@ -1398,7 +1398,7 @@ export function createIdentityHoldingsTabController({
         txs,
         netPusdUnits: netPusd,
         latestBlock: Math.max(wl?.updatedBlock || 0, txs[0]?.blockNumber || 0),
-        appHref: uc?.appHref || '/code-auditor.html',
+        appHref: uc?.appHref || '/app/code-auditor',
         appLabel: uc ? `${uc.icon} ${uc.shortTitle}` : '🔍 Audit HFS',
         priorityRank: 45,
       });
@@ -1770,7 +1770,7 @@ export function createIdentityHoldingsTabController({
                   `
                     )
                     .join('')
-                : `<div style="color:#94a3b8;font-size:0.73rem;">No equity shareholdings or directorships on this Identity yet. Trade on <a href="/dex.html" style="color:#38bdf8;">Spot DEX</a> or incorporate on <a href="/charter.html" style="color:#38bdf8;">CorporateCharter</a>.</div>`
+                : `<div style="color:#94a3b8;font-size:0.73rem;">No equity shareholdings or directorships on this Identity yet. Trade on <a href="/app/dex" style="color:#38bdf8;">Spot DEX</a> or incorporate on <a href="/app/charter" style="color:#38bdf8;">CorporateCharter</a>.</div>`
             }
           </div>
         </div>
@@ -1932,8 +1932,8 @@ export function createIdentityHoldingsTabController({
           </div>
         </div>
         <div style="display:flex;gap:0.4rem;flex-wrap:wrap;align-items:center;">
-          <a href="/charter.html" class="slx-mini-btn sky" style="text-decoration:none;">🏛️ Open Charter ↗</a>
-          <a href="/dex.html" class="slx-mini-btn" style="text-decoration:none;">📈 Trade on dCLOB DEX ↗</a>
+          <a href="/app/charter" class="slx-mini-btn sky" style="text-decoration:none;">🏛️ Open Charter ↗</a>
+          <a href="/app/dex" class="slx-mini-btn" style="text-decoration:none;">📈 Trade on dCLOB DEX ↗</a>
         </div>
       `;
     } else if (sel.protoData) {
@@ -1981,7 +1981,7 @@ export function createIdentityHoldingsTabController({
         </div>
         <div style="display:flex;gap:0.4rem;flex-wrap:wrap;align-items:center;">
           <a href="${esc(sel.appHref)}" class="slx-mini-btn sky" style="text-decoration:none;">${esc(sel.appLabel)} ↗</a>
-          <a href="/code-auditor.html" class="slx-mini-btn" style="text-decoration:none;">🔍 Audit HFS Bytecode ↗</a>
+          <a href="/app/code-auditor" class="slx-mini-btn" style="text-decoration:none;">🔍 Audit HFS Bytecode ↗</a>
         </div>
       `;
     }
