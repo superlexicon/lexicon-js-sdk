@@ -4695,21 +4695,11 @@ export function mountSlxUnifiedHeader({
         <div style="display:flex;align-items:center;gap:0.55rem;min-width:0;">
           <span style="font-size:0.95rem;flex-shrink:0;">🧩</span>
           <div>
-            <div style="font-size:0.76rem;font-weight:700;">Browse App Directory</div>
-            <div style="font-size:0.62rem;color:#94a3b8;font-family:monospace;">All On-Chain HFS Use Cases</div>
+            <div style="font-size:0.76rem;font-weight:700;">App Directory</div>
+            <div style="font-size:0.62rem;color:#94a3b8;font-family:monospace;">Install, Update &amp; Launch On-Chain Apps</div>
           </div>
         </div>
         ${canonicalActiveId === 'apps' ? '<span style="font-family:monospace;font-size:0.58rem;font-weight:800;color:#6ee7b7;">ACTIVE</span>' : '<span style="color:#64748b;font-size:0.75rem;">→</span>'}
-      </a>
-      <a href="/apps.html?create=1" class="slx-uh-app-item">
-        <div style="display:flex;align-items:center;gap:0.55rem;min-width:0;">
-          <span style="font-size:0.95rem;flex-shrink:0;">➕</span>
-          <div>
-            <div style="font-size:0.76rem;font-weight:700;">Publish New App</div>
-            <div style="font-size:0.62rem;color:#94a3b8;font-family:monospace;">Zero-Server WASM + UI Publisher</div>
-          </div>
-        </div>
-        <span style="color:#6ee7b7;font-size:0.75rem;">→</span>
       </a>
       <a href="${escapeHtmlText(effectiveExplorerHref)}" data-uh-explorer-link="1" class="slx-uh-app-item ${canonicalActiveId === 'explorer' ? 'active' : ''}">
         <div style="display:flex;align-items:center;gap:0.55rem;min-width:0;">
@@ -4721,16 +4711,6 @@ export function mountSlxUnifiedHeader({
         </div>
         ${canonicalActiveId === 'explorer' ? '<span style="font-family:monospace;font-size:0.58rem;font-weight:800;color:#6ee7b7;">ACTIVE</span>' : '<span style="color:#64748b;font-size:0.75rem;">→</span>'}
       </a>
-      <button type="button" data-uh-open-map="1" class="slx-uh-app-item">
-        <div style="display:flex;align-items:center;gap:0.55rem;min-width:0;">
-          <span style="font-size:0.95rem;flex-shrink:0;">🌍</span>
-          <div>
-            <div style="font-size:0.76rem;font-weight:700;">Global Subnet World Map</div>
-            <div style="font-size:0.62rem;color:#94a3b8;font-family:monospace;">Live RF &amp; TCP Mesh Topology</div>
-          </div>
-        </div>
-        <span style="color:#7dd3fc;font-family:monospace;font-size:0.62rem;font-weight:700;">Popup</span>
-      </button>
       ${
         hasActiveHfs
           ? `<button type="button" data-uh-copy-hfs="1" class="slx-uh-app-item">
