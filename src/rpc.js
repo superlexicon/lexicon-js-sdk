@@ -17,10 +17,7 @@ import { fetchOnChainSubnets, SUBNET1_SUBNET_REGISTRY_ADDRESS } from './subnet-r
 
 export const PUBLIC_SUBNET1_WSS_RPC_NODES = [
   'wss://node1.superlexicon.com/rpc',
-  'wss://node4.superlexicon.com/rpc',
   'wss://node2.superlexicon.com/rpc',
-  'wss://node3.superlexicon.com/rpc',
-  'wss://node5.superlexicon.com/rpc',
 ];
 export const PUBLIC_SUBNET1_WSS_RPC = PUBLIC_SUBNET1_WSS_RPC_NODES[0];
 let _preferredPublicWssRpc = PUBLIC_SUBNET1_WSS_RPC;
@@ -183,9 +180,7 @@ export const SlxSubnetManager = {
           : [
               ...(s1Meta?.public_ws_url ? [_httpToWs(s1Meta.public_ws_url)] : []),
               'wss://node1.superlexicon.com',
-              'wss://node4.superlexicon.com',
               'wss://node2.superlexicon.com',
-              'wss://node3.superlexicon.com',
             ]
         : s1OnChain?.lanWsUrls?.length
           ? [
@@ -214,8 +209,6 @@ export const SlxSubnetManager = {
             ? [
                 { name: 'RF node1', blk: '28', lat: 1.30344, lon: 103.91335, url: 'wss://node1.superlexicon.com/rpc', pubkeyPrefix: 'c8692b6e' },
                 { name: 'RF node2', blk: '29', lat: 1.30285, lon: 103.91320, url: 'wss://node2.superlexicon.com/rpc', pubkeyPrefix: '75c9f6e5' },
-                { name: 'RF node3', blk: '33', lat: 1.30265, lon: 103.91218, url: 'wss://node3.superlexicon.com/rpc', pubkeyPrefix: '33b12ce4' },
-                { name: 'RF node4', blk: '35', lat: 1.30337, lon: 103.91252, url: 'wss://node4.superlexicon.com/rpc', pubkeyPrefix: 'fbfc4fee' },
               ]
             : [
                 { name: 'RF node1 (.4)', blk: '28', lat: 1.30344, lon: 103.91335, url: `ws://${lanPrefix}.4:8545`, pubkeyPrefix: 'a592d174' },
@@ -1107,6 +1100,7 @@ export const SlxHfsCache = {
       (activeProf && activeProf.key !== 'subnet1') ||
       !cachedRpc.startsWith('ws') ||
       cachedRpc.includes('superlexicon.com:8545') ||
+      /node[345]\.superlexicon\.com/i.test(cachedRpc) ||
       (isHttpsPage && cachedRpc.startsWith('ws://')) ||
       (PUBLIC_SUBNET1_WSS_RPC_NODES.includes(cachedRpc) && cachedRpc !== _preferredPublicWssRpc);
     const useRpc = isStaleCachedRpc ? defaultWs : cachedRpc;
@@ -1248,6 +1242,8 @@ function createWsPoolEntry(wsUrl, pool, connectTimeoutMs = 12000) {
   return entry;
 }
 
+const WS_MULTIPLEX_SOFT_CAP = 12;
+
 function acquireWsEntry(wsUrl, connectTimeoutMs = 12000) {
   let pool = _wsPools.get(wsUrl);
   if (!pool) {
@@ -1258,12 +1254,28 @@ function acquireWsEntry(wsUrl, connectTimeoutMs = 12000) {
     const st = pool[i].ws?.readyState;
     if (st !== 0 && st !== 1) pool.splice(i, 1);
   }
-  const idle = pool.find((e) => e.ws.readyState === 1 && e.inflight === 0 && e.pending.size === 0);
-  if (idle) return idle;
+  // 1. Multiplex onto an already-OPEN (readyState === 1) socket below soft concurrency cap
+  let bestOpen = null;
+  for (let i = 0; i < pool.length; i++) {
+    const e = pool[i];
+    if (e.ws.readyState === 1 && (bestOpen === null || e.inflight < bestOpen.inflight)) {
+      bestOpen = e;
+    }
+  }
+  if (bestOpen && bestOpen.inflight < WS_MULTIPLEX_SOFT_CAP) {
+    return bestOpen;
+  }
+  // 2. Coalesce onto an already-CONNECTING (readyState === 0) handshake instead of opening duplicate sockets
+  const connecting = pool.find((e) => e.ws.readyState === 0 && e.inflight < WS_MULTIPLEX_SOFT_CAP);
+  if (connecting) {
+    return connecting;
+  }
+  // 3. Create a new socket only when none is open/connecting or all open sockets are heavily loaded
   if (pool.length < MAX_WS_POOL_SIZE) {
     const created = createWsPoolEntry(wsUrl, pool, connectTimeoutMs);
     if (created) return created;
   }
+  if (bestOpen) return bestOpen;
   if (pool.length === 0) return null;
   let best = pool[0];
   for (let i = 1; i < pool.length; i++) {
@@ -1272,12 +1284,20 @@ function acquireWsEntry(wsUrl, connectTimeoutMs = 12000) {
   return best;
 }
 
-async function sendSingleWsRpc(wsUrl, method, params, timeoutMs) {
-  const entry = acquireWsEntry(wsUrl, Math.min(timeoutMs, 6500));
+async function sendSingleWsRpcOnce(wsUrl, method, params, timeoutMs) {
+  const poolBefore = _wsPools.get(wsUrl);
+  const hadOpenBefore = Boolean(poolBefore && poolBefore.some((e) => e.ws?.readyState === 1));
+  const entry = acquireWsEntry(wsUrl, Math.min(Math.max(timeoutMs, 4000), 8500));
   if (!entry) throw new Error(`WebSocket unavailable (${wsUrl})`);
+  const reusedOpenSocket = hadOpenBefore && entry.ws?.readyState === 1;
   entry.inflight++;
   try {
     const ws = await entry.openPromise;
+    if (ws.readyState !== 1) {
+      const err = new Error('WebSocket closed');
+      err.wasReusedSocket = true;
+      throw err;
+    }
     const id = entry.reqSeq++;
     return await new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -1285,10 +1305,44 @@ async function sendSingleWsRpc(wsUrl, method, params, timeoutMs) {
         reject(new Error(`RPC timeout on ${method}`));
       }, timeoutMs);
       entry.pending.set(id, { resolve, reject, timer });
-      ws.send(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
+      try {
+        ws.send(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
+      } catch (sendErr) {
+        clearTimeout(timer);
+        entry.pending.delete(id);
+        const err = new Error(sendErr?.message || 'WebSocket closed');
+        err.wasReusedSocket = reusedOpenSocket;
+        reject(err);
+      }
     });
+  } catch (err) {
+    if (reusedOpenSocket && !err?.isJsonRpcError) {
+      err.wasReusedSocket = true;
+      const pool = _wsPools.get(wsUrl);
+      if (pool) {
+        const idx = pool.indexOf(entry);
+        if (idx !== -1) pool.splice(idx, 1);
+      }
+      try {
+        entry.ws.close();
+      } catch (_) {}
+    }
+    throw err;
   } finally {
     entry.inflight = Math.max(0, entry.inflight - 1);
+  }
+}
+
+async function sendSingleWsRpc(wsUrl, method, params, timeoutMs) {
+  try {
+    return await sendSingleWsRpcOnce(wsUrl, method, params, timeoutMs);
+  } catch (err) {
+    // If an idle/reused pooled WebSocket silently dropped while the user was filling out a form,
+    // immediately reconnect once on a fresh socket before failing over or triggering 45s cooldown.
+    if (err?.wasReusedSocket && !err?.isJsonRpcError) {
+      return await sendSingleWsRpcOnce(wsUrl, method, params, timeoutMs);
+    }
+    throw err;
   }
 }
 
@@ -1310,6 +1364,8 @@ export async function slxNodeRpc(endpointUrl, method, params = [], timeoutMs = 1
 
   if (wsUrl.includes('node6.superlexicon.com')) {
     wsUrl = PUBLIC_SUBNET2_WSS_RPC;
+  } else if (wsUrl.includes('node5.superlexicon.com')) {
+    wsUrl = PUBLIC_SUBNET1_WSS_RPC;
   } else if (/^ws:\/\/(127\.0\.0\.1|localhost):8545\b/.test(wsUrl)) {
     wsUrl = 'ws://192.168.50.91:8545';
   }
@@ -1409,12 +1465,16 @@ export async function slxNodeRpc(endpointUrl, method, params = [], timeoutMs = 1
           sameSubnetCandidates = matchingSub.validatorNodes.map((v) => v.url).filter(Boolean);
         }
       }
-      const fallbackNodes = sameSubnetCandidates.filter(
+      let fallbackNodes = sameSubnetCandidates.filter(
         (u) => u !== wsUrl && (_deadWsCooldownUntil.get(u) || 0) <= now
       );
+      if (fallbackNodes.length === 0 && sameSubnetCandidates.length > 1) {
+        for (const u of sameSubnetCandidates) _deadWsCooldownUntil.delete(u);
+        fallbackNodes = sameSubnetCandidates.filter((u) => u !== wsUrl);
+      }
       for (const cand of fallbackNodes) {
         try {
-          const res = await sendSingleWsRpc(cand, method, params, Math.min(timeoutMs, 4500));
+          const res = await sendSingleWsRpc(cand, method, params, Math.min(Math.max(timeoutMs, 6500), 9000));
           _deadWsCooldownUntil.delete(cand);
           if (isPublicSubnet1Target) {
             _preferredPublicWssRpc = cand;

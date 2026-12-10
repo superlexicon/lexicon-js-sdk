@@ -13,10 +13,7 @@
 
 export const PUBLIC_PUBSUB_WS_NODES = [
   'wss://node1.superlexicon.com',
-  'wss://node4.superlexicon.com',
   'wss://node2.superlexicon.com',
-  'wss://node3.superlexicon.com',
-  'wss://node5.superlexicon.com',
 ];
 
 export const PUBLIC_SUBNET2_PUBSUB_NODES = [
@@ -107,9 +104,9 @@ export function derivePubSubWsCandidates(rpcUrl, explicitPubSubUrls = null) {
 
   const rawRpcStr = String(rpcUrl || '').trim().toLowerCase();
   const rpcLooksS1 =
-    /node[1-5]\.superlexicon\.com/.test(rawRpcStr) || /:85[4567][56]\b/.test(rawRpcStr);
+    /node[12]\.superlexicon\.com/.test(rawRpcStr) || /:85[4567][56]\b/.test(rawRpcStr);
   const rpcLooksS2 =
-    /node(6|21|22|23)\.superlexicon\.com/.test(rawRpcStr) || /:185[456][56]\b/.test(rawRpcStr);
+    /node(3|4|6|21|22|23)\.superlexicon\.com/.test(rawRpcStr) || /:185[456][56]\b/.test(rawRpcStr);
 
   const activeSubnet =
     typeof window !== 'undefined' ? window.__SLX_ACTIVE_SUBNET__ : null;

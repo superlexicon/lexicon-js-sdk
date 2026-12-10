@@ -1558,7 +1558,7 @@ export class DiligenceVaultClient {
       const rcpt = await slxWaitForReceipt(
         (m, p) => slxNodeRpc(this.rpcUrl, m, p),
         sent.txHash,
-        18_000
+        { timeoutMs: 25_000 }
       );
       if (!rcpt || rcpt.status !== '0x1') {
         throw new Error(`${fnLabel} reverted on-chain (${sent.txHash})`);

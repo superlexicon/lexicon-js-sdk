@@ -577,6 +577,19 @@ export function getWebAuthnEnvironmentSupport() {
   };
 }
 
+export async function detectPlatformBiometricSupport() {
+  try {
+    const env = getWebAuthnEnvironmentSupport();
+    if (!env.supported) return false;
+    if (typeof window.PublicKeyCredential?.isUserVerifyingPlatformAuthenticatorAvailable !== 'function') {
+      return false;
+    }
+    return Boolean(await window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable());
+  } catch {
+    return false;
+  }
+}
+
 export function rpIdHashBytes32(rpId) {
   return sha256Bytes(utf8ToBytes(String(rpId || 'localhost').trim().toLowerCase()));
 }
@@ -961,6 +974,12 @@ export async function registerBrowserPasskey({
   if (attachmentMode === 'platform' || attachmentMode === 'cross-platform') {
     authenticatorSelection.authenticatorAttachment = attachmentMode;
   }
+  const hints =
+    attachmentMode === 'cross-platform'
+      ? ['security-key', 'hybrid']
+      : attachmentMode === 'platform'
+        ? ['client-device']
+        : [];
 
   const cred = await navigator.credentials.create({
     publicKey: {
@@ -975,7 +994,7 @@ export async function registerBrowserPasskey({
       timeout: 90_000,
       attestation: attachmentMode === 'cross-platform' ? 'direct' : 'none',
       authenticatorSelection,
-      hints: attachmentMode === 'cross-platform' ? ['security-key'] : ['client-device'],
+      ...(hints.length > 0 ? { hints } : {}),
       extensions: {
         prf: {
           eval: { first: PRF_GLOBAL_EVAL_SALT32 },
