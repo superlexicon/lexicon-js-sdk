@@ -35,6 +35,7 @@ import { SlxMultiSubnetManager } from '../multi-subnet.js';
 import {
   PASSKEY_MODALITY,
   getWebAuthnEnvironmentSupport,
+  detectPlatformBiometricSupport,
 } from '../passkey.js';
 import { SlxSocialClient } from '../social.js';
 import {
@@ -445,11 +446,12 @@ export function openIdentityCreateModal(
     }
 
     let isDeploying = false;
+    let userTouchedCustodyRadio = false;
     const currentRec = existingRecord || wallet.getIdentityRecord?.() || null;
     const isUpdateExisting = Boolean(currentRec?.identityAddr);
     const preferredNick = currentRec?.nickname || wallet.getPreferredNickname?.() || '';
     const clearedNotice = wallet.lastClearedIdentityNotice || null;
-    const defaultSuggestion = preferredNick || `Capt_${truncAddr4(wallet.keypair.address)}`;
+    const defaultSuggestion = preferredNick || '';
     const initFullName = currentRec?.fullName || '';
     const initBilling = currentRec?.billingAddress || '';
     const initShipping = currentRec?.shippingAddress || '';
@@ -464,17 +466,17 @@ export function openIdentityCreateModal(
           <div>
             <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
               <strong style="font-size:0.98rem;color:#f8fafc;">
-                ${isUpdateExisting ? '🪪 Complete Identity Pre-Order Profile' : '🪪 Create or Sign In to Your On-Chain Identity'}
+                ${isUpdateExisting ? '🪪 Complete Identity Pre-Order Profile' : '🪪 Deploy or Recover Your On-Chain Identity'}
               </strong>
               <span style="padding:0.14rem 0.48rem;border-radius:999px;background:rgba(16,185,129,0.2);border:1px solid rgba(52,211,153,0.5);color:#6ee7b7;font-family:monospace;font-size:0.66rem;font-weight:700;">
-                ${isUpdateExisting ? 'On-Chain Profile Sync' : 'Zero-Seed Passkey Ready'}
+                ${isUpdateExisting ? 'On-Chain Profile Sync' : '1-Block Identity • Zero Extension'}
               </span>
             </div>
             <div style="font-size:0.72rem;color:#94a3b8;margin-top:3px;">
               ${
                 isUpdateExisting
                   ? `Attach your credit-card holder name, billing address, and shipping address to your existing Identity HFS (<code>${shortHex(currentRec.identityAddr)}</code>). Editable anytime.`
-                  : `This action in <strong>${escapeHtmlText(appName)}</strong> uses an on-chain <code>identity.wasm</code> smart contract — sign in with an existing Passkey or deploy once in 1 block${requireOrderProfile ? ' with your Pre-Order Billing & Shipping profile' : ''}.`
+                  : `New visitor? Pick a unique handle below to deploy your <code>identity.wasm</code> smart contract &amp; Post-Quantum E2EE keys in 1 block${requireOrderProfile ? ' with your Pre-Order Billing & Shipping profile' : ''}.`
               }
             </div>
           </div>
@@ -482,42 +484,21 @@ export function openIdentityCreateModal(
         </div>
         <form id="slxIdentityCreateForm" class="slx-modal-body">
           ${
-            !isUpdateExisting
-              ? `
-            <div class="slx-panel-box" style="border-color:rgba(52,211,153,0.45);background:linear-gradient(135deg,rgba(6,78,59,0.28) 0%,rgba(15,23,42,0.85) 100%);">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:0.55rem;flex-wrap:wrap;">
-                <div>
-                  <strong style="font-size:0.8rem;color:#6ee7b7;">🔐 Already registered a Passkey?</strong>
-                  <div style="font-size:0.68rem;color:#cbd5e1;margin-top:2px;">
-                    ${
-                      webauthnEnv.supported
-                        ? '1-scan FaceID / TouchID / YubiKey sign-in — discovers your Identity &amp; unwraps E2EE keys with zero seed phrase.'
-                        : 'WebAuthn Passkeys require HTTPS or <code>http://localhost</code> (plain HTTP LAN IP uses Session Keypair below).'
-                    }
-                  </div>
-                </div>
-                <button type="button" id="slxIdentityPasskeySignInBtn" class="slx-mini-btn emerald" style="padding:0.46rem 0.85rem;font-size:0.76rem;" ${webauthnEnv.supported ? '' : 'disabled'}>
-                  🔐 Sign in with Passkey
-                </button>
-              </div>
-            </div>
-          `
-              : ''
-          }
-          ${
             clearedNotice && !isUpdateExisting
               ? `<div style="padding:0.45rem 0.65rem;border-radius:0.5rem;background:rgba(245,158,11,0.14);border:1px solid rgba(251,191,36,0.45);color:#fde68a;font-size:0.71rem;">
                    Previous cached Identity HFS (<code>${shortHex(clearedNotice.identityAddr)}</code>) is not deployed on the active subnet — confirm your profile below to deploy a fresh Identity smart contract in 1 block.
                  </div>`
               : ''
           }
-          <div class="slx-panel-box">
-            <div style="font-size:0.73rem;color:#cbd5e1;display:flex;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;">
-              <span>Active Browser Keypair:</span>
-              <code style="color:#6ee7b7;font-weight:700;">${wallet.keypair.address.slice(0, 10)}…${wallet.keypair.address.slice(-6)} (${truncAddr4(wallet.keypair.address)})</code>
+          <div class="slx-panel-box" style="border-color:rgba(56,189,248,0.5);">
+            <div style="font-size:0.73rem;color:#cbd5e1;display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+              <span style="font-family:monospace;font-size:0.67rem;font-weight:800;padding:0.12rem 0.45rem;border-radius:0.35rem;background:#38bdf8;color:#020617;text-transform:uppercase;">
+                ${isUpdateExisting ? 'Update Profile' : 'New Visitor • Start Here'}
+              </span>
+              <code style="color:#6ee7b7;font-weight:700;font-size:0.69rem;">Keypair ${wallet.keypair.address.slice(0, 8)}…${wallet.keypair.address.slice(-4)}</code>
             </div>
             <label style="font-size:0.76rem;font-weight:700;color:#7dd3fc;margin-top:0.25rem;" for="slxIdentityNickInput">
-              Public Nickname (1–24 chars) *
+              Choose Unique Handle / Nickname (1–24 chars) *
             </label>
             <input
               id="slxIdentityNickInput"
@@ -525,7 +506,7 @@ export function openIdentityCreateModal(
               type="text"
               maxlength="24"
               required
-              placeholder="e.g. AdmiralVex, Mano, MacroWhale"
+              placeholder="e.g. Alex Partner, Mano"
               value="${escapeHtmlText(defaultSuggestion)}"
               style="font-size:0.95rem;padding:0.5rem 0.7rem;"
             />
@@ -553,19 +534,22 @@ export function openIdentityCreateModal(
               !isUpdateExisting
                 ? `
               <div style="margin-top:0.45rem;padding-top:0.45rem;border-top:1px solid rgba(71,85,105,0.35);display:flex;flex-direction:column;gap:0.38rem;">
-                <span style="font-size:0.73rem;font-weight:700;color:#7dd3fc;">Hardware Custody Mode (No Secret Seed Needed)</span>
+                <span style="font-size:0.73rem;font-weight:700;color:#7dd3fc;">Custody Method (Zero Seed Phrase Needed)</span>
                 <label style="display:flex;align-items:flex-start;gap:0.45rem;font-size:0.72rem;color:${webauthnEnv.supported ? '#e2e8f0' : '#64748b'};cursor:${webauthnEnv.supported ? 'pointer' : 'not-allowed'};">
                   <input type="radio" name="slxCustodyMode" value="passkey_platform" ${defaultCustodyMode === 'passkey_platform' ? 'checked' : ''} ${webauthnEnv.supported ? '' : 'disabled'} style="margin-top:2px;" />
-                  <span><strong>🔐 This Device Biometric Passkey</strong> — FaceID, TouchID, Android Biometric, or Windows Hello (<code>NIST P-256</code> Secure Enclave + <code>PRF</code> E2EE backup)</span>
+                  <span><strong>👆 Fingerprint / FaceID Passkey</strong> — Best if TouchID, FaceID, or Fingerprint is set up on this device</span>
                 </label>
-                <label style="display:flex;align-items:flex-start;gap:0.45rem;font-size:0.72rem;color:${webauthnEnv.supported ? '#e2e8f0' : '#64748b'};cursor:${webauthnEnv.supported ? 'pointer' : 'not-allowed'};">
-                  <input type="radio" name="slxCustodyMode" value="passkey_cross" ${webauthnEnv.supported ? '' : 'disabled'} style="margin-top:2px;" />
-                  <span><strong>🔑 Another Device / Hardware Key</strong> — YubiKey Bio Fingerprint, USB/NFC Security Key, or cross-device phone QR</span>
-                </label>
-                <label style="display:flex;align-items:flex-start;gap:0.45rem;font-size:0.72rem;color:#cbd5e1;cursor:pointer;">
+                <label style="display:flex;align-items:flex-start;gap:0.45rem;font-size:0.72rem;color:#e2e8f0;cursor:pointer;">
                   <input type="radio" name="slxCustodyMode" value="session_eoa" ${defaultCustodyMode === 'session_eoa' ? 'checked' : ''} style="margin-top:2px;" />
-                  <span><strong>⚡ Instant Browser Session Keypair</strong> — Fast 1-click browser EOA (you can enroll a Hardware Passkey later in Security)</span>
+                  <span><strong>⚡ 1-Click Browser Identity (No Passkey Setup)</strong> — Recommended on laptops without biometrics configured (add a Passkey anytime later)</span>
                 </label>
+                <label style="display:flex;align-items:flex-start;gap:0.45rem;font-size:0.72rem;color:${webauthnEnv.supported ? '#cbd5e1' : '#64748b'};cursor:${webauthnEnv.supported ? 'pointer' : 'not-allowed'};">
+                  <input type="radio" name="slxCustodyMode" value="passkey_cross" ${webauthnEnv.supported ? '' : 'disabled'} style="margin-top:2px;" />
+                  <span><strong>🔑 External YubiKey / Phone QR Passkey</strong> — Pair a USB/NFC hardware security key or mobile passkey</span>
+                </label>
+                <div id="slxBiometricAutoHint" style="display:none;padding:0.35rem 0.55rem;border-radius:0.45rem;background:rgba(16,185,129,0.12);border:1px solid rgba(52,211,153,0.35);font-size:0.68rem;color:#a7f3d0;">
+                  💻 No fingerprint/FaceID sensor detected on this browser — pre-selected <strong>⚡ 1-Click Browser Identity</strong> so you can deploy immediately without OS passkey setup.
+                </div>
                 <div id="slxModalityRow" style="display:${webauthnEnv.supported ? 'flex' : 'none'};align-items:center;gap:0.45rem;flex-wrap:wrap;margin-top:2px;">
                   <span style="font-size:0.69rem;color:#94a3b8;">Biometric Label:</span>
                   <select id="slxPasskeyModalitySelect" class="slx-input-field" style="padding:0.24rem 0.48rem;font-size:0.71rem;max-width:250px;">
@@ -580,6 +564,29 @@ export function openIdentityCreateModal(
                 : ''
             }
           </div>
+          ${
+            !isUpdateExisting
+              ? `
+            <div class="slx-panel-box" style="border-color:rgba(148,163,184,0.32);background:rgba(2,6,23,0.72);">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:0.55rem;flex-wrap:wrap;">
+                <div style="flex:1;min-width:200px;">
+                  <strong style="font-size:0.76rem;color:#fcd34d;">Existing Identity Owners Only — Already Registered a Passkey?</strong>
+                  <div style="font-size:0.68rem;color:#94a3b8;margin-top:2px;">
+                    ${
+                      webauthnEnv.supported
+                        ? 'Use this only if you previously created a Passkey on SuperLexicon to restore your Identity &amp; E2EE keys.'
+                        : 'WebAuthn Passkeys require HTTPS or <code>http://localhost</code>.'
+                    }
+                  </div>
+                </div>
+                <button type="button" id="slxIdentityPasskeySignInBtn" class="slx-mini-btn" style="padding:0.42rem 0.8rem;font-size:0.74rem;border-color:rgba(52,211,153,0.5);color:#6ee7b7;" ${webauthnEnv.supported ? '' : 'disabled'}>
+                  🔐 Sign in with Existing Passkey
+                </button>
+              </div>
+            </div>
+          `
+              : ''
+          }
 
           <details id="slxIdentityOrderDetails" class="slx-panel-box" ${requireOrderProfile || initFullName || initBilling || initShipping ? 'open' : ''} style="border-color:${requireOrderProfile ? 'rgba(56,189,248,0.45)' : 'rgba(148,163,184,0.25)'};">
             <summary style="cursor:pointer;font-size:0.77rem;font-weight:700;color:${requireOrderProfile ? '#38bdf8' : '#cbd5e1'};user-select:none;">
@@ -671,17 +678,45 @@ export function openIdentityCreateModal(
       if (shipWrap) shipWrap.style.display = sameChk.checked ? 'none' : 'block';
     });
 
+    const applyCustodySelectionUi = () => {
+      const val = backdrop.querySelector('input[name="slxCustodyMode"]:checked')?.value || 'session_eoa';
+      if (modalityRow) {
+        modalityRow.style.display = val === 'session_eoa' ? 'none' : 'flex';
+      }
+      if (modalitySel && val === 'passkey_cross' && modalitySel.value === 'auto') {
+        modalitySel.value = String(PASSKEY_MODALITY.HARDWARE_KEY);
+      }
+    };
+
     backdrop.querySelectorAll('input[name="slxCustodyMode"]').forEach((radio) => {
       radio.addEventListener('change', () => {
-        const val = backdrop.querySelector('input[name="slxCustodyMode"]:checked')?.value || 'session_eoa';
-        if (modalityRow) {
-          modalityRow.style.display = val === 'session_eoa' ? 'none' : 'flex';
-        }
-        if (modalitySel && val === 'passkey_cross' && modalitySel.value === 'auto') {
-          modalitySel.value = String(PASSKEY_MODALITY.HARDWARE_KEY);
-        }
+        userTouchedCustodyRadio = true;
+        applyCustodySelectionUi();
       });
     });
+
+    if (!isUpdateExisting && webauthnEnv.supported) {
+      detectPlatformBiometricSupport()
+        .then((biometricReady) => {
+          if (
+            !biometricReady &&
+            !userTouchedCustodyRadio &&
+            !isDeploying &&
+            backdrop.classList.contains('is-open')
+          ) {
+            const sessionRadio = backdrop.querySelector(
+              'input[name="slxCustodyMode"][value="session_eoa"]'
+            );
+            if (sessionRadio) {
+              sessionRadio.checked = true;
+              applyCustodySelectionUi();
+              const autoHint = backdrop.querySelector('#slxBiometricAutoHint');
+              if (autoHint) autoHint.style.display = 'block';
+            }
+          }
+        })
+        .catch(() => {});
+    }
 
     const cancelToSpectator = () => {
       if (isDeploying) return;
@@ -739,7 +774,18 @@ export function openIdentityCreateModal(
         submitBtn.disabled = false;
         if (cancelBtn) cancelBtn.disabled = false;
         if (closeBtn) closeBtn.disabled = false;
-        prog.fail(err?.message || String(err));
+        const rawMsg = String(err?.message || err || '');
+        if (
+          err?.name === 'NotAllowedError' ||
+          /NotAllowedError|not allowed|timed out|cancelled|canceled|userHandle|no passkey/i.test(rawMsg)
+        ) {
+          prog.fail(
+            'No existing SuperLexicon Passkey was verified on this device. First time here? Enter a handle above and click "🚀 Deploy Identity & Continue →".'
+          );
+          inp?.focus();
+        } else {
+          prog.fail(rawMsg);
+        }
       }
     });
 
@@ -802,7 +848,7 @@ export function openIdentityCreateModal(
         } else {
           if (nickStatusEl) {
             nickStatusEl.style.color = '#fda4af';
-            nickStatusEl.textContent = `✕ ${chk.reason} If this is your Persona, click "🔐 Sign in with Passkey" above.`;
+            nickStatusEl.textContent = `✕ ${chk.reason} If this is your Identity, click "🔐 Sign in with Existing Passkey" below.`;
           }
           if (takeoverBoxEl) takeoverBoxEl.style.display = 'none';
           if (submitBtn) submitBtn.disabled = true;
@@ -939,12 +985,34 @@ export function openIdentityCreateModal(
         submitBtn.disabled = false;
         if (cancelBtn) cancelBtn.disabled = false;
         if (closeBtn) closeBtn.disabled = false;
-        submitBtn.textContent = isUpdateExisting
-          ? '💾 Retry Profile Save →'
-          : isTakeoverFlow
-            ? '🔑 Retry Ownership Takeover →'
-            : '🚀 Retry Identity Deployment →';
-        prog.fail(err.message || String(err));
+        const rawMsg = String(err?.message || err || '');
+        if (
+          !isUpdateExisting &&
+          !isTakeoverFlow &&
+          (custodyMode === 'passkey_platform' || custodyMode === 'passkey_cross') &&
+          (err?.name === 'NotAllowedError' ||
+            /NotAllowedError|not allowed|timed out|cancelled|canceled/i.test(rawMsg))
+        ) {
+          const sessionRadio = backdrop.querySelector(
+            'input[name="slxCustodyMode"][value="session_eoa"]'
+          );
+          if (sessionRadio) {
+            sessionRadio.checked = true;
+            userTouchedCustodyRadio = true;
+            applyCustodySelectionUi();
+          }
+          submitBtn.textContent = '⚡ Deploy 1-Click Browser Identity →';
+          prog.fail(
+            'No biometrics configured on this laptop (or Passkey prompt was cancelled)? Switched to "⚡ 1-Click Browser Identity" — click once below to deploy immediately with zero passkey setup!'
+          );
+        } else {
+          submitBtn.textContent = isUpdateExisting
+            ? '💾 Retry Profile Save →'
+            : isTakeoverFlow
+              ? '🔑 Retry Ownership Takeover →'
+              : '🚀 Retry Identity Deployment →';
+          prog.fail(rawMsg);
+        }
       }
     });
   });
