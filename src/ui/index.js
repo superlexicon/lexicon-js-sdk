@@ -4336,15 +4336,6 @@ export const SLX_PLATFORM_APPS = [
     group: '7. Games',
   },
   {
-    id: 'lottery',
-    icon: '🎰',
-    label: 'Quantum 4D',
-    shortLabel: 'Quantum 4D',
-    sub: 'Validator-Quorum Threshold-VRF Jackpot',
-    href: '/app/lottery',
-    group: '7. Games',
-  },
-  {
     id: 'volatile-voles',
     icon: '🐹',
     label: 'Volatile Voles',

@@ -1081,7 +1081,6 @@ export function mountInstHeader({ activePage, title, subtitle, appTitle }) {
     { id: 'battleship', label: '⚓ Phantom Fleet', href: '/app/battleship' },
     { id: 'hegemony', label: '⬢ Hegemony', href: '/app/hegemony' },
     { id: 'noir', label: '🔐 Cipher Noir', href: '/app/cipher-noir' },
-    { id: 'lottery', label: '🎰 4D Lottery', href: '/app/lottery' },
   ];
 
   if (headerEl) {

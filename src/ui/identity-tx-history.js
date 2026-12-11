@@ -201,7 +201,7 @@ export const USE_CASE_DEFS = Object.freeze({
     icon: '🎰',
     title: 'Quantum 4D VRF Jackpot',
     shortTitle: '4D Jackpot',
-    appHref: '/app/lottery',
+    appHref: '/apps.html',
     accent: '#fbbf24',
     border: 'rgba(251,191,36,0.42)',
     bg: 'rgba(245,158,11,0.12)',

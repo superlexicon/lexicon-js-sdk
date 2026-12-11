@@ -387,6 +387,7 @@ export const RETIRED_APP_SLUGS = Object.freeze([
   'mesh-repeater-wall',
   'hfs-bounty-splits',
   'betting',
+  'lottery',
 ]);
 
 const _RETIRED_APP_SLUG_SET = new Set(RETIRED_APP_SLUGS);
@@ -402,6 +403,7 @@ const _RETIRED_APP_TITLE_FRAGMENTS = [
   'hfs r&d bounty splits',
   'event exchange',
   'eventx',
+  'quantum 4d',
 ];
 
 export function isRetiredApp(appOrSlug) {

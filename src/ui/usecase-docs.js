@@ -1599,7 +1599,7 @@ export const USECASE_DESCRIPTIONS = {
     id: 'lottery',
     icon: '🎰',
     title: 'Quantum 4D Jackpot — Threshold ECVRF HFS Architecture',
-    href: '/app/lottery',
+    href: '/apps.html',
     tagline:
       'How provably-fair random number generation, rolling jackpot custody, and multi-tier prize payouts moved out of opaque lottery servers & oracle subscriptions into Halt-Free Subroutines.',
     featurePills: [
