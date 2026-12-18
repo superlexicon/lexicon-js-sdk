@@ -1734,12 +1734,17 @@ export async function ensureEscrowIdentityRegistered({
   const authHash = resolvedManifest?.codeHashes?.authorization;
   if (!inst?.registry || !authHash) return false;
 
-  const validHex = await safeCall(
-    rpcUrl,
-    inst.registry,
-    encodeAbi('isValidIdentity(address)', [['address', escrowIdentityAddr]])
-  );
+  const [validHex, ownerHex] = await Promise.all([
+    safeCall(
+      rpcUrl,
+      inst.registry,
+      encodeAbi('isValidIdentity(address)', [['address', escrowIdentityAddr]])
+    ),
+    safeCall(rpcUrl, escrowIdentityAddr, encodeAbi('owner()')),
+  ]);
   if (decodeUintWord(validHex) === 1) return true;
+  const currentOwner = decodeAddrWord(ownerHex);
+  if (!currentOwner || currentOwner === ZERO_ADDR) return false;
 
   if (!inst.keeperPriv || !inst.keeperIdentity) {
     const sandboxFaucetAddr = resolveSandboxFaucetAddress(resolvedManifest);
@@ -1919,13 +1924,7 @@ export async function deployAndLaunchCrowdfundingCampaign({
   const newEscrowAddr = rEsc.contractAddress.toLowerCase();
   const newAuthAddr = rAuth.contractAddress.toLowerCase();
 
-  if (onStatus) onStatus('Step 2/4: Registering segregated PUSD Escrow Identity & proposing campaign…');
-  await ensureEscrowIdentityRegistered({
-    rpcUrl,
-    manifest: resolvedManifest,
-    escrowIdentityAddr: newEscrowAddr,
-    signerPrivateKey: wallet?.keypair?.privateKey || '',
-  });
+  if (onStatus) onStatus('Step 2/4: Proposing campaign & registering segregated PUSD Escrow Identity…');
 
   const [supportsViaAcc, charterRegistry] = await Promise.all([
     probeSupportsViaAccounting(rpcUrl, accAddr, chCf),
@@ -1962,6 +1961,13 @@ export async function deployAndLaunchCrowdfundingCampaign({
         extraTargets: propTargets,
       },
     ],
+  });
+
+  await ensureEscrowIdentityRegistered({
+    rpcUrl,
+    manifest: resolvedManifest,
+    escrowIdentityAddr: newEscrowAddr,
+    signerPrivateKey: wallet?.keypair?.privateKey || '',
   });
 
   let actHashHex = '';
@@ -2260,13 +2266,7 @@ export async function createCrowdfundingDraft({
   const newCfAddr = rCf.contractAddress.toLowerCase();
   const newEscrowAddr = rEsc.contractAddress.toLowerCase();
 
-  if (onStatus) onStatus('Step 2/3: Registering Escrow Identity & initializing mutable STATE_DRAFT…');
-  await ensureEscrowIdentityRegistered({
-    rpcUrl,
-    manifest: resolvedManifest,
-    escrowIdentityAddr: newEscrowAddr,
-    signerPrivateKey: wallet?.keypair?.privateKey || '',
-  });
+  if (onStatus) onStatus('Step 2/3: Initializing mutable STATE_DRAFT & registering Escrow Identity…');
 
   const [supportsViaAcc, charterRegistry, bankMeta] = await Promise.all([
     probeSupportsViaAccounting(rpcUrl, accAddr, chCf),
@@ -2340,6 +2340,13 @@ export async function createCrowdfundingDraft({
         extraTargets: [reg, newCfAddr, myId],
       },
     ],
+  });
+
+  await ensureEscrowIdentityRegistered({
+    rpcUrl,
+    manifest: resolvedManifest,
+    escrowIdentityAddr: newEscrowAddr,
+    signerPrivateKey: wallet?.keypair?.privateKey || '',
   });
 
   let dossierHash = ZERO_BYTES32;
@@ -3360,13 +3367,6 @@ export async function incorporateCanonicalPusdCompany({
   ]);
   const shareEscrowIdentity = escrowValidInReg ? candidateEscrow : myId;
 
-  await ensureEscrowIdentityRegistered({
-    rpcUrl,
-    manifest: resolvedManifest,
-    escrowIdentityAddr: newTreasuryIdentity,
-    signerPrivateKey: wallet?.keypair?.privateKey || '',
-  });
-
   const u16BE = (n) => new Uint8Array([(n >> 8) & 0xff, n & 0xff]);
   const kH = (s) => keccak256Hex(utf8ToBytes(s));
   const execWrap = (target, innerHex) =>
@@ -3615,6 +3615,13 @@ export async function incorporateCanonicalPusdCompany({
         extraTargets: targets,
       },
     ],
+  });
+
+  await ensureEscrowIdentityRegistered({
+    rpcUrl,
+    manifest: resolvedManifest,
+    escrowIdentityAddr: newTreasuryIdentity,
+    signerPrivateKey: wallet?.keypair?.privateKey || '',
   });
 
   if (onStatus) onStatus(`Activating ${cleanName} Charter & registering in HfsRegistry…`);

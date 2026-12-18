@@ -1044,81 +1044,6 @@ export async function deployNewCorporateCharterHfs({
     await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [b2Sc.raw]),
   ];
 
-  if (hasIfrsAuto) {
-    if (inst.keeperPriv) {
-      const keeperEoa = computeAddress(inst.keeperPriv);
-      const regActionHash = await slxNodeRpc(rpcUrl, 'eth_call', [
-        {
-          to: inst.registry,
-          data: encodeSimpleAbi('hashRegisterIdentity(address)', [['address', newTreasuryIdentity]]),
-        },
-        'latest',
-      ]);
-      const kn = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [keeperEoa, 'latest']));
-      const kTargets = [inst.keeperIdentity, inst.registry, treasRegAuth, newTreasuryIdentity];
-      const k1 = signOrderedTx({
-        privateKey: inst.keeperPriv,
-        nonce: kn,
-        to: inst.keeperIdentity,
-        data: encodeSimpleAbi('initOracleAuth(address,address,address,address,bytes32,uint64)', [
-          ['address', treasRegAuth],
-          ['address', inst.registry],
-          ['address', inst.keeperIdentity],
-          ['address', inst.registry],
-          ['bytes32', regActionHash],
-          ['uint64', 100n],
-        ]),
-        gasLimit: 4_800_000n,
-        extraTargets: kTargets,
-      });
-      const k2 = signOrderedTx({
-        privateKey: inst.keeperPriv,
-        nonce: kn + 1n,
-        to: inst.keeperIdentity,
-        data: encodeSimpleAbi('approveAndFinalizeAuth(address)', [['address', treasRegAuth]]),
-        gasLimit: 4_800_000n,
-        extraTargets: kTargets,
-        lowerBoundHashHex: k1.txHash,
-      });
-      const regInner = encodeSimpleAbi('registerIdentity(address,address)', [
-        ['address', newTreasuryIdentity],
-        ['address', treasRegAuth],
-      ]);
-      const k3 = signOrderedTx({
-        privateKey: inst.keeperPriv,
-        nonce: kn + 2n,
-        to: inst.keeperIdentity,
-        data: encodeSimpleAbi('execute(address,bytes)', [
-          ['address', inst.registry],
-          ['bytes', hexToBytes(regInner)],
-        ]),
-        gasLimit: 5_200_000n,
-        extraTargets: kTargets,
-        lowerBoundHashHex: k2.txHash,
-      });
-      b2Hashes.push(await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [k1.raw]));
-      b2Hashes.push(await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [k2.raw]));
-      b2Hashes.push(await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [k3.raw]));
-    } else if (chrSandboxFaucet) {
-      const b2Seal = signOrderedTx({
-        privateKey: myPriv,
-        nonce: n1 + 4n,
-        to: chrSandboxFaucet,
-        data: SandboxFaucetAbi.sealIdentity(newTreasuryIdentity, treasRegAuth),
-        gasLimit: 8_500_000n,
-        extraTargets: [
-          chrSandboxFaucet,
-          inst.keeperIdentity,
-          inst.registry,
-          treasRegAuth,
-          newTreasuryIdentity,
-        ].filter(Boolean),
-        lowerBoundHashHex: b2Sc.txHash,
-      });
-      b2Hashes.push(await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [b2Seal.raw]));
-    }
-  }
-
   await waitReceipts(rpcUrl, b2Hashes);
 
   if (onStatus) {
@@ -1334,6 +1259,36 @@ export async function deployNewCorporateCharterHfs({
     rpcUrl,
     await Promise.all(b3Txs.map((t) => slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [t.raw])))
   );
+
+  if (hasIfrsAuto && newTreasuryIdentity) {
+    const treasValidHex = await slxNodeRpc(rpcUrl, 'eth_call', [
+      {
+        to: inst.registry,
+        data: encodeSimpleAbi('isValidIdentity(address)', [['address', newTreasuryIdentity]]),
+      },
+      'latest',
+    ]).catch(() => '0x0');
+    if (Number(BigInt(treasValidHex || '0x0')) !== 1 && chrSandboxFaucet && treasRegAuth) {
+      const nSeal = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
+      const txSealTreas = signOrderedTx({
+        privateKey: myPriv,
+        nonce: nSeal,
+        to: chrSandboxFaucet,
+        data: SandboxFaucetAbi.sealIdentity(newTreasuryIdentity, treasRegAuth),
+        gasLimit: 8_500_000n,
+        extraTargets: [
+          chrSandboxFaucet,
+          inst.keeperIdentity,
+          inst.registry,
+          treasRegAuth,
+          newTreasuryIdentity,
+        ].filter(Boolean),
+      });
+      await waitReceipts(rpcUrl, [
+        await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [txSealTreas.raw]),
+      ]);
+    }
+  }
 
   // Whitelist newly incorporated HFS subroutines on Founder's Identity (State = 2)
   const founderBatch = [

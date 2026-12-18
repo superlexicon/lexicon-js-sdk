@@ -1053,9 +1053,9 @@ export async function readOnChainIdentityOwner(rpcUrl, identityAddr) {
   }
 }
 
-export const SUBNET1_SANDBOX_FAUCET_ADDRESS = '0xf59ef9bb7a1346f8956dcb6e3371264926510e29';
+export const SUBNET1_SANDBOX_FAUCET_ADDRESS = '0xc938c834b1c8d3ab4dd4838d64a09bfc7da25ffd';
 export const SUBNET1_INST_REGISTRY_ADDRESS = '0xc3c478093771b8be813e03cae8c877fa2c063f53';
-export const SUBNET1_FORBIDDEN_SLX_COMMON_LEDGER = '0x05864958971908335cec49dc4352cf94a249b8ce';
+export const SUBNET1_FORBIDDEN_SLX_COMMON_LEDGER = '0xb776f199d1288693b226774ce35d8a8a1cec4d63';
 
 export const SandboxFaucetAbi = {
   sealIdentity: (subject, freshAuthHfs = ZERO_ADDR) =>
