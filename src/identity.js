@@ -4063,10 +4063,37 @@ export class SlxWalletManager {
       { chainUuid: chainInfo.chainUuid, rpcUrl }
     );
 
+    // Automatically seal Sovereign DiligenceVault Admin keys (`claimBootstrapAdmin`) when the
+    // claimed Identity is an active Charter Director/Officer and the one-time bootstrap slot is unclaimed!
+    let boundDiligenceVaultAddr = '';
+    if (rawTakeoverSecret) {
+      try {
+        const { DiligenceVaultClient } = await import('./diligence-vault.js');
+        const dvClient = new DiligenceVaultClient({
+          rpcUrl,
+          vaultAddr: String(resolvedManifest?.diligenceVault || '').toLowerCase(),
+          hfsRegistryAddr: String(resolvedManifest?.hfsRegistry || '').toLowerCase(),
+        });
+        const dvState = await dvClient.inspectViewerAndAdminState(this);
+        if (dvState && dvState.isViewerAdmin && !dvState.bootClaimed && !dvState.unwrappedSlidesCek32) {
+          emitStatus('Sealing Data Room Admin keys via ML-KEM-1024 + X25519…', {
+            pct: 94,
+            identityAddr: targetIdAddr,
+          });
+          await dvClient.claimBootstrapAdmin(this, rawTakeoverSecret);
+          boundDiligenceVaultAddr = dvState.vaultAddr || '';
+        }
+      } catch (dvErr) {
+        console.warn('[claimPreDeployedNaturalIdentity] DiligenceVault auto-bind skipped:', dvErr?.message || dvErr);
+      }
+    }
+
     emitStatus(
-      ratifiedCharterAddr
-        ? `✓ Claimed @${onChainNick} & Ratified CorporateCharter!`
-        : `✓ Claimed & Activated @${onChainNick} (${shortHex(targetIdAddr)})!`,
+      boundDiligenceVaultAddr
+        ? `✓ Claimed @${onChainNick}, Ratified Charter & Sealed Data Room Keys!`
+        : ratifiedCharterAddr
+          ? `✓ Claimed @${onChainNick} & Ratified CorporateCharter!`
+          : `✓ Claimed & Activated @${onChainNick} (${shortHex(targetIdAddr)})!`,
       { pct: 100, done: true, identityAddr: targetIdAddr }
     );
 
@@ -4074,6 +4101,7 @@ export class SlxWalletManager {
       ...saved,
       ratifiedCharterAddr,
       activatedCorporateIdentityAddr,
+      boundDiligenceVaultAddr,
     };
   }
 

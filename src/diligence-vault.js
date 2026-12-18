@@ -1499,15 +1499,30 @@ export class DiligenceVaultClient {
   }
 
   async resolveAddress() {
+    const rpcNow = this.rpcUrl;
     if (/^0x[0-9a-f]{40}$/.test(this.vaultAddr) && this.vaultAddr !== ZERO_ADDR) {
-      return this.vaultAddr;
+      if (this._verifiedVaultKey === `${rpcNow}|${this.vaultAddr}`) {
+        return this.vaultAddr;
+      }
+      const probeHex = await slxNodeRpc(
+        rpcNow,
+        'eth_call',
+        [{ to: this.vaultAddr, data: DiligenceVaultAbi.getVaultMeta(ZERO_ADDR) }, 'latest']
+      ).catch(() => '0x');
+      if (decodeDiligenceVaultMetaHex(probeHex)) {
+        this._verifiedVaultKey = `${rpcNow}|${this.vaultAddr}`;
+        return this.vaultAddr;
+      }
     }
     const items = await fetchRegisteredHfsByType(HFS_TYPE_DILIGENCE_VAULT, {
-      rpcUrl: this.rpcUrl,
+      rpcUrl: rpcNow,
       registryAddr: this.hfsRegistryAddr || null,
     }).catch(() => []);
-    if (items.length > 0 && items[0].primaryAddr) {
-      this.vaultAddr = items[0].primaryAddr.toLowerCase();
+    const charterBound = items.find((it) => it?.meta?.sovereignCharter && it.primaryAddr);
+    const picked = charterBound?.primaryAddr || items[0]?.primaryAddr || '';
+    if (picked) {
+      this.vaultAddr = picked.toLowerCase();
+      this._verifiedVaultKey = `${rpcNow}|${this.vaultAddr}`;
       return this.vaultAddr;
     }
     return '';
