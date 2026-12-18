@@ -164,6 +164,8 @@ export const IDENTITY_V7_CODE_HASH =
   '0x4c9e0d8f580d68e685f9e8f8c8909d189029df803da3801dc62a407b26beb35c';
 export const IDENTITY_V9_CODE_HASH =
   '0x311945b445952e9a2d0a7fed233d17b400284ce684f30a31f72606e290f2c7d7';
+export const IDENTITY_V10_CODE_HASH =
+  '0x12882094c613396307819aa15f659df55280e6524c644bcf415b147c13f05668';
 export const AUTHORIZATION_V2_CODE_HASH =
   '0xec3f58106d10d3e71e4d78154eb512eb21d3e7ab5acb939bf67e7fe6d295d9a7';
 
@@ -342,6 +344,66 @@ export const IdentityLegalPersonAbi = {
     return encodeAbi('setHybridKemKey(bytes)', [
       ['bytes', hybridKemEk1600 instanceof Uint8Array ? hybridKemEk1600 : hexToBytes(hybridKemEk1600)],
     ]);
+  },
+  initializeFullAndRegister({
+    ownerOrDelegateAddr = ZERO_ADDR,
+    handle,
+    nickname,
+    secpPub64Bytes,
+    edPub32Hex,
+    hybridKemEkBytes = new Uint8Array(0),
+    fullName = '',
+    billingAddress = '',
+    shippingAddress = '',
+    passkeyDescBytes = new Uint8Array(0),
+    masterAddr = ZERO_ADDR,
+    masterWrapped60Bytes = new Uint8Array(0),
+    uniqueIdentityRegistryAddr = ZERO_ADDR,
+    reservationSigBytes = new Uint8Array(0),
+    sandboxFaucetAddr = ZERO_ADDR,
+    sealAuthObjAddr = ZERO_ADDR,
+  }) {
+    return encodeAbi(
+      'initializeFullAndRegister(address,string,string,bytes,bytes32,bytes,string,string,string,bytes,address,bytes,address,bytes,address,address)',
+      [
+        ['address', ownerOrDelegateAddr || ZERO_ADDR],
+        ['string', String(handle || '')],
+        ['string', String(nickname || '')],
+        ['bytes', secpPub64Bytes],
+        ['bytes32', edPub32Hex],
+        [
+          'bytes',
+          hybridKemEkBytes instanceof Uint8Array
+            ? hybridKemEkBytes
+            : hexToBytes(hybridKemEkBytes || '0x'),
+        ],
+        ['string', String(fullName || '')],
+        ['string', String(billingAddress || '')],
+        ['string', String(shippingAddress || '')],
+        [
+          'bytes',
+          passkeyDescBytes instanceof Uint8Array
+            ? passkeyDescBytes
+            : hexToBytes(passkeyDescBytes || '0x'),
+        ],
+        ['address', masterAddr || ZERO_ADDR],
+        [
+          'bytes',
+          masterWrapped60Bytes instanceof Uint8Array
+            ? masterWrapped60Bytes
+            : hexToBytes(masterWrapped60Bytes || '0x'),
+        ],
+        ['address', uniqueIdentityRegistryAddr || ZERO_ADDR],
+        [
+          'bytes',
+          reservationSigBytes instanceof Uint8Array
+            ? reservationSigBytes
+            : hexToBytes(reservationSigBytes || '0x'),
+        ],
+        ['address', sandboxFaucetAddr || ZERO_ADDR],
+        ['address', sealAuthObjAddr || ZERO_ADDR],
+      ]
+    );
   },
   personType: () => bytesToHex(selectorBytes('personType()'), true),
   lifecycleState: () => bytesToHex(selectorBytes('lifecycleState()'), true),
@@ -2175,7 +2237,10 @@ export class SlxWalletManager {
       resolveSovereignRegistryContext(rpcUrl, manifest),
     ]);
     const resolvedManifest = sovCtx.manifest;
-    const idCodeHash = resolvedManifest?.codeHashes?.identity || IDENTITY_V9_CODE_HASH;
+    const idCodeHash = (
+      resolvedManifest?.codeHashes?.identity || IDENTITY_V10_CODE_HASH
+    ).toLowerCase();
+    const isV10CodeHash = idCodeHash === IDENTITY_V10_CODE_HASH;
     const authCodeHash = resolvedManifest?.codeHashes?.authorization || AUTHORIZATION_V2_CODE_HASH;
     const inst = resolvedManifest?.institutional;
     const uniqueIdReg = sovCtx.uniqueIdentityRegistry;
@@ -2256,120 +2321,189 @@ export class SlxWalletManager {
       ? sealIdentityProfileField(cleanShipping, myPriv, newIdAddr, 'ship')
       : '';
 
-    const initCd =
-      isV5CodeHash && hasProfilePii
-        ? encodeAbi(
-            'initializeWithProfile(address,string,string,bytes,bytes32,string,string,string)',
-            [
+    const inlineSandboxSeal = Boolean(canRegisterInst && !inst?.keeperPriv && sandboxFaucetAddr);
+    const userRawTxs = [idInstSigned.raw];
+    let prevUserTxHash = idInstSigned.txHash;
+    let nextNonceOffset = 1n;
+    let regAuthCreateIdx = -1;
+    let dynRegAuthAddr = '';
+    let initCd = '';
+    let initSigned = null;
+    let initTxIdx = 1;
+
+    if (isV10CodeHash) {
+      if (canRegisterInst) {
+        dynRegAuthAddr = computeCreateAddress(myEoa, myNonce0 + nextNonceOffset).toLowerCase();
+        const authInstSigned = signOrderedLexiconTx({
+          privateKey: myPriv,
+          nonce: myNonce0 + nextNonceOffset,
+          to: null,
+          data: authCodeHash,
+          gasLimit: 4_000_000n,
+          chainId: subnetChainId,
+          extraTargets: [dynRegAuthAddr],
+          lowerBoundHashHex: prevUserTxHash,
+        });
+        regAuthCreateIdx = userRawTxs.length;
+        userRawTxs.push(authInstSigned.raw);
+        prevUserTxHash = authInstSigned.txHash;
+        nextNonceOffset += 1n;
+      }
+
+      initCd = IdentityLegalPersonAbi.initializeFullAndRegister({
+        ownerOrDelegateAddr: myEoa,
+        handle,
+        nickname,
+        secpPub64Bytes: derivedKeys.secpPub64Bytes,
+        edPub32Hex: derivedKeys.edPub32Hex,
+        hybridKemEkBytes:
+          derivedKeys.hybridKemEk1600?.length === 1600
+            ? derivedKeys.hybridKemEk1600
+            : new Uint8Array(0),
+        fullName: sealedFullName,
+        billingAddress: sealedBilling,
+        shippingAddress: sealedShipping,
+        uniqueIdentityRegistryAddr: uniqueIdReg || ZERO_ADDR,
+        sandboxFaucetAddr: inlineSandboxSeal ? sandboxFaucetAddr : ZERO_ADDR,
+        sealAuthObjAddr: inlineSandboxSeal ? dynRegAuthAddr : ZERO_ADDR,
+      });
+      initSigned = signOrderedLexiconTx({
+        privateKey: myPriv,
+        nonce: myNonce0 + nextNonceOffset,
+        to: newIdAddr,
+        data: initCd,
+        gasLimit: 18_000_000n,
+        chainId: subnetChainId,
+        extraTargets: [
+          newIdAddr,
+          uniqueIdReg,
+          sovCtx.hfsRegistry,
+          ...(inlineSandboxSeal
+            ? [sandboxFaucetAddr, inst?.keeperIdentity, inst?.registry, dynRegAuthAddr]
+            : []),
+        ].filter(Boolean),
+        lowerBoundHashHex: prevUserTxHash,
+      });
+      initTxIdx = userRawTxs.length;
+      userRawTxs.push(initSigned.raw);
+      prevUserTxHash = initSigned.txHash;
+      nextNonceOffset += 1n;
+    } else {
+      initCd =
+        isV5CodeHash && hasProfilePii
+          ? encodeAbi(
+              'initializeWithProfile(address,string,string,bytes,bytes32,string,string,string)',
+              [
+                ['address', myEoa],
+                ['string', handle],
+                ['string', nickname],
+                ['bytes', derivedKeys.secpPub64Bytes],
+                ['bytes32', derivedKeys.edPub32Hex],
+                ['string', sealedFullName],
+                ['string', sealedBilling],
+                ['string', sealedShipping],
+              ]
+            )
+          : encodeAbi('initializeWithKeys(address,string,string,bytes,bytes32)', [
               ['address', myEoa],
               ['string', handle],
               ['string', nickname],
               ['bytes', derivedKeys.secpPub64Bytes],
               ['bytes32', derivedKeys.edPub32Hex],
-              ['string', sealedFullName],
-              ['string', sealedBilling],
-              ['string', sealedShipping],
-            ]
-          )
-        : encodeAbi('initializeWithKeys(address,string,string,bytes,bytes32)', [
-            ['address', myEoa],
-            ['string', handle],
-            ['string', nickname],
-            ['bytes', derivedKeys.secpPub64Bytes],
-            ['bytes32', derivedKeys.edPub32Hex],
-          ]);
+            ]);
 
-    const initSigned = signOrderedLexiconTx({
-      privateKey: myPriv,
-      nonce: myNonce0 + 1n,
-      to: newIdAddr,
-      data: initCd,
-      gasLimit: 5_200_000n,
-      chainId: subnetChainId,
-      extraTargets: [newIdAddr],
-      lowerBoundHashHex: idInstSigned.txHash,
-    });
-
-    const userRawTxs = [idInstSigned.raw, initSigned.raw];
-    let prevUserTxHash = initSigned.txHash;
-    let nextNonceOffset = 2n;
-    let regAuthCreateIdx = -1;
-
-    if (derivedKeys.hybridKemEk1600?.length === 1600 && idCodeHash === IDENTITY_V9_CODE_HASH) {
-      const kemCd = IdentityLegalPersonAbi.setHybridKemKey(derivedKeys.hybridKemEk1600);
-      const kemSigned = signOrderedLexiconTx({
+      initSigned = signOrderedLexiconTx({
         privateKey: myPriv,
         nonce: myNonce0 + nextNonceOffset,
         to: newIdAddr,
-        data: kemCd,
-        gasLimit: 4_500_000n,
+        data: initCd,
+        gasLimit: 5_200_000n,
         chainId: subnetChainId,
         extraTargets: [newIdAddr],
         lowerBoundHashHex: prevUserTxHash,
       });
-      userRawTxs.push(kemSigned.raw);
-      prevUserTxHash = kemSigned.txHash;
-      nextNonceOffset += 1n;
-    }
-
-    if (uniqueIdReg) {
-      const selfRegCd = encodeAbi('execute(address,bytes)', [
-        ['address', uniqueIdReg],
-        ['bytes', hexToBytes(UniqueIdentityRegistryAbi.selfRegisterIdentity())],
-      ]);
-      const selfRegSigned = signOrderedLexiconTx({
-        privateKey: myPriv,
-        nonce: myNonce0 + nextNonceOffset,
-        to: newIdAddr,
-        data: selfRegCd,
-        gasLimit: 5_000_000n,
-        chainId: subnetChainId,
-        extraTargets: [newIdAddr, uniqueIdReg],
-        lowerBoundHashHex: prevUserTxHash,
-      });
-      userRawTxs.push(selfRegSigned.raw);
-      prevUserTxHash = selfRegSigned.txHash;
-      nextNonceOffset += 1n;
-    }
-
-    const dynRegAuthAddr = canRegisterInst ? computeCreateAddress(myEoa, myNonce0 + nextNonceOffset) : '';
-    const inlineSandboxSeal = Boolean(canRegisterInst && !inst?.keeperPriv && sandboxFaucetAddr);
-    if (canRegisterInst) {
-      const authInstSigned = signOrderedLexiconTx({
-        privateKey: myPriv,
-        nonce: myNonce0 + nextNonceOffset,
-        to: null,
-        data: authCodeHash,
-        gasLimit: 4_000_000n,
-        chainId: subnetChainId,
-        extraTargets: [dynRegAuthAddr],
-        lowerBoundHashHex: prevUserTxHash,
-      });
-      regAuthCreateIdx = userRawTxs.length;
-      userRawTxs.push(authInstSigned.raw);
-      prevUserTxHash = authInstSigned.txHash;
+      initTxIdx = userRawTxs.length;
+      userRawTxs.push(initSigned.raw);
+      prevUserTxHash = initSigned.txHash;
       nextNonceOffset += 1n;
 
-      if (inlineSandboxSeal) {
-        const sealInstSigned = signOrderedLexiconTx({
+      if (derivedKeys.hybridKemEk1600?.length === 1600 && idCodeHash === IDENTITY_V9_CODE_HASH) {
+        const kemCd = IdentityLegalPersonAbi.setHybridKemKey(derivedKeys.hybridKemEk1600);
+        const kemSigned = signOrderedLexiconTx({
           privateKey: myPriv,
           nonce: myNonce0 + nextNonceOffset,
-          to: sandboxFaucetAddr,
-          data: SandboxFaucetAbi.sealIdentity(newIdAddr, dynRegAuthAddr),
-          gasLimit: 8_500_000n,
+          to: newIdAddr,
+          data: kemCd,
+          gasLimit: 4_500_000n,
           chainId: subnetChainId,
-          extraTargets: [
-            sandboxFaucetAddr,
-            inst?.keeperIdentity,
-            inst?.registry,
-            dynRegAuthAddr,
-            newIdAddr,
-          ].filter(Boolean),
+          extraTargets: [newIdAddr],
           lowerBoundHashHex: prevUserTxHash,
         });
-        userRawTxs.push(sealInstSigned.raw);
-        prevUserTxHash = sealInstSigned.txHash;
+        userRawTxs.push(kemSigned.raw);
+        prevUserTxHash = kemSigned.txHash;
         nextNonceOffset += 1n;
+      }
+
+      if (uniqueIdReg) {
+        const selfRegCd = encodeAbi('execute(address,bytes)', [
+          ['address', uniqueIdReg],
+          ['bytes', hexToBytes(UniqueIdentityRegistryAbi.selfRegisterIdentity())],
+        ]);
+        const selfRegSigned = signOrderedLexiconTx({
+          privateKey: myPriv,
+          nonce: myNonce0 + nextNonceOffset,
+          to: newIdAddr,
+          data: selfRegCd,
+          gasLimit: 5_000_000n,
+          chainId: subnetChainId,
+          extraTargets: [newIdAddr, uniqueIdReg],
+          lowerBoundHashHex: prevUserTxHash,
+        });
+        userRawTxs.push(selfRegSigned.raw);
+        prevUserTxHash = selfRegSigned.txHash;
+        nextNonceOffset += 1n;
+      }
+
+      dynRegAuthAddr = canRegisterInst
+        ? computeCreateAddress(myEoa, myNonce0 + nextNonceOffset)
+        : '';
+      if (canRegisterInst) {
+        const authInstSigned = signOrderedLexiconTx({
+          privateKey: myPriv,
+          nonce: myNonce0 + nextNonceOffset,
+          to: null,
+          data: authCodeHash,
+          gasLimit: 4_000_000n,
+          chainId: subnetChainId,
+          extraTargets: [dynRegAuthAddr],
+          lowerBoundHashHex: prevUserTxHash,
+        });
+        regAuthCreateIdx = userRawTxs.length;
+        userRawTxs.push(authInstSigned.raw);
+        prevUserTxHash = authInstSigned.txHash;
+        nextNonceOffset += 1n;
+
+        if (inlineSandboxSeal) {
+          const sealInstSigned = signOrderedLexiconTx({
+            privateKey: myPriv,
+            nonce: myNonce0 + nextNonceOffset,
+            to: sandboxFaucetAddr,
+            data: SandboxFaucetAbi.sealIdentity(newIdAddr, dynRegAuthAddr),
+            gasLimit: 8_500_000n,
+            chainId: subnetChainId,
+            extraTargets: [
+              sandboxFaucetAddr,
+              inst?.keeperIdentity,
+              inst?.registry,
+              dynRegAuthAddr,
+              newIdAddr,
+            ].filter(Boolean),
+            lowerBoundHashHex: prevUserTxHash,
+          });
+          userRawTxs.push(sealInstSigned.raw);
+          prevUserTxHash = sealInstSigned.txHash;
+          nextNonceOffset += 1n;
+        }
       }
     }
 
@@ -2421,13 +2555,14 @@ export class SlxWalletManager {
       dataHex: idCodeHash,
     });
     this.recordExternalRpcTx({
-      txHash: userHashes[1],
+      txHash: userHashes[initTxIdx],
       rawTx: initSigned.raw,
       from: myEoa,
       to: newIdAddr,
       contractLabel: 'Identity',
-      fnLabel:
-        isV5CodeHash && hasProfilePii
+      fnLabel: isV10CodeHash
+        ? `initializeFullAndRegister("${nickname}")`
+        : isV5CodeHash && hasProfilePii
           ? `initializeWithProfile("${nickname}")`
           : `initializeWithNickname("${nickname}")`,
       dataHex: initCd,
@@ -2793,7 +2928,10 @@ export class SlxWalletManager {
       resolveSovereignRegistryContext(rpcUrl, manifest),
     ]);
     const resolvedManifest = sovCtx.manifest;
-    const idCodeHash = resolvedManifest?.codeHashes?.identity || IDENTITY_V9_CODE_HASH;
+    const idCodeHash = (
+      resolvedManifest?.codeHashes?.identity || IDENTITY_V10_CODE_HASH
+    ).toLowerCase();
+    const isV10CodeHash = idCodeHash === IDENTITY_V10_CODE_HASH;
     const authCodeHash = resolvedManifest?.codeHashes?.authorization || AUTHORIZATION_V2_CODE_HASH;
     const inst = resolvedManifest?.institutional;
     const uniqueIdReg = sovCtx.uniqueIdentityRegistry;
@@ -2927,111 +3065,206 @@ export class SlxWalletManager {
       lowerBoundHashHex: ZERO_LB,
     });
 
-    const initCd = IdentityPasskeyAbi.initializeWithPasskeyAndMaster(
-      sessEoa,
-      handle,
-      nickname,
-      derivedKeys.secpPub64Bytes,
-      derivedKeys.edPub32Hex,
-      sealedFullName,
-      sealedBilling,
-      sealedShipping,
-      passkeyDesc,
-      masterRecoveryKp.address,
-      masterWrapped60
-    );
-
-    const initSigned = signOrderedLexiconTx({
-      privateKey: sessPriv,
-      nonce: baseNonce + 1n,
-      to: newIdAddr,
-      data: initCd,
-      gasLimit: 5_800_000n,
-      chainId: subnetChainId,
-      extraTargets: [newIdAddr],
-      lowerBoundHashHex: idInstSigned.txHash,
-    });
-
-    const rawTxs = [idInstSigned.raw, initSigned.raw];
-    let prevPkTxHash = initSigned.txHash;
-    let pkNonceOffset = 2n;
+    const inlinePkSandboxSeal = Boolean(canRegisterInst && !inst?.keeperPriv && pkSandboxFaucet);
+    const rawTxs = [idInstSigned.raw];
+    let prevPkTxHash = idInstSigned.txHash;
+    let pkNonceOffset = 1n;
     let pkAuthCreateIdx = -1;
+    let dynPkAuthAddr = '';
 
-    if (derivedKeys.hybridKemEk1600?.length === 1600 && idCodeHash === IDENTITY_V9_CODE_HASH) {
-      const kemSigned = signOrderedLexiconTx({
+    if (isV10CodeHash) {
+      if (canRegisterInst) {
+        dynPkAuthAddr = computeCreateAddress(sessEoa, baseNonce + pkNonceOffset).toLowerCase();
+        const authInstSigned = signOrderedLexiconTx({
+          privateKey: sessPriv,
+          nonce: baseNonce + pkNonceOffset,
+          to: null,
+          data: authCodeHash,
+          gasLimit: 4_000_000n,
+          chainId: subnetChainId,
+          extraTargets: [dynPkAuthAddr],
+          lowerBoundHashHex: prevPkTxHash,
+        });
+        pkAuthCreateIdx = rawTxs.length;
+        rawTxs.push(authInstSigned.raw);
+        prevPkTxHash = authInstSigned.txHash;
+        pkNonceOffset += 1n;
+      }
+
+      const initFullCd = IdentityLegalPersonAbi.initializeFullAndRegister({
+        ownerOrDelegateAddr: sessEoa,
+        handle,
+        nickname,
+        secpPub64Bytes: derivedKeys.secpPub64Bytes,
+        edPub32Hex: derivedKeys.edPub32Hex,
+        hybridKemEkBytes:
+          derivedKeys.hybridKemEk1600?.length === 1600
+            ? derivedKeys.hybridKemEk1600
+            : new Uint8Array(0),
+        fullName: sealedFullName,
+        billingAddress: sealedBilling,
+        shippingAddress: sealedShipping,
+        passkeyDescBytes: passkeyDesc,
+        masterAddr: masterRecoveryKp.address,
+        masterWrapped60Bytes: masterWrapped60,
+        uniqueIdentityRegistryAddr: uniqueIdReg || ZERO_ADDR,
+        sandboxFaucetAddr: inlinePkSandboxSeal ? pkSandboxFaucet : ZERO_ADDR,
+        sealAuthObjAddr: inlinePkSandboxSeal ? dynPkAuthAddr : ZERO_ADDR,
+      });
+      const initFullSigned = signOrderedLexiconTx({
         privateKey: sessPriv,
         nonce: baseNonce + pkNonceOffset,
         to: newIdAddr,
-        data: IdentityLegalPersonAbi.setHybridKemKey(derivedKeys.hybridKemEk1600),
-        gasLimit: 4_500_000n,
+        data: initFullCd,
+        gasLimit: 18_000_000n,
+        chainId: subnetChainId,
+        extraTargets: [
+          newIdAddr,
+          uniqueIdReg,
+          sovCtx.hfsRegistry,
+          ...(inlinePkSandboxSeal
+            ? [pkSandboxFaucet, inst?.keeperIdentity, inst?.registry, dynPkAuthAddr]
+            : []),
+        ].filter(Boolean),
+        lowerBoundHashHex: prevPkTxHash,
+      });
+      rawTxs.push(initFullSigned.raw);
+      prevPkTxHash = initFullSigned.txHash;
+      pkNonceOffset += 1n;
+    } else {
+      // Legacy v9 fallback: initialize with `owner = sessEoa`, set hybrid KEM while `sessEoa`
+      // is still owner (avoiding ERR_PASSKEY_CUSTODY_LOCKED -44), then lock Passkey custody via
+      // `enrollFirstPasskeyWithMaster`!
+      const hasPkPii = Boolean(sealedFullName || sealedBilling || sealedShipping);
+      const initLegacyCd = hasPkPii
+        ? encodeAbi(
+            'initializeWithProfile(address,string,string,bytes,bytes32,string,string,string)',
+            [
+              ['address', sessEoa],
+              ['string', handle],
+              ['string', nickname],
+              ['bytes', derivedKeys.secpPub64Bytes],
+              ['bytes32', derivedKeys.edPub32Hex],
+              ['string', sealedFullName],
+              ['string', sealedBilling],
+              ['string', sealedShipping],
+            ]
+          )
+        : encodeAbi('initializeWithKeys(address,string,string,bytes,bytes32)', [
+            ['address', sessEoa],
+            ['string', handle],
+            ['string', nickname],
+            ['bytes', derivedKeys.secpPub64Bytes],
+            ['bytes32', derivedKeys.edPub32Hex],
+          ]);
+
+      const initSigned = signOrderedLexiconTx({
+        privateKey: sessPriv,
+        nonce: baseNonce + pkNonceOffset,
+        to: newIdAddr,
+        data: initLegacyCd,
+        gasLimit: 5_200_000n,
         chainId: subnetChainId,
         extraTargets: [newIdAddr],
         lowerBoundHashHex: prevPkTxHash,
       });
-      rawTxs.push(kemSigned.raw);
-      prevPkTxHash = kemSigned.txHash;
+      rawTxs.push(initSigned.raw);
+      prevPkTxHash = initSigned.txHash;
       pkNonceOffset += 1n;
-    }
 
-    if (uniqueIdReg) {
-      const selfRegSigned = signOrderedLexiconTx({
+      if (derivedKeys.hybridKemEk1600?.length === 1600 && idCodeHash === IDENTITY_V9_CODE_HASH) {
+        const kemSigned = signOrderedLexiconTx({
+          privateKey: sessPriv,
+          nonce: baseNonce + pkNonceOffset,
+          to: newIdAddr,
+          data: IdentityLegalPersonAbi.setHybridKemKey(derivedKeys.hybridKemEk1600),
+          gasLimit: 4_500_000n,
+          chainId: subnetChainId,
+          extraTargets: [newIdAddr],
+          lowerBoundHashHex: prevPkTxHash,
+        });
+        rawTxs.push(kemSigned.raw);
+        prevPkTxHash = kemSigned.txHash;
+        pkNonceOffset += 1n;
+      }
+
+      const enrollSigned = signOrderedLexiconTx({
         privateKey: sessPriv,
         nonce: baseNonce + pkNonceOffset,
         to: newIdAddr,
-        data: encodeAbi('execute(address,bytes)', [
-          ['address', uniqueIdReg],
-          ['bytes', hexToBytes(UniqueIdentityRegistryAbi.selfRegisterIdentity())],
-        ]),
-        gasLimit: 5_000_000n,
+        data: IdentityPasskeyAbi.enrollFirstPasskeyWithMaster(
+          passkeyDesc,
+          masterRecoveryKp.address,
+          masterWrapped60
+        ),
+        gasLimit: 5_500_000n,
         chainId: subnetChainId,
-        extraTargets: [newIdAddr, uniqueIdReg],
+        extraTargets: [newIdAddr],
         lowerBoundHashHex: prevPkTxHash,
       });
-      rawTxs.push(selfRegSigned.raw);
-      prevPkTxHash = selfRegSigned.txHash;
-      pkNonceOffset += 1n;
-    }
-
-    const dynPkAuthAddr = canRegisterInst
-      ? computeCreateAddress(sessEoa, baseNonce + pkNonceOffset).toLowerCase()
-      : '';
-    const inlinePkSandboxSeal = Boolean(canRegisterInst && !inst?.keeperPriv && pkSandboxFaucet);
-    if (canRegisterInst) {
-      const authInstSigned = signOrderedLexiconTx({
-        privateKey: sessPriv,
-        nonce: baseNonce + pkNonceOffset,
-        to: null,
-        data: authCodeHash,
-        gasLimit: 4_000_000n,
-        chainId: subnetChainId,
-        extraTargets: [dynPkAuthAddr],
-        lowerBoundHashHex: prevPkTxHash,
-      });
-      pkAuthCreateIdx = rawTxs.length;
-      rawTxs.push(authInstSigned.raw);
-      prevPkTxHash = authInstSigned.txHash;
+      rawTxs.push(enrollSigned.raw);
+      prevPkTxHash = enrollSigned.txHash;
       pkNonceOffset += 1n;
 
-      if (inlinePkSandboxSeal) {
-        const pkSealSigned = signOrderedLexiconTx({
+      if (uniqueIdReg) {
+        const selfRegSigned = signOrderedLexiconTx({
           privateKey: sessPriv,
           nonce: baseNonce + pkNonceOffset,
-          to: pkSandboxFaucet,
-          data: SandboxFaucetAbi.sealIdentity(newIdAddr, dynPkAuthAddr),
-          gasLimit: 8_500_000n,
+          to: newIdAddr,
+          data: encodeAbi('execute(address,bytes)', [
+            ['address', uniqueIdReg],
+            ['bytes', hexToBytes(UniqueIdentityRegistryAbi.selfRegisterIdentity())],
+          ]),
+          gasLimit: 5_000_000n,
           chainId: subnetChainId,
-          extraTargets: [
-            pkSandboxFaucet,
-            inst?.keeperIdentity,
-            inst?.registry,
-            dynPkAuthAddr,
-            newIdAddr,
-          ].filter(Boolean),
+          extraTargets: [newIdAddr, uniqueIdReg],
           lowerBoundHashHex: prevPkTxHash,
         });
-        rawTxs.push(pkSealSigned.raw);
-        prevPkTxHash = pkSealSigned.txHash;
+        rawTxs.push(selfRegSigned.raw);
+        prevPkTxHash = selfRegSigned.txHash;
         pkNonceOffset += 1n;
+      }
+
+      dynPkAuthAddr = canRegisterInst
+        ? computeCreateAddress(sessEoa, baseNonce + pkNonceOffset).toLowerCase()
+        : '';
+      if (canRegisterInst) {
+        const authInstSigned = signOrderedLexiconTx({
+          privateKey: sessPriv,
+          nonce: baseNonce + pkNonceOffset,
+          to: null,
+          data: authCodeHash,
+          gasLimit: 4_000_000n,
+          chainId: subnetChainId,
+          extraTargets: [dynPkAuthAddr],
+          lowerBoundHashHex: prevPkTxHash,
+        });
+        pkAuthCreateIdx = rawTxs.length;
+        rawTxs.push(authInstSigned.raw);
+        prevPkTxHash = authInstSigned.txHash;
+        pkNonceOffset += 1n;
+
+        if (inlinePkSandboxSeal) {
+          const pkSealSigned = signOrderedLexiconTx({
+            privateKey: sessPriv,
+            nonce: baseNonce + pkNonceOffset,
+            to: pkSandboxFaucet,
+            data: SandboxFaucetAbi.sealIdentity(newIdAddr, dynPkAuthAddr),
+            gasLimit: 8_500_000n,
+            chainId: subnetChainId,
+            extraTargets: [
+              pkSandboxFaucet,
+              inst?.keeperIdentity,
+              inst?.registry,
+              dynPkAuthAddr,
+              newIdAddr,
+            ].filter(Boolean),
+            lowerBoundHashHex: prevPkTxHash,
+          });
+          rawTxs.push(pkSealSigned.raw);
+          prevPkTxHash = pkSealSigned.txHash;
+          pkNonceOffset += 1n;
+        }
       }
     }
 

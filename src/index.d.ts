@@ -1376,6 +1376,7 @@ export function decodeVaultItemsSliceHex(hex: string): {
 };
 
 export declare const IDENTITY_V9_CODE_HASH: string;
+export declare const IDENTITY_V10_CODE_HASH: string;
 export declare const AUTHORIZATION_V2_CODE_HASH: string;
 export declare const NICKNAME_STATUS: Readonly<{
   AVAILABLE: 0;
