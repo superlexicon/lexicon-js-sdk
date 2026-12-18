@@ -544,6 +544,59 @@ export class FleetSocialClient {
   }
 
   /**
+   * Builds `0..2` `[registerProfile | pingPresence, syncVerifiedIdentity]` subcall specs for
+   * `wallet.executeIdentityBatch` so social onboarding + handshake/post/DM run in 1 atomic tx!
+   */
+  async buildOnboardingSubcalls({
+    myIdentityAddr,
+    myNickname,
+    myHandle,
+    myTeam = 0,
+    gridX = 24,
+    gridY = 15,
+    peerIdentityAddr = '',
+  }) {
+    const suite = await this.ensureSuiteLoaded();
+    if (!suite?.charter || !myIdentityAddr) return [];
+    const calls = [];
+    const myIdLow = myIdentityAddr.toLowerCase();
+    const { xM, yM } = oceanToSocialCoords(gridX, gridY);
+    const meMem = this.charterSnap?.members?.find((m) => m.identityAddr === myIdLow);
+
+    if (!meMem) {
+      const role = myTeam === 0 ? 'Red Armada Captain' : 'Blue Coalition Captain';
+      const metaStr = `${myNickname || 'Captain'}|@${myHandle || 'captain'}|${role}|Naval VHF`;
+      calls.push({
+        target: suite.charter,
+        data: FleetSocialAbi.registerProfile(xM, yM, metaStr),
+        extraTargets: this.suiteTargets([myIdLow]),
+        fnLabel: 'registerProfile',
+      });
+    } else if (!meMem.isActive) {
+      calls.push({
+        target: suite.charter,
+        data: FleetSocialAbi.pingPresence(xM, yM),
+        extraTargets: this.suiteTargets([myIdLow]),
+        fnLabel: 'pingPresence',
+      });
+    }
+
+    if (peerIdentityAddr) {
+      const peerLow = peerIdentityAddr.toLowerCase();
+      const peerMem = this.charterSnap?.members?.find((m) => m.identityAddr === peerLow);
+      if (!peerMem || !peerMem.isActive) {
+        calls.push({
+          target: suite.charter,
+          data: FleetSocialAbi.syncVerifiedIdentity(peerLow),
+          extraTargets: this.suiteTargets([peerLow]),
+          fnLabel: 'syncVerifiedIdentity',
+        });
+      }
+    }
+    return calls;
+  }
+
+  /**
    * Prepends `registerProfile` or `pingPresence` automatically if the player's Identity
    * is not yet enrolled or needs a heartbeat refresh on `fleetSocial.charter`!
    */

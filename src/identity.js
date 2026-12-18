@@ -166,8 +166,96 @@ export const IDENTITY_V9_CODE_HASH =
   '0x311945b445952e9a2d0a7fed233d17b400284ce684f30a31f72606e290f2c7d7';
 export const IDENTITY_V10_CODE_HASH =
   '0x12882094c613396307819aa15f659df55280e6524c644bcf415b147c13f05668';
+export const IDENTITY_V11_CODE_HASH =
+  '0xac113e129e4e8cc9e0df0f4897e8fc370935c4324faf9fd173aa0e138bb51731';
+export const CORPORATE_CHARTER_V7_CODE_HASH =
+  '0x077dc49e518c9e816b13f595dc3d1b5a2ea269e2bb64ed6e6be069e51296c045';
 export const AUTHORIZATION_V2_CODE_HASH =
   '0xec3f58106d10d3e71e4d78154eb512eb21d3e7ab5acb939bf67e7fe6d295d9a7';
+
+/**
+ * Packs `1..16` `{ target, data }` subcall specs into the canonical `Identity.executeBatch` /
+ * `CorporateCharter.executeBatchAsCorporateIdentity` binary wire format:
+ * `[count: u16 BE]` followed by `count` entries of `[target: 20B][cd_len: u32 BE][calldata]`.
+ */
+export function encodeIdentityBatchCalls(calls = []) {
+  if (!Array.isArray(calls) || calls.length === 0 || calls.length > 16) {
+    throw new Error(`Identity batch requires 1..16 subcalls (got ${calls?.length ?? 0}).`);
+  }
+  const parts = [u16BEBytes(calls.length)];
+  for (const item of calls) {
+    const rawTarget = Array.isArray(item) ? item[0] : item?.target || item?.to;
+    const rawData = Array.isArray(item) ? item[1] : item?.data ?? item?.calldata;
+    const cleanTarget = String(rawTarget || '').trim().toLowerCase();
+    if (!/^0x[0-9a-f]{40}$/.test(cleanTarget) || cleanTarget === ZERO_ADDR) {
+      throw new Error(`Invalid batch subcall target address: "${rawTarget}"`);
+    }
+    const cdBytes = rawData instanceof Uint8Array ? rawData : hexToBytes(rawData || '0x');
+    if (cdBytes.length < 4) {
+      throw new Error(`Batch subcall to ${cleanTarget} must include at least a 4-byte selector.`);
+    }
+    const len = cdBytes.length >>> 0;
+    const lenB = new Uint8Array([
+      (len >>> 24) & 0xff,
+      (len >>> 16) & 0xff,
+      (len >>> 8) & 0xff,
+      len & 0xff,
+    ]);
+    parts.push(hexToBytes(cleanTarget).slice(-20), lenB, cdBytes);
+  }
+  return concatBytes(...parts);
+}
+
+export const CorporateCharterIdentityAbi = {
+  executeAsCorporateIdentity(targetAddr, innerDataBytesOrHex, authObjAddr = ZERO_ADDR) {
+    const inner =
+      innerDataBytesOrHex instanceof Uint8Array
+        ? innerDataBytesOrHex
+        : hexToBytes(innerDataBytesOrHex);
+    return encodeAbi('executeAsCorporateIdentity(address,bytes,address)', [
+      ['address', targetAddr],
+      ['bytes', inner],
+      ['address', authObjAddr || ZERO_ADDR],
+    ]);
+  },
+  executeBatchAsCorporateIdentity(callsOrPackedBytes, authObjAddr = ZERO_ADDR) {
+    const packed =
+      callsOrPackedBytes instanceof Uint8Array
+        ? callsOrPackedBytes
+        : Array.isArray(callsOrPackedBytes)
+          ? encodeIdentityBatchCalls(callsOrPackedBytes)
+          : hexToBytes(callsOrPackedBytes);
+    return encodeAbi('executeBatchAsCorporateIdentity(bytes,address)', [
+      ['bytes', packed],
+      ['address', authObjAddr || ZERO_ADDR],
+    ]);
+  },
+  hashExecuteAsCorporateIdentity(targetAddr, innerDataBytesOrHex) {
+    const inner =
+      innerDataBytesOrHex instanceof Uint8Array
+        ? innerDataBytesOrHex
+        : hexToBytes(innerDataBytesOrHex);
+    return encodeAbi('hashExecuteAsCorporateIdentity(address,bytes)', [
+      ['address', targetAddr],
+      ['bytes', inner],
+    ]);
+  },
+  hashExecuteBatchAsCorporateIdentity(callsOrPackedBytes) {
+    const packed =
+      callsOrPackedBytes instanceof Uint8Array
+        ? callsOrPackedBytes
+        : Array.isArray(callsOrPackedBytes)
+          ? encodeIdentityBatchCalls(callsOrPackedBytes)
+          : hexToBytes(callsOrPackedBytes);
+    return encodeAbi('hashExecuteBatchAsCorporateIdentity(bytes)', [['bytes', packed]]);
+  },
+  setCorporateOfficerKeySeal(officerIdentityAddr, sealBytes) {
+    return encodeAbi('setCorporateOfficerKeySeal(address,bytes)', [
+      ['address', officerIdentityAddr],
+      ['bytes', sealBytes instanceof Uint8Array ? sealBytes : hexToBytes(sealBytes)],
+    ]);
+  },
+};
 
 export const NICKNAME_STATUS = Object.freeze({
   AVAILABLE: 0,
@@ -410,6 +498,91 @@ export const IdentityLegalPersonAbi = {
   isActive: () => bytesToHex(selectorBytes('isActive()'), true),
   takeoverVerifier: () => bytesToHex(selectorBytes('takeoverVerifier()'), true),
   corporateCharter: () => bytesToHex(selectorBytes('corporateCharter()'), true),
+  executeBatch(callsOrPackedBytes) {
+    const packed =
+      callsOrPackedBytes instanceof Uint8Array
+        ? callsOrPackedBytes
+        : Array.isArray(callsOrPackedBytes)
+          ? encodeIdentityBatchCalls(callsOrPackedBytes)
+          : hexToBytes(callsOrPackedBytes);
+    return encodeAbi('executeBatch(bytes)', [['bytes', packed]]);
+  },
+  executeBatchAndAssociate(callsOrPackedBytes, assocEntriesOrBytes = []) {
+    const packedCalls =
+      callsOrPackedBytes instanceof Uint8Array
+        ? callsOrPackedBytes
+        : Array.isArray(callsOrPackedBytes)
+          ? encodeIdentityBatchCalls(callsOrPackedBytes)
+          : hexToBytes(callsOrPackedBytes);
+    const packedAssocs =
+      assocEntriesOrBytes instanceof Uint8Array
+        ? assocEntriesOrBytes
+        : Array.isArray(assocEntriesOrBytes) && assocEntriesOrBytes.length > 0
+          ? packHfsAssociationBatch(assocEntriesOrBytes)
+          : new Uint8Array(0);
+    return encodeAbi('executeBatchAndAssociate(bytes,bytes)', [
+      ['bytes', packedCalls],
+      ['bytes', packedAssocs],
+    ]);
+  },
+  setProfileAndSync({
+    nickname,
+    fullName = '',
+    billingAddress = '',
+    shippingAddress = '',
+    uniqueIdentityRegistryAddr = ZERO_ADDR,
+    reservationSigBytes = new Uint8Array(0),
+  }) {
+    return encodeAbi('setProfileAndSync(string,string,string,string,address,bytes)', [
+      ['string', String(nickname || '')],
+      ['string', String(fullName || '')],
+      ['string', String(billingAddress || '')],
+      ['string', String(shippingAddress || '')],
+      ['address', uniqueIdentityRegistryAddr || ZERO_ADDR],
+      [
+        'bytes',
+        reservationSigBytes instanceof Uint8Array
+          ? reservationSigBytes
+          : hexToBytes(reservationSigBytes || '0x'),
+      ],
+    ]);
+  },
+  claimNaturalPersonAndActivate({
+    sessionDelegateAddr = ZERO_ADDR,
+    secpPub64Bytes,
+    edPub32Hex,
+    hybridKemEkBytes = new Uint8Array(0),
+    passkeyDescBytes = new Uint8Array(0),
+    masterAddr = ZERO_ADDR,
+    masterWrapped60Bytes = new Uint8Array(0),
+    takeoverSig65Bytes,
+    fullName = '',
+    billingAddress = '',
+    shippingAddress = '',
+    uniqueIdentityRegistryAddr = ZERO_ADDR,
+    pendingCharterAddr = ZERO_ADDR,
+    assocCorporateIdentityAddr = ZERO_ADDR,
+  }) {
+    return encodeAbi(
+      'claimNaturalPersonAndActivate(address,bytes,bytes32,bytes,bytes,address,bytes,bytes,string,string,string,address,address,address)',
+      [
+        ['address', sessionDelegateAddr || ZERO_ADDR],
+        ['bytes', secpPub64Bytes],
+        ['bytes32', edPub32Hex],
+        ['bytes', hybridKemEkBytes || new Uint8Array(0)],
+        ['bytes', passkeyDescBytes || new Uint8Array(0)],
+        ['address', masterAddr || ZERO_ADDR],
+        ['bytes', masterWrapped60Bytes || new Uint8Array(0)],
+        ['bytes', takeoverSig65Bytes],
+        ['string', String(fullName || '')],
+        ['string', String(billingAddress || '')],
+        ['string', String(shippingAddress || '')],
+        ['address', uniqueIdentityRegistryAddr || ZERO_ADDR],
+        ['address', pendingCharterAddr || ZERO_ADDR],
+        ['address', assocCorporateIdentityAddr || ZERO_ADDR],
+      ]
+    );
+  },
 };
 
 export const UniqueIdentityRegistryAbi = {
@@ -1460,9 +1633,10 @@ export class SlxWalletManager {
       throw new Error('Missing Authorization bytecode hash to seal Identity in IdentityRegistry.');
     }
 
-    const MAX_PER_TX = 250_000_000n;
-    let remaining = BigInt(amountUnits ?? MAX_PER_TX);
-    if (remaining <= 0n) remaining = MAX_PER_TX;
+    const DEFAULT_PUSD_GRANT = 250_000_000n;
+    const MAX_PER_TX = 2_500_000_000n;
+    let remaining = BigInt(amountUnits ?? DEFAULT_PUSD_GRANT);
+    if (remaining <= 0n) remaining = DEFAULT_PUSD_GRANT;
     const chunks = [];
     while (remaining > 0n && chunks.length < 8) {
       const step = remaining > MAX_PER_TX ? MAX_PER_TX : remaining;
@@ -1547,7 +1721,14 @@ export class SlxWalletManager {
       });
     }
     await waitReceiptsChecked(rpcUrl, txHashes, { timeoutMs: 42_000, fallbackPollMs: 240 });
-    return { identityAddr: targetId, txHashes, sandboxFaucetAddr, fiatLedger };
+    return {
+      identityAddr: targetId,
+      txHash: txHashes[0] || '',
+      txHashes,
+      txCount: txHashes.length,
+      sandboxFaucetAddr,
+      fiatLedger,
+    };
   }
 
   /**
@@ -1609,7 +1790,7 @@ export class SlxWalletManager {
       throw new Error('Missing Authorization bytecode hash to seal Identity in IdentityRegistry.');
     }
 
-    const MAX_ASSET_TX = 10_000n;
+    const MAX_ASSET_TX = 50_000n;
     let remaining = BigInt(amountUnits ?? 500n);
     if (remaining <= 0n) remaining = 500n;
     const chunks = [];
@@ -2238,9 +2419,10 @@ export class SlxWalletManager {
     ]);
     const resolvedManifest = sovCtx.manifest;
     const idCodeHash = (
-      resolvedManifest?.codeHashes?.identity || IDENTITY_V10_CODE_HASH
+      resolvedManifest?.codeHashes?.identity || IDENTITY_V11_CODE_HASH
     ).toLowerCase();
-    const isV10CodeHash = idCodeHash === IDENTITY_V10_CODE_HASH;
+    const isV10CodeHash =
+      idCodeHash === IDENTITY_V11_CODE_HASH || idCodeHash === IDENTITY_V10_CODE_HASH;
     const authCodeHash = resolvedManifest?.codeHashes?.authorization || AUTHORIZATION_V2_CODE_HASH;
     const inst = resolvedManifest?.institutional;
     const uniqueIdReg = sovCtx.uniqueIdentityRegistry;
@@ -2733,7 +2915,37 @@ export class SlxWalletManager {
     const txBatch = [];
     let nextBatchNonce = baseNonce;
     let prevBatchHash = ZERO_LB;
-    if (idVersion >= 5 && piiTouched) {
+    if (idVersion >= 11 && nickChanged && uniqueIdReg) {
+      const sealedName = nextFullName
+        ? sealIdentityProfileField(nextFullName, myPriv, idAddr, 'name')
+        : '';
+      const sealedBill = nextBilling
+        ? sealIdentityProfileField(nextBilling, myPriv, idAddr, 'bill')
+        : '';
+      const sealedShip = nextShipping
+        ? sealIdentityProfileField(nextShipping, myPriv, idAddr, 'ship')
+        : '';
+      const cd = IdentityLegalPersonAbi.setProfileAndSync({
+        nickname: nextNick,
+        fullName: sealedName,
+        billingAddress: sealedBill,
+        shippingAddress: sealedShip,
+        uniqueIdentityRegistryAddr: uniqueIdReg,
+      });
+      const signed = signOrderedLexiconTx({
+        privateKey: myPriv,
+        nonce: baseNonce,
+        to: idAddr,
+        data: cd,
+        gasLimit: 7_500_000n,
+        chainId: subnetChainId,
+        extraTargets: [idAddr, uniqueIdReg].filter(Boolean),
+        lowerBoundHashHex: ZERO_LB,
+      });
+      txBatch.push({ signed, fnLabel: `setProfileAndSync("${nextNick}")`, dataHex: cd });
+      nextBatchNonce = baseNonce + 1n;
+      prevBatchHash = signed.txHash;
+    } else if (idVersion >= 5 && (piiTouched || idVersion >= 11)) {
       const sealedName = nextFullName
         ? sealIdentityProfileField(nextFullName, myPriv, idAddr, 'name')
         : '';
@@ -2818,7 +3030,7 @@ export class SlxWalletManager {
       prevBatchHash = prevHash;
     }
 
-    if (nickChanged && uniqueIdReg) {
+    if (nickChanged && uniqueIdReg && idVersion < 11) {
       const syncCd = encodeAbi('execute(address,bytes)', [
         ['address', uniqueIdReg],
         ['bytes', hexToBytes(UniqueIdentityRegistryAbi.syncMyNickname())],
@@ -2929,9 +3141,10 @@ export class SlxWalletManager {
     ]);
     const resolvedManifest = sovCtx.manifest;
     const idCodeHash = (
-      resolvedManifest?.codeHashes?.identity || IDENTITY_V10_CODE_HASH
+      resolvedManifest?.codeHashes?.identity || IDENTITY_V11_CODE_HASH
     ).toLowerCase();
-    const isV10CodeHash = idCodeHash === IDENTITY_V10_CODE_HASH;
+    const isV10CodeHash =
+      idCodeHash === IDENTITY_V11_CODE_HASH || idCodeHash === IDENTITY_V10_CODE_HASH;
     const authCodeHash = resolvedManifest?.codeHashes?.authorization || AUTHORIZATION_V2_CODE_HASH;
     const inst = resolvedManifest?.institutional;
     const uniqueIdReg = sovCtx.uniqueIdentityRegistry;
@@ -3518,16 +3731,14 @@ export class SlxWalletManager {
     });
 
     const ZERO_LB = '0x' + '00'.repeat(32);
-    const claimCd = IdentityLegalPersonAbi.claimNaturalPersonOwnership({
-      sessionDelegateAddr: sessEoa,
-      secpPub64Bytes: derivedKeys.secpPub64Bytes,
-      edPub32Hex: derivedKeys.edPub32Hex,
-      hybridKemEkBytes,
-      passkeyDescBytes,
-      masterAddr,
-      masterWrapped60Bytes,
-      takeoverSig65Bytes,
-    });
+    const effFullName = String(fullName || onChainFullName || '').trim().slice(0, 160);
+    const effBilling = String(billingAddress || '').trim().slice(0, 480);
+    const effShipping = String(shippingAddress || '').trim().slice(0, 480);
+    const targetVerHex = await slxNodeRpc(rpcUrl, 'eth_call', [
+      { to: targetIdAddr, data: bytesToHex(selectorBytes('identityVersion()'), true) },
+      'latest',
+    ]).catch(() => '0x0');
+    const targetIdVersion = decodeUintWord(targetVerHex);
 
     let curNonce = BigInt(
       await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [sessEoa, 'latest'])
@@ -3535,59 +3746,107 @@ export class SlxWalletManager {
     let prevLb = ZERO_LB;
     const claimBatch = [];
 
-    const txClaim = signOrderedLexiconTx({
-      privateKey: sessPriv,
-      nonce: curNonce,
-      to: targetIdAddr,
-      data: claimCd,
-      gasLimit: 6_500_000n,
-      chainId: subnetChainId,
-      extraTargets: [targetIdAddr],
-      lowerBoundHashHex: prevLb,
-    });
-    claimBatch.push(txClaim.raw);
-    curNonce += 1n;
-    prevLb = txClaim.txHash;
-
-    const effFullName = String(fullName || onChainFullName || '').trim().slice(0, 160);
-    const effBilling = String(billingAddress || '').trim().slice(0, 480);
-    const effShipping = String(shippingAddress || '').trim().slice(0, 480);
-    if (effFullName || effBilling || effShipping) {
-      const profCd = encodeAbi('setProfile(string,string,string,string)', [
-        ['string', onChainNick],
-        ['string', effFullName ? sealIdentityProfileField(effFullName, e2eeMasterPrivHex, targetIdAddr, 'name') : ''],
-        ['string', effBilling ? sealIdentityProfileField(effBilling, e2eeMasterPrivHex, targetIdAddr, 'bill') : ''],
-        ['string', effShipping ? sealIdentityProfileField(effShipping, e2eeMasterPrivHex, targetIdAddr, 'ship') : ''],
-      ]);
-      const txProf = signOrderedLexiconTx({
+    if (targetIdVersion >= 11) {
+      const oneTxClaimCd = IdentityLegalPersonAbi.claimNaturalPersonAndActivate({
+        sessionDelegateAddr: sessEoa,
+        secpPub64Bytes: derivedKeys.secpPub64Bytes,
+        edPub32Hex: derivedKeys.edPub32Hex,
+        hybridKemEkBytes,
+        passkeyDescBytes,
+        masterAddr,
+        masterWrapped60Bytes,
+        takeoverSig65Bytes,
+        fullName: effFullName
+          ? sealIdentityProfileField(effFullName, e2eeMasterPrivHex, targetIdAddr, 'name')
+          : '',
+        billingAddress: effBilling
+          ? sealIdentityProfileField(effBilling, e2eeMasterPrivHex, targetIdAddr, 'bill')
+          : '',
+        shippingAddress: effShipping
+          ? sealIdentityProfileField(effShipping, e2eeMasterPrivHex, targetIdAddr, 'ship')
+          : '',
+        uniqueIdentityRegistryAddr:
+          uniqueIdReg && /^0x[0-9a-f]{40}$/.test(uniqueIdReg) ? uniqueIdReg : ZERO_ADDR,
+        pendingCharterAddr: ZERO_ADDR,
+        assocCorporateIdentityAddr: ZERO_ADDR,
+      });
+      const txOne = signOrderedLexiconTx({
         privateKey: sessPriv,
         nonce: curNonce,
         to: targetIdAddr,
-        data: profCd,
-        gasLimit: 5_000_000n,
+        data: oneTxClaimCd,
+        gasLimit: 12_000_000n,
+        chainId: subnetChainId,
+        extraTargets: [targetIdAddr, uniqueIdReg].filter(
+          (x) => x && /^0x[0-9a-f]{40}$/.test(x) && x !== ZERO_ADDR
+        ),
+        lowerBoundHashHex: prevLb,
+      });
+      claimBatch.push(txOne.raw);
+      curNonce += 1n;
+      prevLb = txOne.txHash;
+    } else {
+      const claimCd = IdentityLegalPersonAbi.claimNaturalPersonOwnership({
+        sessionDelegateAddr: sessEoa,
+        secpPub64Bytes: derivedKeys.secpPub64Bytes,
+        edPub32Hex: derivedKeys.edPub32Hex,
+        hybridKemEkBytes,
+        passkeyDescBytes,
+        masterAddr,
+        masterWrapped60Bytes,
+        takeoverSig65Bytes,
+      });
+      const txClaim = signOrderedLexiconTx({
+        privateKey: sessPriv,
+        nonce: curNonce,
+        to: targetIdAddr,
+        data: claimCd,
+        gasLimit: 6_500_000n,
         chainId: subnetChainId,
         extraTargets: [targetIdAddr],
         lowerBoundHashHex: prevLb,
       });
-      claimBatch.push(txProf.raw);
+      claimBatch.push(txClaim.raw);
       curNonce += 1n;
-      prevLb = txProf.txHash;
-    }
+      prevLb = txClaim.txHash;
 
-    if (uniqueIdReg && /^0x[0-9a-f]{40}$/.test(uniqueIdReg)) {
-      const txAct = signOrderedLexiconTx({
-        privateKey: sessPriv,
-        nonce: curNonce,
-        to: uniqueIdReg,
-        data: UniqueIdentityRegistryAbi.activateClaimedIdentity(targetIdAddr),
-        gasLimit: 4_500_000n,
-        chainId: subnetChainId,
-        extraTargets: [uniqueIdReg, targetIdAddr],
-        lowerBoundHashHex: prevLb,
-      });
-      claimBatch.push(txAct.raw);
-      curNonce += 1n;
-      prevLb = txAct.txHash;
+      if (effFullName || effBilling || effShipping) {
+        const profCd = encodeAbi('setProfile(string,string,string,string)', [
+          ['string', onChainNick],
+          ['string', effFullName ? sealIdentityProfileField(effFullName, e2eeMasterPrivHex, targetIdAddr, 'name') : ''],
+          ['string', effBilling ? sealIdentityProfileField(effBilling, e2eeMasterPrivHex, targetIdAddr, 'bill') : ''],
+          ['string', effShipping ? sealIdentityProfileField(effShipping, e2eeMasterPrivHex, targetIdAddr, 'ship') : ''],
+        ]);
+        const txProf = signOrderedLexiconTx({
+          privateKey: sessPriv,
+          nonce: curNonce,
+          to: targetIdAddr,
+          data: profCd,
+          gasLimit: 5_000_000n,
+          chainId: subnetChainId,
+          extraTargets: [targetIdAddr],
+          lowerBoundHashHex: prevLb,
+        });
+        claimBatch.push(txProf.raw);
+        curNonce += 1n;
+        prevLb = txProf.txHash;
+      }
+
+      if (uniqueIdReg && /^0x[0-9a-f]{40}$/.test(uniqueIdReg)) {
+        const txAct = signOrderedLexiconTx({
+          privateKey: sessPriv,
+          nonce: curNonce,
+          to: uniqueIdReg,
+          data: UniqueIdentityRegistryAbi.activateClaimedIdentity(targetIdAddr),
+          gasLimit: 4_500_000n,
+          chainId: subnetChainId,
+          extraTargets: [uniqueIdReg, targetIdAddr],
+          lowerBoundHashHex: prevLb,
+        });
+        claimBatch.push(txAct.raw);
+        curNonce += 1n;
+        prevLb = txAct.txHash;
+      }
     }
 
     emitStatus(`Claiming @${onChainNick} (${shortHex(targetIdAddr)}) & wiping takeover verifier…`, {
@@ -3819,63 +4078,626 @@ export class SlxWalletManager {
   }
 
   /**
-   * Executes an outbound call from a `BODY_CORPORATE` `Identity` (e.g., `@superlexicon`) via
-   * the caller's active Director / Executive Officer Natural-Person `Identity` (live Charter
-   * role delegation) OR via a finalized Charter `Authorization` HFS (`authObjAddr`).
+   * Universal All-or-Nothing Multi-HFS Execution Gateway (`Identity` v11+ & `CorporateCharter` v7+):
+   *
+   * Automatically routes through the signed-in human user's `Persona` (`NATURAL_PERSON` `Identity` HFS)
+   * across all custody topologies:
+   *  1. **Personal Action (`1-hop`)**:
+   *     `Session EOA -> Persona.executeBatch(calls)` (or `executeBatchAndAssociate` when `associations`
+   *     are supplied). On pre-v11 legacy Personas (`v9`/`v10`), transparently falls back to a 1-block
+   *     `lowerBoundHashHex`-chained transaction pipeline.
+   *  2. **Corporate Action (`2-hop via CorporateCharter`)**:
+   *     `Session EOA -> Director/Officer Persona -> CorporateCharter.executeBatchAsCorporateIdentity(calls, authObjOrZero) -> Corporate Identity -> Target HFSes`
+   *     (supporting both passed Board/Shareholder Resolution `authObjAddr` and `ZERO_ADDR` 1-of-1 quorum
+   *     or routine executive actions, with automatic legacy fallback for pre-v7 Charters).
+   *  3. **Sub-Identity Action (`2-hop Parent Persona -> Child Identity`)**:
+   *     `Session EOA -> Parent Persona -> Child Identity.executeBatch(calls) -> Target HFSes`.
+   *  4. **Optional Pre-Computed `CREATE` Prefix (`prependCreateTxs` or `buildCalls(createdAddrs)`)**:
+   *     Fetches `eth_getTransactionCount` ONCE, computes deterministic `CREATE(eoa, nonce + i)` addresses,
+   *     passes `createdAddrs` into `calls` (if `calls` is a builder function `(createdAddrs) => [...]`),
+   *     and broadcasts `[CREATE_0, ..., CREATE_{K-1}, executeBatch(...)]` in **1 single block**!
+   */
+  async executeIdentityBatch(
+    callsOrBuilder,
+    {
+      rpcUrl = getDefaultNodeWsUrl(),
+      identityAddr = '',
+      directorIdentityAddr = '',
+      corporateCharterAddr = '',
+      corporateIdentityAddr = '',
+      authObjAddr = ZERO_ADDR,
+      associations = [],
+      prependCreateTxs = [],
+      extraTargets = [],
+      gasLimit = 0n,
+      appName = 'SuperLexicon HFS',
+      appId = '',
+      appTitle = '',
+      contractLabel = 'Identity',
+      fnLabel = '',
+      promptIfMissing = false,
+    } = {}
+  ) {
+    let myRec = await this.resolveVerifiedIdentity(rpcUrl);
+    if (!myRec?.identityAddr && promptIfMissing) {
+      myRec = await this.ensureIdentityWithPrompt({ rpcUrl, appName });
+    }
+    if (!myRec?.identityAddr) {
+      myRec = this.getIdentityRecord(this.keypair.address, { rpcUrl });
+    }
+    const explicitPersona = String(
+      directorIdentityAddr ||
+        (!corporateCharterAddr && !corporateIdentityAddr ? identityAddr : '') ||
+        ''
+    )
+      .trim()
+      .toLowerCase();
+    if (!myRec?.identityAddr && !explicitPersona) {
+      throw new Error('Sign in or deploy a Persona Identity on this subnet first.');
+    }
+
+    const personaId = (myRec?.identityAddr || explicitPersona).toLowerCase();
+    const myEoa = this.keypair.address.toLowerCase();
+    const myPriv = this.keypair.privateKey;
+
+    let effCharter = String(corporateCharterAddr || '').trim().toLowerCase();
+    let effCorpId = String(corporateIdentityAddr || '').trim().toLowerCase();
+    let actingId = String(identityAddr || '').trim().toLowerCase() || personaId;
+
+    // Auto-detect if `actingId` or `effCorpId` is a `BODY_CORPORATE` Identity governed by a `CorporateCharter`
+    const probeCorpTarget =
+      effCorpId && effCorpId !== ZERO_ADDR
+        ? effCorpId
+        : actingId !== personaId
+          ? actingId
+          : '';
+    if (probeCorpTarget && (!effCharter || effCharter === ZERO_ADDR)) {
+      const [ptHex, chrHex] = await Promise.all([
+        slxNodeRpc(rpcUrl, 'eth_call', [
+          { to: probeCorpTarget, data: IdentityLegalPersonAbi.personType() },
+          'latest',
+        ]).catch(() => '0x0'),
+        slxNodeRpc(rpcUrl, 'eth_call', [
+          { to: probeCorpTarget, data: IdentityLegalPersonAbi.corporateCharter() },
+          'latest',
+        ]).catch(() => '0x0'),
+      ]);
+      if (decodeUintWord(ptHex) === PERSON_TYPE.CORPORATE) {
+        const detectedChr = decodeAddrWord(chrHex).toLowerCase();
+        if (detectedChr && detectedChr !== ZERO_ADDR) {
+          effCharter = detectedChr;
+          effCorpId = probeCorpTarget;
+        }
+      }
+    }
+
+    const [chainInfo, { version: personaVer }, nonceHex] = await Promise.all([
+      slxResolveSubnetChainInfo(rpcUrl),
+      resolveIdentityWhitelistTarget(rpcUrl, personaId),
+      slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']),
+    ]);
+    let curNonce = BigInt(nonceHex);
+    const ZERO_LB = '0x' + '00'.repeat(32);
+    let prevLb = ZERO_LB;
+    const txQueue = [];
+    const createdAddrs = [];
+
+    for (let i = 0; i < (prependCreateTxs || []).length; i++) {
+      const cSpec = prependCreateTxs[i];
+      const codeHashHex = String(
+        typeof cSpec === 'string' ? cSpec : cSpec?.codeHash || cSpec?.data || ''
+      )
+        .trim()
+        .toLowerCase();
+      if (!/^0x[0-9a-f]{64}$/.test(codeHashHex)) {
+        throw new Error(`Invalid CREATE codeHash at prependCreateTxs[${i}]: "${codeHashHex}"`);
+      }
+      const predAddr = computeCreateAddress(myEoa, curNonce).toLowerCase();
+      createdAddrs.push(predAddr);
+      const cTargets = Array.from(
+        new Set(
+          [predAddr, ...(cSpec?.extraTargets || [])]
+            .map((a) => String(a || '').trim().toLowerCase())
+            .filter((a) => /^0x[0-9a-f]{40}$/.test(a) && a !== ZERO_ADDR)
+        )
+      );
+      const signedCreate = signOrderedLexiconTx({
+        privateKey: myPriv,
+        nonce: curNonce,
+        to: null,
+        data: codeHashHex,
+        gasLimit: BigInt(cSpec?.gasLimit || 4_800_000n),
+        chainId: chainInfo.u53ChainId,
+        extraTargets: cTargets,
+        lowerBoundHashHex: prevLb,
+      });
+      txQueue.push({
+        signed: signedCreate,
+        to: '(instantiate HFS)',
+        contractLabel: cSpec?.contractLabel || contractLabel || 'HFS',
+        fnLabel: cSpec?.fnLabel || cSpec?.label || `instantiate(${shortHex(predAddr)})`,
+        dataHex: codeHashHex,
+      });
+      curNonce += 1n;
+      prevLb = signedCreate.txHash;
+    }
+
+    const rawCalls =
+      typeof callsOrBuilder === 'function' ? await callsOrBuilder(createdAddrs) : callsOrBuilder;
+    const normCalls = (rawCalls || []).map((c, idx) => {
+      const target = String(Array.isArray(c) ? c[0] : c?.target || c?.to || '')
+        .trim()
+        .toLowerCase();
+      const d = Array.isArray(c) ? c[1] : c?.data ?? c?.calldata;
+      if (!/^0x[0-9a-f]{40}$/.test(target) || target === ZERO_ADDR) {
+        throw new Error(`Invalid target in executeIdentityBatch[${idx}]: "${target}"`);
+      }
+      const dataBytes = d instanceof Uint8Array ? d : hexToBytes(d || '0x');
+      return {
+        target,
+        dataBytes,
+        dataHex: bytesToHex(dataBytes, true),
+        extraTargets: Array.isArray(c?.extraTargets) ? c.extraTargets : [],
+        fnLabel: c?.fnLabel || c?.label || '',
+      };
+    });
+
+    const resolvedAssocs =
+      typeof associations === 'function' ? await associations(createdAddrs) : associations;
+    const validAssocs = (resolvedAssocs || []).filter(
+      (e) =>
+        e &&
+        /^0x[0-9a-f]{40}$/i.test(String(e.hfsAddr || '')) &&
+        String(e.hfsAddr).toLowerCase() !== ZERO_ADDR
+    );
+
+    if (normCalls.length === 0 && validAssocs.length === 0 && txQueue.length === 0) {
+      return {
+        txHash: '',
+        txHashes: [],
+        receipts: [],
+        createdAddrs,
+        createdAddresses: createdAddrs,
+      };
+    }
+
+    const collectTargets = (...lists) =>
+      Array.from(
+        new Set(
+          lists
+            .flat(3)
+            .map((a) => String(a || '').trim().toLowerCase())
+            .filter((a) => /^0x[0-9a-f]{40}$/.test(a) && a !== ZERO_ADDR)
+        )
+      );
+
+    const effAuth =
+      authObjAddr && /^0x[0-9a-f]{40}$/i.test(String(authObjAddr))
+        ? String(authObjAddr).toLowerCase()
+        : ZERO_ADDR;
+
+    // --- Path A: Corporate Custody (`Director Persona -> CorporateCharter -> Corporate Identity -> Target HFSes`) ---
+    if (effCharter && effCharter !== ZERO_ADDR) {
+      const [cidHex, chrRegHex, probeHashHex] = await Promise.all([
+        effCorpId && effCorpId !== ZERO_ADDR
+          ? Promise.resolve(effCorpId)
+          : slxNodeRpc(rpcUrl, 'eth_call', [
+              { to: effCharter, data: bytesToHex(selectorBytes('corporateIdentity()'), true) },
+              'latest',
+            ]).catch(() => '0x0'),
+        slxNodeRpc(rpcUrl, 'eth_call', [
+          { to: effCharter, data: bytesToHex(selectorBytes('identityRegistry()'), true) },
+          'latest',
+        ]).catch(() => '0x0'),
+        slxNodeRpc(rpcUrl, 'eth_call', [
+          {
+            to: effCharter,
+            data: CorporateCharterIdentityAbi.hashExecuteAsCorporateIdentity(
+              normCalls[0]?.target || effCharter,
+              new Uint8Array([0, 0, 0, 0])
+            ),
+          },
+          'latest',
+        ]).catch(() => null),
+      ]);
+      const resolvedCorpId =
+        effCorpId && effCorpId !== ZERO_ADDR ? effCorpId : decodeAddrWord(cidHex).toLowerCase();
+      const chrReg = decodeAddrWord(chrRegHex).toLowerCase();
+      const charterSupportsGateway = Boolean(
+        probeHashHex && typeof probeHashHex === 'string' && probeHashHex.length >= 66
+      );
+
+      if (charterSupportsGateway) {
+        const charterCd =
+          normCalls.length === 1
+            ? CorporateCharterIdentityAbi.executeAsCorporateIdentity(
+                normCalls[0].target,
+                normCalls[0].dataBytes,
+                effAuth
+              )
+            : CorporateCharterIdentityAbi.executeBatchAsCorporateIdentity(
+                normCalls.map((c) => ({ target: c.target, data: c.dataBytes })),
+                effAuth
+              );
+        const outerCd =
+          validAssocs.length > 0 && personaVer >= 11
+            ? IdentityLegalPersonAbi.executeBatchAndAssociate(
+                [{ target: effCharter, data: hexToBytes(charterCd) }],
+                validAssocs
+              )
+            : encodeAbi('execute(address,bytes)', [
+                ['address', effCharter],
+                ['bytes', hexToBytes(charterCd)],
+              ]);
+        const allTargets = collectTargets(
+          personaId,
+          effCharter,
+          resolvedCorpId,
+          chrReg,
+          effAuth !== ZERO_ADDR ? effAuth : '',
+          extraTargets,
+          normCalls.map((c) => [c.target, ...c.extraTargets]),
+          validAssocs.map((a) => a.hfsAddr)
+        );
+        const autoGas =
+          gasLimit > 0n
+            ? BigInt(gasLimit)
+            : BigInt(Math.min(45_000_000, 9_500_000 + normCalls.length * 3_500_000));
+        const signedCorp = signOrderedLexiconTx({
+          privateKey: myPriv,
+          nonce: curNonce,
+          to: personaId,
+          data: outerCd,
+          gasLimit: autoGas,
+          chainId: chainInfo.u53ChainId,
+          extraTargets: allTargets,
+          lowerBoundHashHex: prevLb,
+        });
+        txQueue.push({
+          signed: signedCorp,
+          to: personaId,
+          contractLabel: contractLabel || 'CorporateCharter',
+          fnLabel:
+            fnLabel ||
+            (normCalls.length === 1
+              ? `executeAsCorporateIdentity(${normCalls[0].fnLabel || shortHex(normCalls[0].target)})`
+              : `executeBatchAsCorporateIdentity(${normCalls.length} calls)`),
+          dataHex: outerCd,
+        });
+        curNonce += 1n;
+        prevLb = signedCorp.txHash;
+      } else {
+        // Legacy pre-v7 CorporateCharter fallback (e.g. historic deployed contract before upgrade)
+        for (const c of normCalls) {
+          const legacyCorpCd =
+            effAuth && effAuth !== ZERO_ADDR
+              ? IdentityLegalPersonAbi.executeWithCharterAuth(c.target, c.dataBytes, effAuth)
+              : encodeAbi('execute(address,bytes)', [
+                  ['address', c.target],
+                  ['bytes', c.dataBytes],
+                ]);
+          const outerCd = encodeAbi('execute(address,bytes)', [
+            ['address', resolvedCorpId],
+            ['bytes', hexToBytes(legacyCorpCd)],
+          ]);
+          const tTargets = collectTargets(
+            personaId,
+            effCharter,
+            resolvedCorpId,
+            chrReg,
+            effAuth !== ZERO_ADDR ? effAuth : '',
+            c.target,
+            c.extraTargets,
+            extraTargets
+          );
+          const sTx = signOrderedLexiconTx({
+            privateKey: myPriv,
+            nonce: curNonce,
+            to: personaId,
+            data: outerCd,
+            gasLimit: gasLimit > 0n ? BigInt(gasLimit) : 8_500_000n,
+            chainId: chainInfo.u53ChainId,
+            extraTargets: tTargets,
+            lowerBoundHashHex: prevLb,
+          });
+          txQueue.push({
+            signed: sTx,
+            to: personaId,
+            contractLabel: contractLabel || 'CorporateIdentity',
+            fnLabel: fnLabel || c.fnLabel || `corpExecute(${shortHex(c.target)})`,
+            dataHex: outerCd,
+          });
+          curNonce += 1n;
+          prevLb = sTx.txHash;
+        }
+      }
+    } else if (actingId !== personaId) {
+      // --- Path B: 2-Hop Parent Persona -> Child / Delegated Identity HFS ---
+      const { version: childVer } = await resolveIdentityWhitelistTarget(rpcUrl, actingId);
+      if (childVer >= 11 && normCalls.length > 1) {
+        const childCd = IdentityLegalPersonAbi.executeBatch(
+          normCalls.map((c) => ({ target: c.target, data: c.dataBytes }))
+        );
+        const outerCd = encodeAbi('execute(address,bytes)', [
+          ['address', actingId],
+          ['bytes', hexToBytes(childCd)],
+        ]);
+        const allTargets = collectTargets(
+          personaId,
+          actingId,
+          extraTargets,
+          normCalls.map((c) => [c.target, ...c.extraTargets])
+        );
+        const autoGas =
+          gasLimit > 0n
+            ? BigInt(gasLimit)
+            : BigInt(Math.min(45_000_000, 8_500_000 + normCalls.length * 3_200_000));
+        const sSub = signOrderedLexiconTx({
+          privateKey: myPriv,
+          nonce: curNonce,
+          to: personaId,
+          data: outerCd,
+          gasLimit: autoGas,
+          chainId: chainInfo.u53ChainId,
+          extraTargets: allTargets,
+          lowerBoundHashHex: prevLb,
+        });
+        txQueue.push({
+          signed: sSub,
+          to: personaId,
+          contractLabel,
+          fnLabel: fnLabel || `executeSubIdentityBatch(${normCalls.length})`,
+          dataHex: outerCd,
+        });
+        curNonce += 1n;
+        prevLb = sSub.txHash;
+      } else {
+        for (const c of normCalls) {
+          const childCd = encodeAbi('execute(address,bytes)', [
+            ['address', c.target],
+            ['bytes', c.dataBytes],
+          ]);
+          const outerCd = encodeAbi('execute(address,bytes)', [
+            ['address', actingId],
+            ['bytes', hexToBytes(childCd)],
+          ]);
+          const sSub = signOrderedLexiconTx({
+            privateKey: myPriv,
+            nonce: curNonce,
+            to: personaId,
+            data: outerCd,
+            gasLimit: gasLimit > 0n ? BigInt(gasLimit) : 7_500_000n,
+            chainId: chainInfo.u53ChainId,
+            extraTargets: collectTargets(personaId, actingId, c.target, c.extraTargets, extraTargets),
+            lowerBoundHashHex: prevLb,
+          });
+          txQueue.push({
+            signed: sSub,
+            to: personaId,
+            contractLabel,
+            fnLabel: fnLabel || c.fnLabel || `executeSubIdentity(${shortHex(c.target)})`,
+            dataHex: outerCd,
+          });
+          curNonce += 1n;
+          prevLb = sSub.txHash;
+        }
+      }
+    } else if (personaVer >= 11) {
+      // --- Path C: 1-Hop Atomic `Persona v11+` (`1` single all-or-nothing transaction!) ---
+      let dataHex;
+      let autoLabel;
+      if (normCalls.length === 0 && validAssocs.length > 0) {
+        dataHex = IdentityHfsWhitelistAbi.setHfsAssociationBatch(
+          packHfsAssociationBatch(validAssocs)
+        );
+        autoLabel = fnLabel || `setHfsAssociationBatch(${validAssocs.length})`;
+      } else if (normCalls.length === 1 && validAssocs.length === 0) {
+        dataHex = encodeAbi('execute(address,bytes)', [
+          ['address', normCalls[0].target],
+          ['bytes', normCalls[0].dataBytes],
+        ]);
+        autoLabel =
+          fnLabel || normCalls[0].fnLabel || `execute(${shortHex(normCalls[0].target)})`;
+      } else if (validAssocs.length > 0) {
+        dataHex = IdentityLegalPersonAbi.executeBatchAndAssociate(
+          normCalls.map((c) => ({ target: c.target, data: c.dataBytes })),
+          validAssocs
+        );
+        autoLabel =
+          fnLabel ||
+          `executeBatchAndAssociate(${normCalls.length} calls, ${validAssocs.length} HFS)`;
+      } else {
+        dataHex = IdentityLegalPersonAbi.executeBatch(
+          normCalls.map((c) => ({ target: c.target, data: c.dataBytes }))
+        );
+        autoLabel = fnLabel || `executeBatch(${normCalls.length} calls)`;
+      }
+      const allTargets = collectTargets(
+        personaId,
+        extraTargets,
+        normCalls.map((c) => [c.target, ...c.extraTargets]),
+        validAssocs.map((a) => a.hfsAddr)
+      );
+      const autoGas =
+        gasLimit > 0n
+          ? BigInt(gasLimit)
+          : BigInt(Math.min(45_000_000, 6_500_000 + normCalls.length * 3_500_000));
+      const sBatch = signOrderedLexiconTx({
+        privateKey: myPriv,
+        nonce: curNonce,
+        to: personaId,
+        data: dataHex,
+        gasLimit: autoGas,
+        chainId: chainInfo.u53ChainId,
+        extraTargets: allTargets,
+        lowerBoundHashHex: prevLb,
+      });
+      txQueue.push({
+        signed: sBatch,
+        to: personaId,
+        contractLabel,
+        fnLabel: autoLabel,
+        dataHex,
+      });
+      curNonce += 1n;
+      prevLb = sBatch.txHash;
+    } else {
+      // --- Path D: Pre-v11 Legacy Persona (`v9`/`v10`) Automatic 1-Block Pipeline Fallback ---
+      for (const c of normCalls) {
+        const execCd = encodeAbi('execute(address,bytes)', [
+          ['address', c.target],
+          ['bytes', c.dataBytes],
+        ]);
+        const sLegacy = signOrderedLexiconTx({
+          privateKey: myPriv,
+          nonce: curNonce,
+          to: personaId,
+          data: execCd,
+          gasLimit: gasLimit > 0n ? BigInt(gasLimit) : 6_800_000n,
+          chainId: chainInfo.u53ChainId,
+          extraTargets: collectTargets(personaId, c.target, c.extraTargets, extraTargets),
+          lowerBoundHashHex: prevLb,
+        });
+        txQueue.push({
+          signed: sLegacy,
+          to: personaId,
+          contractLabel,
+          fnLabel: c.fnLabel || fnLabel || `execute(${shortHex(c.target)})`,
+          dataHex: execCd,
+        });
+        curNonce += 1n;
+        prevLb = sLegacy.txHash;
+      }
+      if (validAssocs.length > 0 && personaVer >= 2) {
+        const assocCd = IdentityHfsWhitelistAbi.setHfsAssociationBatch(
+          packHfsAssociationBatch(validAssocs)
+        );
+        const sAssoc = signOrderedLexiconTx({
+          privateKey: myPriv,
+          nonce: curNonce,
+          to: personaId,
+          data: assocCd,
+          gasLimit: 5_200_000n,
+          chainId: chainInfo.u53ChainId,
+          extraTargets: collectTargets(personaId, validAssocs.map((a) => a.hfsAddr)),
+          lowerBoundHashHex: prevLb,
+        });
+        txQueue.push({
+          signed: sAssoc,
+          to: personaId,
+          contractLabel: 'Identity',
+          fnLabel: `setHfsAssociationBatch(${validAssocs.length})`,
+          dataHex: assocCd,
+        });
+        curNonce += 1n;
+        prevLb = sAssoc.txHash;
+      }
+    }
+
+    const txHashes = [];
+    for (const item of txQueue) {
+      const h = await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [item.signed.raw]);
+      txHashes.push(h);
+      this.recordExternalRpcTx({
+        txHash: h,
+        rawTx: item.signed.raw,
+        from: myEoa,
+        to: item.to,
+        contractLabel: item.contractLabel,
+        fnLabel: item.fnLabel,
+        dataHex: item.dataHex,
+        appId,
+        appTitle,
+      });
+    }
+    const receipts = await waitReceiptsChecked(rpcUrl, txHashes);
+    if (validAssocs.length > 0 || normCalls.length > 0) {
+      _invalidateIdentityAssocCache(personaId, rpcUrl);
+    }
+    return {
+      txHash: txHashes[txHashes.length - 1] || '',
+      txHashes,
+      receipt: receipts[receipts.length - 1] || null,
+      receipts,
+      createdAddrs,
+      createdAddresses: createdAddrs,
+      identityAddr: personaId,
+    };
+  }
+
+  /**
+   * Executes an outbound call (or batch) from a `BODY_CORPORATE` `Identity` (e.g., `@superlexicon`)
+   * routed canonically through `Director/Officer Persona -> CorporateCharter -> Corporate Identity -> Target HFS`.
+   * Accepts either `(corporateIdentityOrCharterAddr, targetAddr, innerCalldata, opts)` OR an options object
+   * `({ corporateIdentityAddr, charterAddr, corporateCharterAddr, directorIdentityAddr, calls, target, data, authObjAddr, rpcUrl, ... })`.
    */
   async executeAsBodyCorporate(
-    corporateIdentityAddr,
+    corporateIdentityOrCharterOrOpts,
     targetAddr,
     innerCalldataHexOrBytes,
-    { rpcUrl = getDefaultNodeWsUrl(), authObjAddr = '' } = {}
+    {
+      rpcUrl = getDefaultNodeWsUrl(),
+      corporateCharterAddr = '',
+      directorIdentityAddr = '',
+      authObjAddr = ZERO_ADDR,
+      extraTargets = [],
+    } = {}
   ) {
-    const [chainInfo, myRec] = await Promise.all([
-      slxResolveSubnetChainInfo(rpcUrl),
-      this.resolveVerifiedIdentity(rpcUrl),
-    ]);
-    const effRec = myRec || this.getIdentityRecord(this.keypair.address, { rpcUrl });
-    if (!effRec?.identityAddr) {
-      throw new Error('Sign in with an authorized Director or Officer Identity on this subnet first.');
+    if (
+      corporateIdentityOrCharterOrOpts &&
+      typeof corporateIdentityOrCharterOrOpts === 'object' &&
+      !Array.isArray(corporateIdentityOrCharterOrOpts)
+    ) {
+      const o = corporateIdentityOrCharterOrOpts;
+      const callsList = Array.isArray(o.calls)
+        ? o.calls
+        : o.target
+          ? [{ target: o.target, data: o.data ?? o.calldata, extraTargets: o.extraTargets || [] }]
+          : [];
+      return this.executeIdentityBatch(callsList, {
+        rpcUrl: o.rpcUrl || getDefaultNodeWsUrl(),
+        directorIdentityAddr: o.directorIdentityAddr || o.identityAddr || '',
+        corporateCharterAddr: o.corporateCharterAddr || o.charterAddr || '',
+        corporateIdentityAddr: o.corporateIdentityAddr || '',
+        authObjAddr: o.authObjAddr || ZERO_ADDR,
+        associations: o.associations || [],
+        prependCreateTxs: o.prependCreateTxs || [],
+        extraTargets: o.extraTargets || [],
+        gasLimit: o.gasLimit || 0n,
+        contractLabel: o.contractLabel || 'CorporateCharter',
+        fnLabel: o.fnLabel || '',
+      });
     }
-    const corpLow = String(corporateIdentityAddr || '').trim().toLowerCase();
-    const targetLow = String(targetAddr || '').trim().toLowerCase();
-    const innerBytes =
-      innerCalldataHexOrBytes instanceof Uint8Array
-        ? innerCalldataHexOrBytes
-        : hexToBytes(innerCalldataHexOrBytes);
-
-    const corpExecCd =
-      authObjAddr && authObjAddr !== ZERO_ADDR
-        ? IdentityLegalPersonAbi.executeWithCharterAuth(targetLow, innerBytes, authObjAddr)
-        : encodeAbi('execute(address,bytes)', [
-            ['address', targetLow],
-            ['bytes', innerBytes],
-          ]);
-
-    const outerCd = encodeAbi('execute(address,bytes)', [
-      ['address', corpLow],
-      ['bytes', hexToBytes(corpExecCd)],
-    ]);
-
-    const myEoa = this.keypair.address;
-    const nonce = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
-    const signed = signOrderedLexiconTx({
-      privateKey: this.keypair.privateKey,
-      nonce,
-      to: effRec.identityAddr,
-      data: outerCd,
-      gasLimit: 7_500_000n,
-      chainId: chainInfo.u53ChainId,
-      extraTargets: [
-        effRec.identityAddr,
-        corpLow,
-        targetLow,
-        ...(authObjAddr && authObjAddr !== ZERO_ADDR ? [authObjAddr] : []),
-      ],
-    });
-    const txHash = await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [signed.raw]);
-    const [rcpt] = await waitReceiptsChecked(rpcUrl, [txHash]);
-    return { txHash, receipt: rcpt };
+    const addrLow = String(corporateIdentityOrCharterOrOpts || '').trim().toLowerCase();
+    let effChr = String(corporateCharterAddr || '').trim().toLowerCase();
+    let effCorp = '';
+    if (effChr && effChr !== ZERO_ADDR) {
+      effCorp = addrLow;
+    } else if (addrLow && addrLow !== ZERO_ADDR) {
+      // Probe whether `addrLow` is a CorporateCharter (exposes `corporateIdentity()`) or a Corporate Identity
+      const cidProbe = await slxNodeRpc(rpcUrl, 'eth_call', [
+        { to: addrLow, data: bytesToHex(selectorBytes('corporateIdentity()'), true) },
+        'latest',
+      ]).catch(() => '0x0');
+      const cidDecoded = decodeAddrWord(cidProbe).toLowerCase();
+      if (cidDecoded && cidDecoded !== ZERO_ADDR) {
+        effChr = addrLow;
+        effCorp = cidDecoded;
+      } else {
+        effCorp = addrLow;
+      }
+    }
+    return this.executeIdentityBatch(
+      [{ target: targetAddr, data: innerCalldataHexOrBytes, extraTargets }],
+      {
+        rpcUrl,
+        directorIdentityAddr,
+        corporateCharterAddr: effChr,
+        corporateIdentityAddr: effCorp,
+        authObjAddr: authObjAddr || ZERO_ADDR,
+        contractLabel: 'CorporateCharter',
+      }
+    );
   }
 
   /**
@@ -4970,7 +5792,7 @@ export async function registerHfsInstanceOnChain({
   label,
   meta = {},
 }) {
-  const [chainInfo, sovCtx] = await Promise.all([
+  const [, sovCtx] = await Promise.all([
     slxResolveSubnetChainInfo(rpcUrl),
     resolveSovereignRegistryContext(rpcUrl),
   ]);
@@ -4982,43 +5804,25 @@ export async function registerHfsInstanceOnChain({
     appName: HFS_TYPES[typeName]?.shortLabel || typeName,
   });
   const creatorIdentity = idRec?.identityAddr || ZERO_ADDR;
-  const myEoa = wallet.keypair.address;
-  const nonce = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
   const cd = HfsRegistryAbi.registerInstance(typeName, primaryAddr, creatorIdentity, label, meta);
 
-  const signed = signOrderedLexiconTx({
-    privateKey: wallet.keypair.privateKey,
-    nonce,
-    to: reg,
-    data: cd,
-    gasLimit: 5_000_000n,
-    chainId: chainInfo.u53ChainId,
-    extraTargets: [reg, primaryAddr, ...(creatorIdentity ? [creatorIdentity] : [])],
-  });
-
-  const txHash = await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [signed.raw]);
-  const [rcpt] = await waitReceiptsChecked(rpcUrl, [txHash]);
-  wallet.recordExternalRpcTx({
-    txHash,
-    rawTx: signed.raw,
-    from: myEoa,
-    to: reg,
-    contractLabel: 'HfsRegistry',
-    fnLabel: `registerInstance(${typeName}, "${label}")`,
-    dataHex: cd,
-    blockNumber: Number(BigInt(rcpt.blockNumber || 0)),
-    nonce: Number(nonce),
-  });
-  await wallet
-    .setHfsAssociation({
-      hfsAddr: primaryAddr,
-      typeName,
-      status: 2,
-      label,
+  const batchRes = await wallet.executeIdentityBatch(
+    [
+      {
+        target: reg,
+        data: cd,
+        extraTargets: [reg, primaryAddr, ...(creatorIdentity ? [creatorIdentity] : [])],
+        fnLabel: `registerInstance(${typeName}, "${label}")`,
+      },
+    ],
+    {
       rpcUrl,
-    })
-    .catch(() => {});
-  return rcpt;
+      associations: [{ hfsAddr: primaryAddr, typeName, status: 2, label }],
+      contractLabel: 'HfsRegistry',
+      fnLabel: `registerAndWhitelist(${typeName}, "${label}")`,
+    }
+  );
+  return batchRes.receipt;
 }
 
 export function getUrlHfsParam() {

@@ -803,7 +803,15 @@ export function createIdentitySecurityTabController({
         });
         const kem = generateEphemeralHybridKemKeypair();
         const sas = computePairingSas4Digits(reg.credIdHash, kem.ek1600);
-        const blkHex = await slxNodeRpc(rpcUrl, 'eth_blockNumber', []).catch(() => '0x0');
+        const [blkHex, verHex] = await Promise.all([
+          slxNodeRpc(rpcUrl, 'eth_blockNumber', []).catch(() => '0x0'),
+          slxNodeRpc(rpcUrl, 'eth_call', [
+            { to: inv.identityAddr, data: encodeAbi('identityVersion()') },
+            'latest',
+          ]).catch(() => '0x0'),
+        ]);
+        const targetIdVer = decodeUintWord(verHex);
+        const mySessEoa = wallet?.keypair?.address ? wallet.keypair.address.toLowerCase() : ZERO_ADDR;
         const fromBlockHex = `0x${Math.max(0, Number(BigInt(blkHex || '0x0'))).toString(16)}`;
 
         await sendSignedChecked(
@@ -812,7 +820,11 @@ export function createIdentitySecurityTabController({
           null,
           inv.pairPrivateKey,
           inv.identityAddr,
-          IdentityPasskeyAbi.announcePasskeyPairing(passkeyDesc, kem.ek1600),
+          IdentityPasskeyAbi.announcePasskeyPairing(
+            passkeyDesc,
+            kem.ek1600,
+            targetIdVer >= 11 ? mySessEoa : ''
+          ),
           [inv.identityAddr],
           'announcePasskeyPairing'
         );
@@ -846,6 +858,29 @@ export function createIdentitySecurityTabController({
             state.inboundAwaitingApproval = false;
             state.inboundPairingInvite = null;
             state.inboundSas4Digits = '';
+            const authorizedDel =
+              addedLog.topics?.[3]
+                ? ('0x' + String(addedLog.topics[3]).slice(-40)).toLowerCase()
+                : ZERO_ADDR;
+            if (mySessEoa !== ZERO_ADDR && authorizedDel === mySessEoa) {
+              const saved = wallet.saveIdentityRecord(
+                {
+                  identityAddr: inv.identityAddr,
+                  nickname: nick,
+                  handle: prof?.handle || nick,
+                  passkeyCustody: true,
+                  passkeyLabel: reg.detected.label,
+                },
+                mySessEoa,
+                { rpcUrl }
+              );
+              setStatus(
+                `🎉 Device paired & session authorized in 1 step as "${saved.nickname}" (${shortHex(saved.identityAddr)})!`
+              );
+              if (onWalletSwitch) await onWalletSwitch(wallet.keypair);
+              await refresh();
+              return;
+            }
             setStatus('⏳ Passkey added & E2EE key decrypted! Scan once more to authorize this browser session…');
             requestRender();
             const signedIn = await wallet.signInWithPasskey({ rpcUrl });
@@ -1086,12 +1121,16 @@ export function createIdentitySecurityTabController({
           idRec.identityAddr
         );
         const pkNonce = decodeUintWord(pkNonceHex);
+        const effNewDelegate =
+          ann.desiredDelegateAddr && /^0x[0-9a-f]{40}$/.test(ann.desiredDelegateAddr)
+            ? ann.desiredDelegateAddr
+            : ZERO_ADDR;
         const chal32 = computePasskeyAddDualChallenge32({
           chainUuid: chainInfo.chainUuid,
           identityAddr: idRec.identityAddr,
           passkeyNonce: pkNonce,
           newPasskeyDesc: ann.passkeyDescBytes,
-          newDelegateAddr: ZERO_ADDR,
+          newDelegateAddr: effNewDelegate,
           sealedE2eeBytes: sealed1660,
         });
         const { assertion1, secondFactorBytes, modeLabel } = await collectDualAuthFactors(
@@ -1107,7 +1146,7 @@ export function createIdentitySecurityTabController({
           IdentityPasskeyAbi.addPasskeyDual(
             PASSKEY_AUTO_SLOT,
             ann.passkeyDescBytes,
-            ZERO_ADDR,
+            effNewDelegate,
             sealed1660,
             assertion1.authData,
             assertion1.clientDataJson,

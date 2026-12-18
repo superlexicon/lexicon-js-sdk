@@ -1792,6 +1792,41 @@ export class WeatherInsuranceClient {
     return { txHash, receipt: rcpt, identityAddr: myId };
   }
 
+  async executeBatchViaIdentity(
+    wallet,
+    callsOrBuilder,
+    { extraTargets = [], gasLimit = 9_200_000n, ...batchOpts } = {}
+  ) {
+    const rpc = this.rpcUrlFn();
+    const cfg = await this.ensureStaticConfig();
+    if (!cfg) throw new Error('WeatherInsurance HFS address not resolved');
+
+    const idRec = await wallet.ensureIdentityWithPrompt({
+      rpcUrl: rpc,
+      appName: 'WeatherShield Parametric Insurance',
+    });
+    const myId = idRec.identityAddr.toLowerCase();
+    const baseTargets = [
+      myId,
+      cfg.addr,
+      cfg.identityRegistry,
+      cfg.hfsRegistry,
+      cfg.quoteLedger,
+      cfg.escrowIdentity,
+      ...extraTargets,
+    ].filter((x) => x && x !== ZERO_ADDR);
+
+    return wallet.executeIdentityBatch(callsOrBuilder, {
+      rpcUrl: rpc,
+      identityAddr: myId,
+      extraTargets: baseTargets,
+      gasLimit,
+      appId: 'weather-insurance',
+      appTitle: 'WeatherShield Parametric Insurance',
+      ...batchOpts,
+    });
+  }
+
   async triggerMatchPolicies(wallet, perilId = '', oracleAddr = '') {
     const rpc = this.rpcUrlFn();
     const cfg = await this.ensureStaticConfig();

@@ -49,6 +49,9 @@ import { fetchRegisteredHfsByType } from './identity.js';
 export const WEBRTC_SIGNAL_CODE_HASH =
   '0x6883e5a1c75848f8d08717076d90fcf812ac280b6a2fd8d909aed95a2463100b';
 
+export const WEBRTC_SIGNAL_V3_CODE_HASH =
+  '0x4cfd7382fd610d26c4b9c636dcff19bd0a6b2f97dde104c326d306458320082f';
+
 export const DEFAULT_SUBNET1_WEBRTC_HUB =
   '0xe7f1725e7734ce288f8367e1bb143e90bb3f0512';
 
@@ -696,6 +699,30 @@ export const WebRtcSignalAbi = {
       ['bytes32', senderDtlsFp || ZERO_BYTES32],
       ['bytes', envelopeBytes],
     ]);
+  },
+  createOrJoinGuildChannel(
+    actorIdentity,
+    guildAddr,
+    kind,
+    name,
+    topic,
+    dtlsFp = ZERO_BYTES32,
+    mediaFlags = 0,
+    leaveChannelId = 0
+  ) {
+    return encodeAbi(
+      'createOrJoinGuildChannel(address,address,uint64,string,string,bytes32,uint64,uint64)',
+      [
+        ['address', actorIdentity],
+        ['address', guildAddr || ZERO_ADDR],
+        ['uint64', kind || 2],
+        ['string', String(name || '').slice(0, 32)],
+        ['string', String(topic || '').slice(0, 64)],
+        ['bytes32', dtlsFp || ZERO_BYTES32],
+        ['uint64', mediaFlags || 0],
+        ['uint64', leaveChannelId || 0],
+      ]
+    );
   },
   getChannelState(channelId) {
     return encodeAbi('getChannelState(uint64)', [['uint64', channelId]]);
@@ -1556,6 +1583,140 @@ export class WebRtcSignalClient {
       WebRtcSignalAbi.getChannelPairSignal(channelId, fromIdentity, toIdentity)
     );
     return decodePinnedPairSignalHex(hex);
+  }
+
+  async executeHubBatch({
+    wallet,
+    identityAddr,
+    calls = [],
+    extraTargets = [],
+    gasLimit = 8_500_000n,
+    fnLabel = 'webrtcHubBatch',
+  }) {
+    const run = async () => {
+      const hub = await this.resolveHubAddress();
+      const normalized = calls.map((c) => (c.target ? c : { ...c, target: hub }));
+      if (typeof wallet?.executeIdentityBatch === 'function' && identityAddr) {
+        return wallet.executeIdentityBatch(normalized, {
+          rpcUrl: this.rpcUrl,
+          identityAddr,
+          extraTargets: [hub, identityAddr, ...extraTargets].filter(Boolean),
+          gasLimit,
+          appId: 'telephony',
+          appTitle: 'LexiComm WebRTC',
+          fnLabel,
+        });
+      }
+      let lastRes = null;
+      for (const c of normalized) {
+        lastRes = await this._sendHubTx({
+          wallet,
+          identityAddr,
+          dataHex: c.data,
+          gasLimit,
+        });
+      }
+      return lastRes;
+    };
+    const next = this._txQueue.then(run, run);
+    this._txQueue = next.catch(() => {});
+    return next;
+  }
+
+  async createOrJoinGuildChannel({
+    wallet,
+    actorIdentity,
+    guildAddr = ZERO_ADDR,
+    channelKind = RTC_CHANNEL_KIND.VIDEO,
+    name,
+    topic = '',
+    dtlsFp = ZERO_BYTES32,
+    mediaFlags = 0,
+    leaveChannelId = 0,
+    existingChannelId = 0,
+  }) {
+    const hub = await this.resolveHubAddress();
+    const acct = await slxNodeRpc(this.rpcUrl, 'slx_getAccountInfo', [hub]).catch(() => null);
+    const isV3 =
+      String(acct?.codeHash || '').toLowerCase() === WEBRTC_SIGNAL_V3_CODE_HASH.toLowerCase();
+
+    if (isV3) {
+      const cd = WebRtcSignalAbi.createOrJoinGuildChannel(
+        actorIdentity,
+        guildAddr,
+        channelKind,
+        name,
+        topic,
+        dtlsFp,
+        mediaFlags,
+        leaveChannelId
+      );
+      const { txHash, receipt } = await this.executeHubBatch({
+        wallet,
+        identityAddr: actorIdentity,
+        calls: [{ target: hub, data: cd, fnLabel: 'createOrJoinGuildChannel()' }],
+        fnLabel: 'createOrJoinGuildChannel()',
+      });
+      let channelId = existingChannelId || 0;
+      for (const log of receipt?.logs || []) {
+        const t0 = String(log.topics?.[0] || '').toLowerCase();
+        if (
+          (t0 === WEBRTC_EVENT_TOPICS.ChannelCreated ||
+            t0 === WEBRTC_EVENT_TOPICS.ChannelPeerUpdated) &&
+          log.topics?.[1]
+        ) {
+          const cid = Number(decodeUintWord(log.topics[1]));
+          if (cid > 0 && cid !== Number(leaveChannelId || 0)) {
+            channelId = cid;
+          }
+        }
+      }
+      return { channelId, txHash, receipt };
+    }
+
+    // Fallback for pre-v3 WebRTC hubs: batch `[optional leaveChannel, joinChannel | createChannel + joinChannel]`
+    if (existingChannelId > 0) {
+      const calls = [];
+      if (leaveChannelId > 0 && leaveChannelId !== existingChannelId) {
+        calls.push({
+          target: hub,
+          data: WebRtcSignalAbi.leaveChannel(leaveChannelId, actorIdentity),
+          fnLabel: `leaveChannel(#${leaveChannelId})`,
+        });
+      }
+      calls.push({
+        target: hub,
+        data: WebRtcSignalAbi.joinChannel(existingChannelId, actorIdentity, dtlsFp, mediaFlags),
+        fnLabel: `joinChannel(#${existingChannelId})`,
+      });
+      const { txHash, receipt } = await this.executeHubBatch({
+        wallet,
+        identityAddr: actorIdentity,
+        calls,
+        fnLabel: 'switchAndJoinChannel()',
+      });
+      return { channelId: existingChannelId, txHash, receipt };
+    }
+
+    if (leaveChannelId > 0) {
+      await this.leaveChannel({ wallet, channelId: leaveChannelId, peerIdentity: actorIdentity });
+    }
+    const created = await this.createChannel({
+      wallet,
+      creatorIdentity: actorIdentity,
+      guildAddr,
+      channelKind,
+      name,
+      topic,
+    });
+    await this.joinChannel({
+      wallet,
+      channelId: created.channelId,
+      peerIdentity: actorIdentity,
+      dtlsFp,
+      mediaFlags,
+    });
+    return created;
   }
 
   async createChannel({

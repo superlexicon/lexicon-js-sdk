@@ -234,11 +234,47 @@ export function unwrapChannelKeyForEpoch(wrapEnvelopeInput, identityKeyOrSecpPri
   return key && key.length === 32 ? key : null;
 }
 
+export const MESSAGING_V4_CODE_HASH =
+  '0xfcb586b3d0fbf031f3361128b9ade570a1c902a5ed0766cef582a7259aec34a5';
+
+export function computeChannelIdRosterHash(memberAddrs = []) {
+  const uniq20 = [
+    ...new Set(memberAddrs.map((a) => String(a || '').trim().toLowerCase()).filter(Boolean)),
+  ].map((a) => hexToBytes(a).slice(-20));
+  uniq20.sort((a, b) => {
+    for (let i = 0; i < 20; i++) {
+      if (a[i] !== b[i]) return a[i] - b[i];
+    }
+    return 0;
+  });
+  return bytesToHex(
+    keccak256Bytes(concatBytes(utf8ToBytes('SLX_ECIES_ID_ROSTER_V1'), ...uniq20)),
+    true
+  ).toLowerCase();
+}
+
 export function buildTopicMessageAad(messagingAddr, channelIdHex, topicId, keyEpoch, authorIdentityAddr) {
   return concatBytes(
     utf8ToBytes('SLX_ECIES_MSG_AAD_V1:'),
     hexToBytes(messagingAddr).slice(-20),
     hexToBytes(channelIdHex).slice(0, 32),
+    u64BEBytes(topicId),
+    u32BEBytes(keyEpoch),
+    hexToBytes(authorIdentityAddr).slice(-20)
+  );
+}
+
+export function buildRosterMessageAad(
+  messagingAddr,
+  idRosterHashHex,
+  topicId,
+  keyEpoch,
+  authorIdentityAddr
+) {
+  return concatBytes(
+    utf8ToBytes('SLX_ECIES_MSG_AAD_V3:'),
+    hexToBytes(messagingAddr).slice(-20),
+    hexToBytes(idRosterHashHex).slice(0, 32),
     u64BEBytes(topicId),
     u32BEBytes(keyEpoch),
     hexToBytes(authorIdentityAddr).slice(-20)
@@ -262,7 +298,7 @@ export async function encryptTopicMessageAesGcm(
   aesKey32,
   payloadOrText,
   aadBytes,
-  { authorIdentityAddr = null, msgSeq = null } = {}
+  { authorIdentityAddr = null, msgSeq = null, frameVersion = 2 } = {}
 ) {
   const bodyObj =
     typeof payloadOrText === 'string'
@@ -281,7 +317,8 @@ export async function encryptTopicMessageAesGcm(
       cryptoKey,
       plain
     );
-    return concatBytes(new Uint8Array([2]), u32BEBytes(seqU32), iv12, new Uint8Array(ctBuf));
+    const verTag = frameVersion === 3 ? 3 : 2;
+    return concatBytes(new Uint8Array([verTag]), u32BEBytes(seqU32), iv12, new Uint8Array(ctBuf));
   }
 
   const cryptoKey = await importAesGcmKey(aesKey32, ['encrypt']);
@@ -297,14 +334,14 @@ export async function decryptTopicMessageAesGcm(
   aesKey32,
   frameInput,
   aadBytes,
-  { authorIdentityAddr = null } = {}
+  { authorIdentityAddr = null, rosterAadBytes = null } = {}
 ) {
   const frame = asBytes(frameInput);
-  if (frame.length >= 34 && frame[0] === 2) {
+  if (frame.length >= 34 && (frame[0] === 2 || frame[0] === 3)) {
     const seqU32 = readU32BE(frame, 1);
     const iv12 = frame.slice(5, 17);
     const ct = frame.slice(17);
-    const aad = asBytes(aadBytes);
+    const aad = frame[0] === 3 && rosterAadBytes ? asBytes(rosterAadBytes) : asBytes(aadBytes);
     const author20 = authorIdentityAddr
       ? hexToBytes(authorIdentityAddr).slice(-20)
       : aad.length >= 20
@@ -377,6 +414,21 @@ export const SlxEciesMessagingAbi = {
       ['string', String(channelLabel || '').slice(0, 48)],
       ['string', String(topicTitle || 'General').slice(0, 64)],
       ['bytes', asBytes(epochWrapsPackedBytes || new Uint8Array(0))],
+    ]);
+  },
+  openChannelAndPostTopicMessage(
+    membersPackedBytes,
+    channelLabel,
+    topicTitle,
+    epochWrapsPackedBytes,
+    ciphertextBytes
+  ) {
+    return encodeAbi('openChannelAndPostTopicMessage(bytes,string,string,bytes,bytes)', [
+      ['bytes', asBytes(membersPackedBytes)],
+      ['string', String(channelLabel || '').slice(0, 48)],
+      ['string', String(topicTitle || 'General').slice(0, 64)],
+      ['bytes', asBytes(epochWrapsPackedBytes || new Uint8Array(0))],
+      ['bytes', asBytes(ciphertextBytes)],
     ]);
   },
   appendChannelEpochWraps(channelIdHex, epoch, extraWrapsPackedBytes) {
@@ -874,6 +926,194 @@ export class SlxEciesChannelClient {
     };
   }
 
+  /**
+   * Atomically opens (or reuses) an ECIES channel/topic AND sends the initial message in 1 tx
+   * whenever `Messaging` v4 (`openChannelAndPostTopicMessage`) is deployed — or batches
+   * `[openChannelOrTopic, postTopicMessage]` on existing channels via `wallet.executeIdentityBatch`.
+   */
+  async openOrReuseChannelAndSendFirstMessage(
+    wallet,
+    myIdentityAddr,
+    {
+      members,
+      channelLabel = '',
+      topicTitle = 'General',
+      text = '',
+      messagingAddr = '',
+      extraCallsBefore = [],
+    }
+  ) {
+    const cleanText = String(text || '').trim();
+    if (!cleanText) {
+      return this.openOrReuseChannelWithTopic(wallet, myIdentityAddr, {
+        members,
+        channelLabel,
+        topicTitle,
+        messagingAddr,
+      });
+    }
+    const mAddr = (messagingAddr || this.defaultMessagingAddr).toLowerCase();
+    const myLow = myIdentityAddr.toLowerCase();
+    const fullMembers = [
+      ...new Set([myLow, ...(members || []).map((x) => String(x || '').toLowerCase())]),
+    ];
+    const membersPacked = packChannelMembersBytes(fullMembers);
+
+    const [existingHex, acctInfo] = await Promise.all([
+      slxNodeRpc(this.rpcUrl, 'eth_call', [
+        { to: mAddr, data: SlxEciesMessagingAbi.resolveChannelByRoster(membersPacked) },
+        'latest',
+      ]),
+      slxNodeRpc(this.rpcUrl, 'slx_getAccount', [mAddr]).catch(() => null),
+    ]);
+    const existingCid =
+      existingHex && existingHex.length >= 66 ? existingHex.slice(0, 66).toLowerCase() : ZERO_BYTES32;
+    const isNew = !existingCid || existingCid === ZERO_BYTES32;
+    const isMessagingV4 =
+      String(acctInfo?.codeHash || '').toLowerCase() === MESSAGING_V4_CODE_HASH;
+
+    if (isNew) {
+      const rosterPks = await this.fetchRosterPubKeys(fullMembers);
+      const generatedAesKey = generateChannelAesKey256();
+      const wrapChunks = chunkMemberWrapsForTx(generatedAesKey, rosterPks);
+      if (isMessagingV4 && wrapChunks.length === 1) {
+        const idRosterHash = computeChannelIdRosterHash(fullMembers);
+        const rosterAad = buildRosterMessageAad(mAddr, idRosterHash, 0, 1, myLow);
+        const ctV3 = await encryptTopicMessageAesGcm(generatedAesKey, cleanText, rosterAad, {
+          authorIdentityAddr: myLow,
+          msgSeq: 0,
+          frameVersion: 3,
+        });
+        const inner = SlxEciesMessagingAbi.openChannelAndPostTopicMessage(
+          membersPacked,
+          channelLabel,
+          topicTitle,
+          wrapChunks[0],
+          ctV3
+        );
+        const batchRes = wallet?.executeIdentityBatch
+          ? await wallet.executeIdentityBatch(
+              [
+                ...extraCallsBefore,
+                {
+                  target: mAddr,
+                  data: inner,
+                  extraTargets: fullMembers,
+                  fnLabel: 'openChannelAndPostTopicMessage',
+                },
+              ],
+              { rpcUrl: this.rpcUrl, identityAddr: myLow, contractLabel: 'EciesMessaging' }
+            )
+          : await this._execViaIdentity(
+              wallet,
+              myLow,
+              mAddr,
+              inner,
+              fullMembers,
+              'openChannelAndPostTopicMessage'
+            );
+        const resolvedHex = await slxNodeRpc(this.rpcUrl, 'eth_call', [
+          { to: mAddr, data: SlxEciesMessagingAbi.resolveChannelByRoster(membersPacked) },
+          'latest',
+        ]);
+        const channelId =
+          resolvedHex && resolvedHex.length >= 66 ? resolvedHex.slice(0, 66).toLowerCase() : ZERO_BYTES32;
+        if (channelId && channelId !== ZERO_BYTES32) {
+          this._epochKeyCache.set(`${mAddr}:${channelId}:1:${myLow}`, generatedAesKey);
+        }
+        return {
+          txHash: batchRes.txHash,
+          receipt: batchRes.receipt,
+          channelId,
+          topicId: 0,
+          keyEpoch: 1,
+          createdNewChannel: true,
+          messagingAddr: mAddr,
+        };
+      }
+    } else {
+      // Existing channel: reuse existing General/matching topic or append topic + post in 1 atomic batch!
+      const detailsHex = await slxNodeRpc(this.rpcUrl, 'eth_call', [
+        { to: mAddr, data: SlxEciesMessagingAbi.getChannelDetails(existingCid, myLow) },
+        'latest',
+      ]);
+      const details = decodeChannelDetailsHex(detailsHex);
+      if (details && details.isActiveMember && !details.rekeyRequired && wallet?.executeIdentityBatch) {
+        const privHex = extractPrivKey(wallet);
+        const ep = details.currentKeyEpoch;
+        let aesKey = this._epochKeyCache.get(`${mAddr}:${existingCid}:${ep}:${myLow}`);
+        if (!aesKey && privHex) {
+          const wrapBytes = details.epochWraps.get(ep);
+          if (wrapBytes) {
+            const idEncKeys = await resolveIdentityEncryptionKeys(this.rpcUrl, privHex, myLow);
+            aesKey = unwrapChannelKeyForEpoch(wrapBytes, idEncKeys);
+            if (aesKey) this._epochKeyCache.set(`${mAddr}:${existingCid}:${ep}:${myLow}`, aesKey);
+          }
+        }
+        if (aesKey) {
+          const existingTopic = details.topics.find(
+            (t) => String(t.title || '').toLowerCase() === String(topicTitle || 'General').toLowerCase()
+          );
+          const calls = [...extraCallsBefore];
+          let targetTopicId = existingTopic ? Number(existingTopic.topicId) : details.topicCount;
+          let msgSeq = existingTopic ? Number(existingTopic.msgCount || 0) : 0;
+          if (!existingTopic) {
+            calls.push({
+              target: mAddr,
+              data: SlxEciesMessagingAbi.createTopic(existingCid, topicTitle),
+              fnLabel: 'createTopic',
+            });
+          }
+          const aad = buildTopicMessageAad(mAddr, existingCid, targetTopicId, ep, myLow);
+          const ct = await encryptTopicMessageAesGcm(aesKey, cleanText, aad, {
+            authorIdentityAddr: myLow,
+            msgSeq,
+          });
+          calls.push({
+            target: mAddr,
+            data: SlxEciesMessagingAbi.postTopicMessage(existingCid, targetTopicId, ep, ct),
+            fnLabel: 'postTopicMessage',
+          });
+          const batchRes = await wallet.executeIdentityBatch(calls, {
+            rpcUrl: this.rpcUrl,
+            identityAddr: myLow,
+            contractLabel: 'EciesMessaging',
+          });
+          return {
+            txHash: batchRes.txHash,
+            receipt: batchRes.receipt,
+            channelId: existingCid,
+            topicId: targetTopicId,
+            keyEpoch: ep,
+            createdNewChannel: false,
+            messagingAddr: mAddr,
+          };
+        }
+      }
+    }
+
+    // Fallback for legacy pre-v4 brand-new channel
+    if (extraCallsBefore.length > 0 && wallet?.executeIdentityBatch) {
+      await wallet.executeIdentityBatch(extraCallsBefore, {
+        rpcUrl: this.rpcUrl,
+        identityAddr: myLow,
+      });
+    }
+    const opened = await this.openOrReuseChannelWithTopic(wallet, myIdentityAddr, {
+      members,
+      channelLabel,
+      topicTitle,
+      messagingAddr,
+    });
+    const sent = await this.sendTopicMessage(wallet, myIdentityAddr, {
+      channelId: opened.channelId,
+      topicId: opened.topicId,
+      text: cleanText,
+      messagingAddr: opened.messagingAddr,
+    });
+    return { ...opened, txHash: sent.txHash, receipt: sent.receipt };
+  }
+
   async createTopic(wallet, myIdentityAddr, channelId, topicTitle, messagingAddr = '') {
     const mAddr = (messagingAddr || this.defaultMessagingAddr).toLowerCase();
     const inner = SlxEciesMessagingAbi.createTopic(channelId, topicTitle);
@@ -1069,8 +1309,12 @@ export class SlxEciesChannelClient {
           }
           if (aesKey) {
             const aad = buildTopicMessageAad(mAddr, cidLow, topicId, m.keyEpoch, m.author);
+            const rosterAad = details.idRosterHash
+              ? buildRosterMessageAad(mAddr, details.idRosterHash, topicId, m.keyEpoch, m.author)
+              : null;
             plain = await decryptTopicMessageAesGcm(aesKey, m.ciphertextBytes, aad, {
               authorIdentityAddr: m.author,
+              rosterAadBytes: rosterAad,
             });
           }
         }

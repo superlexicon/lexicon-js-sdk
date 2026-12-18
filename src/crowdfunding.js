@@ -290,6 +290,39 @@ export const CrowdfundingAbi = Object.freeze({
     ]);
   },
 
+  saveDraftSpecAndDossier({
+    campaignMode = CROWDFUNDING_MODE.MULTI_TIER_GROWTH_BUDGET,
+    baseTarget = undefined,
+    baseTargetMicros = undefined,
+    durationBlocks = 28_800,
+    title = 'Campaign Draft',
+    rewardSkus = [],
+    budgetTiers = [],
+    dossierHash = ZERO_BYTES32,
+    dossierBytes = new Uint8Array(0),
+  }) {
+    const targetAmt = resolveAmount(baseTarget, baseTargetMicros) || 50_000;
+    const titleBytes = padUtf8Fixed32(title);
+    const skusBytes = packCrowdfundingRewardSkus(rewardSkus);
+    const tiersBytes = packCrowdfundingBudgetTiers(budgetTiers);
+    const rawDossier =
+      dossierBytes instanceof Uint8Array
+        ? dossierBytes
+        : typeof dossierBytes === 'string'
+          ? utf8ToBytes(dossierBytes)
+          : new Uint8Array(0);
+    return encodeAbi('saveDraftSpecAndDossier(uint64,uint64,uint64,bytes,bytes,bytes,bytes32,bytes)', [
+      ['uint64', campaignMode],
+      ['uint64', targetAmt],
+      ['uint64', durationBlocks],
+      ['bytes', titleBytes],
+      ['bytes', skusBytes],
+      ['bytes', tiersBytes],
+      ['bytes32', dossierHash || ZERO_BYTES32],
+      ['bytes', rawDossier],
+    ]);
+  },
+
   storeMediaChunk({ blobHash, chunkIndex = 0, totalChunks = 1, chunkBytes }) {
     const raw = chunkBytes instanceof Uint8Array ? chunkBytes : hexToBytes(chunkBytes);
     return encodeAbi('storeMediaChunk(bytes32,uint64,uint64,bytes)', [
@@ -2414,53 +2447,148 @@ export async function saveCrowdfundingStudioDraft({
     skuDetails: Array.isArray(dossier?.skuDetails) ? dossier.skuDetails : [],
   };
 
+  const dossierJsonBytes = utf8ToBytes(JSON.stringify(dossierPayload));
+  const dossierBlobHash = keccak256Hex(dossierJsonBytes).toLowerCase();
+  _dossierJsonCache.set(`${cfAddr}:${dossierBlobHash}`, dossierPayload);
+
+  const [cfAcct, hasHex] = await Promise.all([
+    slxNodeRpc(rpcUrl, 'slx_getAccount', [cfAddr]).catch(() => null),
+    safeCall(rpcUrl, cfAddr, CrowdfundingAbi.hasMediaBlob(dossierBlobHash)),
+  ]);
+  const CROWDFUNDING_V3_HASH =
+    '0x3586a7711e45e1ae1bfc30ce289eadce5d14bee02fad3e7193dacdaf8a1d51cc';
+  const isCfV3 = String(cfAcct?.codeHash || '').toLowerCase() === CROWDFUNDING_V3_HASH;
+  const alreadyUploaded = decodeUintWord(hasHex) > 0;
+  const targets = [myId, cfAddr, chrAddr].filter((a) => a && a !== ZERO_ADDR);
+  const cleanTitle = String(title || dossierPayload.fullTitle || 'Campaign Draft').slice(0, 32);
+
+  if (dossierJsonBytes.length <= 16_000 && wallet?.executeIdentityBatch) {
+    if (onStatus) onStatus('Saving campaign specification & dossier atomically in 1 transaction…');
+    if (isCfV3) {
+      await wallet.executeIdentityBatch(
+        [
+          {
+            target: cfAddr,
+            data: CrowdfundingAbi.saveDraftSpecAndDossier({
+              campaignMode,
+              baseTarget,
+              durationBlocks,
+              title: cleanTitle,
+              rewardSkus,
+              budgetTiers,
+              dossierHash: dossierBlobHash,
+              dossierBytes: alreadyUploaded ? new Uint8Array(0) : dossierJsonBytes,
+            }),
+            extraTargets: targets,
+            fnLabel: 'saveDraftSpecAndDossier',
+          },
+        ],
+        { rpcUrl, contractLabel: 'Crowdfunding', fnLabel: 'saveDraftSpecAndDossier' }
+      );
+    } else {
+      const batchCalls = [];
+      if (!alreadyUploaded) {
+        batchCalls.push({
+          target: cfAddr,
+          data: CrowdfundingAbi.storeMediaChunk({
+            blobHash: dossierBlobHash,
+            chunkIndex: 0,
+            totalChunks: 1,
+            chunkBytes: dossierJsonBytes,
+          }),
+          extraTargets: targets,
+          fnLabel: 'storeMediaChunk(dossier)',
+        });
+      }
+      batchCalls.push(
+        {
+          target: cfAddr,
+          data: CrowdfundingAbi.updateDraftSpec({
+            campaignMode,
+            baseTarget,
+            durationBlocks,
+            title: cleanTitle,
+            rewardSkus,
+            budgetTiers,
+          }),
+          extraTargets: targets,
+          fnLabel: 'updateDraftSpec',
+        },
+        {
+          target: cfAddr,
+          data: CrowdfundingAbi.setDossierHash(dossierBlobHash),
+          extraTargets: targets,
+          fnLabel: 'setDossierHash',
+        }
+      );
+      await wallet.executeIdentityBatch(batchCalls, {
+        rpcUrl,
+        contractLabel: 'Crowdfunding',
+        fnLabel: 'saveCrowdfundingStudioDraft',
+      });
+    }
+    return {
+      crowdfundingAddr: cfAddr,
+      dossierHash: dossierBlobHash,
+      dossierByteLength: dossierJsonBytes.length,
+    };
+  }
+
   const up = await uploadCampaignMediaBlob({
     wallet,
     rpcUrl,
     crowdfundingAddr: cfAddr,
-    bytes: JSON.stringify(dossierPayload),
+    bytes: dossierJsonBytes,
     label: 'campaign dossier',
     onStatus,
   });
-  _dossierJsonCache.set(`${cfAddr}:${up.blobHash}`, dossierPayload);
 
   if (onStatus) onStatus('Saving updated campaign specification & dossier hash on-chain…');
   const updInner = CrowdfundingAbi.updateDraftSpec({
     campaignMode,
     baseTarget,
     durationBlocks,
-    title: String(title || dossierPayload.fullTitle || 'Campaign Draft').slice(0, 32),
+    title: cleanTitle,
     rewardSkus,
     budgetTiers,
   });
   const setDossierInner = CrowdfundingAbi.setDossierHash(up.blobHash);
-  const targets = [myId, cfAddr, chrAddr].filter((a) => a && a !== ZERO_ADDR);
 
-  await sendOrderedAccountBatch({
-    rpcUrl,
-    privateKey: myPriv,
-    eoa: myEoa,
-    txSpecs: [
-      {
-        to: myId,
-        data: encodeAbi('execute(address,bytes)', [
-          ['address', cfAddr],
-          ['bytes', hexToBytes(updInner)],
-        ]),
-        gasLimit: 8_800_000n,
-        extraTargets: targets,
-      },
-      {
-        to: myId,
-        data: encodeAbi('execute(address,bytes)', [
-          ['address', cfAddr],
-          ['bytes', hexToBytes(setDossierInner)],
-        ]),
-        gasLimit: 5_500_000n,
-        extraTargets: targets,
-      },
-    ],
-  });
+  if (wallet?.executeIdentityBatch) {
+    await wallet.executeIdentityBatch(
+      [
+        { target: cfAddr, data: updInner, extraTargets: targets, fnLabel: 'updateDraftSpec' },
+        { target: cfAddr, data: setDossierInner, extraTargets: targets, fnLabel: 'setDossierHash' },
+      ],
+      { rpcUrl, contractLabel: 'Crowdfunding' }
+    );
+  } else {
+    await sendOrderedAccountBatch({
+      rpcUrl,
+      privateKey: myPriv,
+      eoa: myEoa,
+      txSpecs: [
+        {
+          to: myId,
+          data: encodeAbi('execute(address,bytes)', [
+            ['address', cfAddr],
+            ['bytes', hexToBytes(updInner)],
+          ]),
+          gasLimit: 8_800_000n,
+          extraTargets: targets,
+        },
+        {
+          to: myId,
+          data: encodeAbi('execute(address,bytes)', [
+            ['address', cfAddr],
+            ['bytes', hexToBytes(setDossierInner)],
+          ]),
+          gasLimit: 5_500_000n,
+          extraTargets: targets,
+        },
+      ],
+    });
+  }
 
   return {
     crowdfundingAddr: cfAddr,
@@ -2514,6 +2642,69 @@ export async function lockAndSubmitCrowdfundingDraft({
     resolvedManifest
   );
 
+  const [supportsViaAcc, dirCntHex, isDirHex, cfAcctInfo, accAcctInfo] = await Promise.all([
+    probeSupportsViaAccounting(rpcUrl, accAddr, chCf),
+    safeCall(rpcUrl, chrAddr, encodeAbi('directorCount()')),
+    safeCall(rpcUrl, chrAddr, encodeAbi('isDirector(address)', [['address', myId]])),
+    slxNodeRpc(rpcUrl, 'slx_getAccount', [cfAddr]).catch(() => null),
+    accAddr && accAddr !== ZERO_ADDR
+      ? slxNodeRpc(rpcUrl, 'slx_getAccount', [accAddr]).catch(() => null)
+      : Promise.resolve(null),
+  ]);
+  const dirCnt = decodeUintWord(dirCntHex);
+  const isMyDirector = decodeUintWord(isDirHex) === 1;
+  const CF_V3_HASH = '0x3586a7711e45e1ae1bfc30ce289eadce5d14bee02fad3e7193dacdaf8a1d51cc';
+  const ACC_V7_HASH = '0x6467c83a140d7d2cef1600189e3ce964fed8a73f8b19d7443a01129aedc5f330';
+  const cfSupportsZeroQuorum = String(cfAcctInfo?.codeHash || '').toLowerCase() === CF_V3_HASH;
+  const accSupportsZeroQuorum =
+    String(accAcctInfo?.codeHash || '').toLowerCase() ===
+      '0x6467c83a140d7d2cef1600189e3ce964fed8b73f8b19d7443a01129aedc5f330' ||
+    String(accAcctInfo?.codeHash || '').toLowerCase() === ACC_V7_HASH;
+
+  // Fast-path: 1-Director Board with ZERO_ADDR 1-of-1 quorum -> lock + activate LIVE in 1 single tx (0 CREATE)!
+  if (
+    enactImmediatelyIfQuorum &&
+    dirCnt === 1 &&
+    isMyDirector &&
+    wallet?.executeIdentityBatch &&
+    (cfSupportsZeroQuorum || (supportsViaAcc && accSupportsZeroQuorum))
+  ) {
+    if (summary.state !== CROWDFUNDING_STATE.DRAFT && summary.state !== CROWDFUNDING_STATE.PENDING_BOARD_RESOLUTION) {
+      throw new Error(`Campaign is already in state ${summary.state}`);
+    }
+    if (onStatus) onStatus('Sole-Director Board Quorum — locking draft & publishing LIVE in 1 atomic transaction!');
+    const calls = [];
+    const baseTargets = [myId, cfAddr, chrAddr, accAddr, charterRegistry].filter(Boolean);
+    if (summary.state === CROWDFUNDING_STATE.DRAFT) {
+      calls.push({
+        target: cfAddr,
+        data: CrowdfundingAbi.lockDraftForBoard(),
+        extraTargets: baseTargets,
+        fnLabel: 'lockDraftForBoard',
+      });
+    }
+    const useAcc = Boolean(supportsViaAcc && accSupportsZeroQuorum);
+    calls.push({
+      target: useAcc ? accAddr : cfAddr,
+      data: useAcc
+        ? AccountingCrowdfundingAbi.activateCrowdfundingCampaign(cfAddr, ZERO_ADDR)
+        : CrowdfundingAbi.activateCampaign(ZERO_ADDR),
+      extraTargets: baseTargets,
+      fnLabel: 'activateCampaign(ZERO_ADDR)',
+    });
+    await wallet.executeIdentityBatch(calls, {
+      rpcUrl,
+      contractLabel: 'Crowdfunding',
+      fnLabel: 'lockAndPublishSingleDirector',
+    });
+    return {
+      crowdfundingAddr: cfAddr,
+      boardAuthAddr: ZERO_ADDR,
+      authStatus: 2,
+      enactedLive: true,
+    };
+  }
+
   if (summary.state === CROWDFUNDING_STATE.DRAFT) {
     if (onStatus) onStatus('Step 1/3: Locking Campaign Studio draft & freezing dossier into specHash…');
     const lockInner = CrowdfundingAbi.lockDraftForBoard();
@@ -2537,8 +2728,6 @@ export async function lockAndSubmitCrowdfundingDraft({
   } else if (summary.state !== CROWDFUNDING_STATE.PENDING_BOARD_RESOLUTION) {
     throw new Error(`Campaign is already in state ${summary.state}`);
   }
-
-  const supportsViaAcc = await probeSupportsViaAccounting(rpcUrl, accAddr, chCf);
 
   if (onStatus) onStatus('Step 2/3: Instantiating & signing CorporateCharter BOARD_RESOLUTION…');
   const [rAuth] = await sendOrderedAccountBatch({
@@ -2571,8 +2760,56 @@ export async function lockAndSubmitCrowdfundingDraft({
     authTarget = cfAddr;
   }
 
-  const authTargets = [myId, newAuthAddr, cfAddr, authTarget, chrAddr, charterRegistry].filter(Boolean);
+  const authTargets = [myId, newAuthAddr, cfAddr, authTarget, chrAddr, accAddr, charterRegistry].filter(Boolean);
   const bindInner = CrowdfundingAbi.bindBoardResolution(newAuthAddr);
+  const initAuthInner = encodeAbi(
+    'initializeFromConstitution(address,address,address,bytes32,bytes32)',
+    [
+      ['address', charterRegistry],
+      ['address', chrAddr],
+      ['address', authTarget],
+      ['bytes32', POLICY_BOARD_RESOLUTION_ID],
+      ['bytes32', actHashHex.slice(0, 66)],
+    ]
+  );
+
+  if (wallet?.executeIdentityBatch && additionalDirectorPrivs.length === 0) {
+    const batchCalls = [
+      { target: newAuthAddr, data: initAuthInner, extraTargets: authTargets, fnLabel: 'initializeFromCharter' },
+      { target: cfAddr, data: bindInner, extraTargets: authTargets, fnLabel: 'bindBoardResolution' },
+      {
+        target: newAuthAddr,
+        data: dirCnt <= 1 ? encodeAbi('approveAndFinalize()') : encodeAbi('approve()'),
+        extraTargets: authTargets,
+        fnLabel: dirCnt <= 1 ? 'approveAndFinalize' : 'approve',
+      },
+    ];
+    if (dirCnt <= 1 && enactImmediatelyIfQuorum) {
+      batchCalls.push({
+        target: supportsViaAcc ? accAddr : cfAddr,
+        data: supportsViaAcc
+          ? AccountingCrowdfundingAbi.activateCrowdfundingCampaign(cfAddr, newAuthAddr)
+          : CrowdfundingAbi.activateCampaign(newAuthAddr),
+        extraTargets: authTargets,
+        fnLabel: 'activateCampaign',
+      });
+    }
+    await wallet.executeIdentityBatch(batchCalls, {
+      rpcUrl,
+      contractLabel: 'Crowdfunding',
+      fnLabel: dirCnt <= 1 ? 'submitAndPublishBoardResolution' : 'submitBoardResolution',
+    });
+    const finalSt = decodeUintWord(await safeCall(rpcUrl, newAuthAddr, encodeAbi('status()')));
+    const liveSum = decodeCampaignSummaryHex(
+      await safeCall(rpcUrl, cfAddr, CrowdfundingAbi.getCampaignSummary())
+    );
+    return {
+      crowdfundingAddr: cfAddr,
+      boardAuthAddr: newAuthAddr,
+      authStatus: finalSt,
+      enactedLive: liveSum?.state === CROWDFUNDING_STATE.LIVE,
+    };
+  }
 
   await sendOrderedAccountBatch({
     rpcUrl,
@@ -2710,6 +2947,72 @@ export async function signAndEnactPendingCrowdfundingBoard({
   );
 
   let authStatus = decodeUintWord(await safeCall(rpcUrl, authAddr, encodeAbi('status()')));
+  const supportsViaAcc = await probeSupportsViaAccounting(rpcUrl, summary.accountingLedger, chCf);
+  const actInner = supportsViaAcc
+    ? AccountingCrowdfundingAbi.activateCrowdfundingCampaign(cfAddr, authAddr)
+    : CrowdfundingAbi.activateCampaign(authAddr);
+  const actTarget = supportsViaAcc ? summary.accountingLedger : cfAddr;
+  const fullTargets = [
+    myId,
+    actTarget,
+    cfAddr,
+    authAddr,
+    summary.corporateCharter,
+    summary.accountingLedger,
+    charterRegistry,
+  ].filter(Boolean);
+
+  if (wallet?.executeIdentityBatch) {
+    if (authStatus === 2) {
+      if (onStatus) onStatus('Board Quorum Reached — enacting campaign LIVE…');
+      await wallet.executeIdentityBatch(
+        [{ target: actTarget, data: actInner, extraTargets: fullTargets, fnLabel: 'activateCampaign' }],
+        { rpcUrl, contractLabel: 'Crowdfunding' }
+      );
+      return { crowdfundingAddr: cfAddr, boardAuthAddr: authAddr, authStatus: 3, enactedLive: true };
+    }
+    // Check if our single vote will reach required stage weight so we can atomically vote + finalize + enact in 1 tx!
+    const stageInfoHex = await safeCall(
+      rpcUrl,
+      authAddr,
+      encodeAbi('stageInfo(uint64)', [['uint64', 0]])
+    );
+    const sb = hexToBytes(stageInfoHex || '0x');
+    const reqW = sb.length >= 32 ? Number(decodeUintWord('0x' + bytesToHex(sb.slice(0, 32), false))) : 0;
+    const curW = sb.length >= 64 ? Number(decodeUintWord('0x' + bytesToHex(sb.slice(32, 64), false))) : 0;
+    const willCompleteQuorum = reqW > 0 && curW + 1 >= reqW;
+
+    if (willCompleteQuorum) {
+      if (onStatus) onStatus('Casting final Board vote & enacting campaign LIVE in 1 atomic transaction…');
+      await wallet.executeIdentityBatch(
+        [
+          {
+            target: authAddr,
+            data: encodeAbi('approveAndFinalize()'),
+            extraTargets: fullTargets,
+            fnLabel: 'approveAndFinalize',
+          },
+          {
+            target: actTarget,
+            data: actInner,
+            extraTargets: fullTargets,
+            fnLabel: 'activateCampaign',
+          },
+        ],
+        { rpcUrl, contractLabel: 'Crowdfunding', fnLabel: 'signAndEnactCampaign' }
+      );
+      return { crowdfundingAddr: cfAddr, boardAuthAddr: authAddr, authStatus: 3, enactedLive: true };
+    }
+
+    if (onStatus) onStatus('Signing CorporateCharter BOARD_RESOLUTION…');
+    await wallet.executeIdentityBatch(
+      [{ target: authAddr, data: encodeAbi('approve()'), extraTargets: fullTargets, fnLabel: 'approve' }],
+      { rpcUrl, contractLabel: 'Authorization' }
+    );
+    authStatus = decodeUintWord(await safeCall(rpcUrl, authAddr, encodeAbi('status()')));
+    return { crowdfundingAddr: cfAddr, boardAuthAddr: authAddr, authStatus, enactedLive: false };
+  }
+
   if (authStatus !== 2) {
     if (onStatus) onStatus('Signing CorporateCharter BOARD_RESOLUTION…');
     await sendOrderedAccountBatch({
@@ -2895,6 +3198,39 @@ export async function pledgeToCrowdfundingCampaign({
     quantity: qty,
     voucherCommitment,
   });
+
+  if (wallet?.executeIdentityBatch) {
+    const transferDirectCd = encodeAbi('transferDirect(address,uint64)', [
+      ['address', summary.escrowIdentity],
+      ['uint64', scaledUnits],
+    ]);
+    const batchRes = await wallet.executeIdentityBatch(
+      [
+        {
+          target: bankMeta.bankLedger,
+          data: transferDirectCd,
+          extraTargets: targets,
+          fnLabel: 'transferDirect',
+        },
+        {
+          target: cfAddr,
+          data: pledgeInner,
+          extraTargets: targets,
+          fnLabel: 'pledgeOnChain',
+        },
+      ],
+      {
+        rpcUrl,
+        contractLabel: 'Crowdfunding',
+        fnLabel: `pledgeEscrowAndMintVoucher(sku=${sIdx}, qty=${qty})`,
+      }
+    );
+    return {
+      txHash: batchRes.txHash,
+      totalUsd,
+      rail: 'escrow',
+    };
+  }
 
   const [, rPledge] = await sendOrderedAccountBatch({
     rpcUrl,

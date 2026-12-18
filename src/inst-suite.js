@@ -33,6 +33,8 @@ import {
   createSingleFlightRefresh,
   slxWaitForReceipt,
   normalizePaperFiatSymbol,
+  SandboxFaucetAbi,
+  resolveSandboxFaucetAddress,
 } from './index.js';
 import { mountSlxUnifiedHeader, mountSlxBootLoader } from './ui/index.js';
 import { mountHfsRegistryDropdown } from './hfs-deployers.js';
@@ -2047,6 +2049,174 @@ export class SlxInstSession {
       extraTargets: [myId, ...extraTargets],
       gasLimit,
     });
+  }
+
+  async sendBatchAsMyIdentity(callsOrBuilder, opts = {}) {
+    const myId = await this.ensureMyIdentity(opts.onStatus);
+    await this.wallet.awaitRegistrySeal?.(myId, { rpcUrl: this.rpcUrl });
+    const res = await this.wallet.executeIdentityBatch(callsOrBuilder, {
+      rpcUrl: this.rpcUrl,
+      identityAddr: opts.identityAddr || myId,
+      appId: this.appId || '',
+      appTitle: this.appTitle || '',
+      ...opts,
+    });
+    if (res?.receipt) {
+      this.lastBlockNumber = Number(BigInt(res.receipt.blockNumber || '0x0')) || this.lastBlockNumber;
+    }
+    return res;
+  }
+
+  async prepareAutoFiatTopUpCalls(
+    deficitAmount,
+    { ledgerAddr = '', symbolLabel = '', onStatus = null } = {}
+  ) {
+    const amt = Number(deficitAmount || 0);
+    if (!(amt > 0)) return [];
+    const qSym = normalizePaperFiatSymbol(
+      symbolLabel || this.activeHfsEntry?.meta?.quoteSymbol || 'PUSD'
+    );
+    const myId = await this.ensureMyIdentity(onStatus);
+    await this.wallet.awaitRegistrySeal?.(myId, { rpcUrl: this.rpcUrl });
+
+    const targetFiat = String(ledgerAddr || this.inst?.fiatLedger || '')
+      .trim()
+      .toLowerCase();
+    const canonPusd = String(
+      this.manifest?.canonicalPusdLedger || this.baseInst?.fiatLedger || ''
+    )
+      .trim()
+      .toLowerCase();
+    const sandboxFaucetAddr = resolveSandboxFaucetAddress(this.manifest);
+    const instReg = String(this.baseInst?.registry || this.inst?.registry || '').toLowerCase();
+
+    if (!this.inst?.faucetPriv && sandboxFaucetAddr && targetFiat) {
+      let isSealed = true;
+      if (instReg && instReg !== ZERO_ADDR) {
+        try {
+          const validHex = await this.ethCall(
+            instReg,
+            encodeAbi('isValidIdentity(address)', [['address', myId]])
+          );
+          isSealed = decodeUint(validHex) === 1;
+        } catch (_) {
+          isSealed = false;
+        }
+      }
+      if (isSealed) {
+        const scale = await this.getLedgerUnitScale(targetFiat);
+        const atomicAmount = BigInt(Math.max(1, Math.ceil(amt * scale)));
+        const targets = [
+          sandboxFaucetAddr,
+          this.baseInst?.keeperIdentity,
+          this.baseInst?.faucetIdentity,
+          instReg,
+          targetFiat,
+          myId,
+        ].filter((a) => a && a !== ZERO_ADDR);
+
+        if (!canonPusd || targetFiat === canonPusd) {
+          const MAX_PUSD_SUBCALL = 2_500_000_000n;
+          const out = [];
+          let rem = atomicAmount;
+          while (rem > 0n && out.length < 2) {
+            const step = rem > MAX_PUSD_SUBCALL ? MAX_PUSD_SUBCALL : rem;
+            out.push({
+              target: sandboxFaucetAddr,
+              data: SandboxFaucetAbi.claimPusd(myId, step, ZERO_ADDR),
+              extraTargets: targets,
+              fnLabel: `claimPusd(${step})`,
+            });
+            rem -= step;
+          }
+          return out;
+        }
+        const MAX_ASSET_SUBCALL = 50_000n;
+        const clamped = atomicAmount > MAX_ASSET_SUBCALL ? MAX_ASSET_SUBCALL : atomicAmount;
+        return [
+          {
+            target: sandboxFaucetAddr,
+            data: SandboxFaucetAbi.claimAsset(targetFiat, myId, clamped, ZERO_ADDR),
+            extraTargets: targets,
+            fnLabel: `claimAsset(${clamped})`,
+          },
+        ];
+      }
+    }
+
+    await this.requestFiatTopUp(amt, onStatus, qSym);
+    return [];
+  }
+
+  async prepareAutoShareGrantCalls(
+    deficitUnits,
+    { ledgerAddr = '', symbolLabel = '', onStatus = null } = {}
+  ) {
+    const units = Math.ceil(Number(deficitUnits || 0));
+    if (!(units > 0)) return [];
+    const bSym = symbolLabel || this.activeHfsEntry?.meta?.baseSymbol || 'NVDAX-EQ';
+    const myId = await this.ensureMyIdentity(onStatus);
+    await this.wallet.awaitRegistrySeal?.(myId, { rpcUrl: this.rpcUrl });
+    const targetShare = String(ledgerAddr || this.inst?.shareLedger || '')
+      .trim()
+      .toLowerCase();
+    const sandboxFaucetAddr = resolveSandboxFaucetAddress(this.manifest);
+    const instReg = String(this.baseInst?.registry || this.inst?.registry || '').toLowerCase();
+
+    if (!this.inst?.faucetPriv && sandboxFaucetAddr && targetShare) {
+      let isSealed = true;
+      if (instReg && instReg !== ZERO_ADDR) {
+        try {
+          const validHex = await this.ethCall(
+            instReg,
+            encodeAbi('isValidIdentity(address)', [['address', myId]])
+          );
+          isSealed = decodeUint(validHex) === 1;
+        } catch (_) {
+          isSealed = false;
+        }
+      }
+      if (isSealed) {
+        const clamped = BigInt(Math.min(50_000, Math.max(1, units)));
+        const targets = [
+          sandboxFaucetAddr,
+          this.baseInst?.keeperIdentity,
+          this.baseInst?.faucetIdentity,
+          instReg,
+          targetShare,
+          myId,
+        ].filter((a) => a && a !== ZERO_ADDR);
+        return [
+          {
+            target: sandboxFaucetAddr,
+            data: SandboxFaucetAbi.claimAsset(targetShare, myId, clamped, ZERO_ADDR),
+            extraTargets: targets,
+            fnLabel: `claimAsset(${clamped})`,
+          },
+        ];
+      }
+    }
+
+    await this.requestShareGrant(units, onStatus, bSym);
+    return [];
+  }
+
+  async prepareEncryptionKeySetupCalls() {
+    const myId = await this.ensureMyIdentity();
+    await this.wallet.awaitRegistrySeal?.(myId, { rpcUrl: this.rpcUrl });
+    const existing = await readOnChainIdentityEncryptionKeys(this.rpcUrl, myId);
+    const derived = deriveIdentityEncryptionKeys(this.wallet.keypair.privateKey, myId);
+    if (
+      existing &&
+      existing.secpPub64Hex.toLowerCase() === derived.secpPub64Hex.toLowerCase() &&
+      existing.edPub32Hex.toLowerCase() === derived.edPub32Hex.toLowerCase()
+    ) {
+      return { derived, calls: [] };
+    }
+    // Note: `Identity.setEncryptionKeys` requires direct owner EOA (not self-subcall), so if missing on
+    // a legacy pre-v5 Identity, invoke once directly. On v5..v11 Identities keys are set at deployment!
+    await this.ensureMyIdentityEncryptionKeys();
+    return { derived, calls: [] };
   }
 
   async ensureMyIdentityEncryptionKeys() {

@@ -1098,72 +1098,104 @@ export class AppStoreClient {
     const ZERO_LB = '0x' + '00'.repeat(32);
 
     const n0 = BigInt(await slxNodeRpc(this.rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
-    const predictedStoreAddr = computeCreateAddress(myEoa, n0 + 1n).toLowerCase();
+    const existingBc = await slxNodeRpc(this.rpcUrl, 'slx_getBytecode', [codeHash]).catch(
+      () => null
+    );
+    const alreadyStored = Boolean(
+      existingBc &&
+        ((typeof existingBc === 'object' &&
+          existingBc.exists &&
+          Number(existingBc.size) === wasmBytes.length) ||
+          (typeof existingBc === 'string' && existingBc !== '0x' && existingBc.length > 200))
+    );
 
-    emit(`Uploading app_store.wasm & instantiating AppStore HFS (${shortHex(predictedStoreAddr)})…`);
-    const txStore = signOrderedLexiconTx({
-      privateKey: myPriv,
-      nonce: n0,
-      to: BYTECODE_STORE_ADDRESS,
-      data: codeHash + bytesToHex(wasmBytes, false),
-      gasLimit: 7_500_000n,
-      lowerBoundHashHex: ZERO_LB,
-    });
+    let curNonce = n0;
+    let prevLb = ZERO_LB;
+    const txPipeline = [];
+
+    if (!alreadyStored) {
+      const txStore = signOrderedLexiconTx({
+        privateKey: myPriv,
+        nonce: curNonce,
+        to: BYTECODE_STORE_ADDRESS,
+        data: codeHash + bytesToHex(wasmBytes, false),
+        gasLimit: 7_500_000n,
+        lowerBoundHashHex: prevLb,
+      });
+      txPipeline.push(txStore);
+      curNonce += 1n;
+      prevLb = txStore.txHash;
+    }
+
+    const predictedStoreAddr = computeCreateAddress(myEoa, curNonce).toLowerCase();
+    emit(
+      alreadyStored
+        ? `Instantiating AppStore HFS (${shortHex(predictedStoreAddr)}) from cached 0x0100 bytecode…`
+        : `Uploading app_store.wasm & instantiating AppStore HFS (${shortHex(predictedStoreAddr)})…`
+    );
+
     const txInst = signOrderedLexiconTx({
       privateKey: myPriv,
-      nonce: n0 + 1n,
+      nonce: curNonce,
       to: null,
       data: codeHash,
       gasLimit: 4_800_000n,
       extraTargets: [predictedStoreAddr],
-      lowerBoundHashHex: txStore.txHash,
+      lowerBoundHashHex: prevLb,
     });
-    const initSov = await resolveSovereignSuperlexiconCharter(this.rpcUrl);
+    const instIdx = txPipeline.length;
+    txPipeline.push(txInst);
+    curNonce += 1n;
+    prevLb = txInst.txHash;
+
+    const [initSov, hydrated] = await Promise.all([
+      resolveSovereignSuperlexiconCharter(this.rpcUrl),
+      SlxHfsCache.hydrateWithManifest().catch(() => ({ manifest: null })),
+    ]);
     const initCd = initSov
       ? AppStoreAbi.initializeWithDeveloperGate(idRec.identityAddr, initSov, SUBGROUP_DEVELOPERS_SLUG)
       : AppStoreAbi.initialize(idRec.identityAddr);
     const txInit = signOrderedLexiconTx({
       privateKey: myPriv,
-      nonce: n0 + 2n,
+      nonce: curNonce,
       to: predictedStoreAddr,
       data: initCd,
       gasLimit: 4_500_000n,
       extraTargets: [predictedStoreAddr],
-      lowerBoundHashHex: txInst.txHash,
+      lowerBoundHashHex: prevLb,
     });
+    txPipeline.push(txInit);
+    curNonce += 1n;
+    prevLb = txInit.txHash;
+
+    const regAddr = hydrated?.manifest?.institutional?.hfsRegistry || hydrated?.manifest?.hfsRegistry;
+    if (regAddr) {
+      const regCd = HfsRegistryAbi.registerInstance({
+        typeId: encodeHfsTypeId('APP_STORE'),
+        primaryAddr: predictedStoreAddr,
+        creatorIdentity: idRec.identityAddr,
+        label: 'SuperLexicon Subnet App Store',
+        metaBytes: new Uint8Array(0),
+      });
+      const txReg = signOrderedLexiconTx({
+        privateKey: myPriv,
+        nonce: curNonce,
+        to: regAddr,
+        data: regCd,
+        gasLimit: 4_800_000n,
+        extraTargets: [regAddr, predictedStoreAddr],
+        lowerBoundHashHex: prevLb,
+      });
+      txPipeline.push(txReg);
+    }
 
     const hashes = [];
-    for (const t of [txStore, txInst, txInit]) {
+    for (const t of txPipeline) {
       hashes.push(await slxNodeRpc(this.rpcUrl, 'eth_sendRawTransaction', [t.raw]));
     }
     const rcpts = await _waitReceipts(this.rpcUrl, hashes);
-    const confirmedAddr = (rcpts[1]?.contractAddress || predictedStoreAddr).toLowerCase();
+    const confirmedAddr = (rcpts[instIdx]?.contractAddress || predictedStoreAddr).toLowerCase();
     this.setStoreAddress(confirmedAddr);
-
-    // Best-effort HfsRegistry global registration so all browsers auto-discover it
-    try {
-      const { manifest } = await SlxHfsCache.hydrateWithManifest();
-      const regAddr = manifest?.institutional?.hfsRegistry || manifest?.hfsRegistry;
-      if (regAddr) {
-        const nReg = BigInt(await slxNodeRpc(this.rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
-        const regCd = HfsRegistryAbi.registerInstance({
-          typeId: encodeHfsTypeId('APP_STORE'),
-          primaryAddr: confirmedAddr,
-          creatorIdentity: idRec.identityAddr,
-          label: 'SuperLexicon Subnet App Store',
-          metaBytes: new Uint8Array(0),
-        });
-        const sReg = signOrderedLexiconTx({
-          privateKey: myPriv,
-          nonce: nReg,
-          to: regAddr,
-          data: regCd,
-          gasLimit: 4_800_000n,
-          extraTargets: [regAddr, confirmedAddr],
-        });
-        await slxNodeRpc(this.rpcUrl, 'eth_sendRawTransaction', [sReg.raw]);
-      }
-    } catch (_) {}
 
     emit(`✓ AppStore HFS live at ${shortHex(confirmedAddr)}!`);
     return confirmedAddr;

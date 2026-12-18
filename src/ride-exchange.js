@@ -668,6 +668,54 @@ export class RideExchangeClient {
     return { txHash, receipt: rcpt, identityAddr: myId };
   }
 
+  async executeBatchViaIdentity(
+    wallet,
+    callsOrBuilder,
+    { extraIdentityTargets = [], gasLimit = 8_500_000n, ...batchOpts } = {}
+  ) {
+    const rpc = this.rpcUrlFn();
+    const addr = await this.resolveAddress();
+    if (!addr) throw new Error('RideExchange HFS address not resolved');
+    if (!this.overview) {
+      const ovHex = await slxNodeRpc(rpc, 'eth_call', [
+        { to: addr, data: RideExchangeAbi.getMetroOverview() },
+        'latest',
+      ]);
+      this.overview = decodeMetroOverviewHex(ovHex);
+    }
+
+    const idRec = await wallet.ensureIdentityWithPrompt({
+      rpcUrl: rpc,
+      appName: 'TransitDEX Ride Futures',
+    });
+    const myId = idRec.identityAddr.toLowerCase();
+    const baseTargets = [
+      myId,
+      addr,
+      this.overview?.registry,
+      this.overview?.quoteLedger,
+      this.overview?.escrowIdentity,
+      ...extraIdentityTargets,
+    ].filter((x) => x && x !== ZERO_ADDR);
+
+    const normalizeCalls = (list) =>
+      (list || []).map((c) => (c.target ? c : { ...c, target: addr }));
+    const resolvedArg =
+      typeof callsOrBuilder === 'function'
+        ? async (...args) => normalizeCalls(await callsOrBuilder(...args))
+        : normalizeCalls(callsOrBuilder);
+
+    return wallet.executeIdentityBatch(resolvedArg, {
+      rpcUrl: rpc,
+      identityAddr: myId,
+      extraTargets: baseTargets,
+      gasLimit,
+      appId: 'rides',
+      appTitle: 'TransitDEX Ride Futures',
+      ...batchOpts,
+    });
+  }
+
   async triggerMatchBlock(wallet) {
     const rpc = this.rpcUrlFn();
     const addr = await this.resolveAddress();

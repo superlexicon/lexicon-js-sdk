@@ -1054,6 +1054,42 @@ export class BettingExchangeClient {
     return { txHash, receipt: rcpt, identityAddr: myId };
   }
 
+  async executeBatchViaIdentity(
+    wallet,
+    callsOrBuilder,
+    { extraTargets = [], gasLimit = 9_200_000n, ...batchOpts } = {}
+  ) {
+    const rpc = this.rpcUrlFn();
+    const cfg = await this.ensureStaticConfig();
+    if (!cfg) throw new Error('EventExchange HFS address not resolved');
+
+    const idRec = await wallet.ensureIdentityWithPrompt({
+      rpcUrl: rpc,
+      appName: 'SuperLexicon Event Exchange',
+    });
+    const myId = idRec.identityAddr.toLowerCase();
+    const baseTargets = [
+      myId,
+      cfg.addr,
+      cfg.identityRegistry,
+      cfg.hfsRegistry,
+      cfg.quoteLedger,
+      cfg.escrowIdentity,
+      cfg.lexiWorldCupAddr,
+      ...extraTargets,
+    ].filter((x) => x && x !== ZERO_ADDR);
+
+    return wallet.executeIdentityBatch(callsOrBuilder, {
+      rpcUrl: rpc,
+      identityAddr: myId,
+      extraTargets: baseTargets,
+      gasLimit,
+      appId: 'lexi-world-cup',
+      appTitle: 'SuperLexicon Event Exchange',
+      ...batchOpts,
+    });
+  }
+
   async triggerMatchMarket(wallet, eventId, oracleAddr = '', { extraTargets = [] } = {}) {
     const rpc = this.rpcUrlFn();
     const cfg = await this.ensureStaticConfig();

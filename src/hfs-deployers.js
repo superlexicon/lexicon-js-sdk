@@ -139,74 +139,52 @@ export async function deployNewPhantomFleetHfs({
   if (!bsCodeHash || !reg) throw new Error('Missing battleship codeHash or hfsRegistry in manifest');
 
   const idRec = await wallet.ensureIdentityWithPrompt({ rpcUrl, appName: 'Phantom Fleet' });
-  const myEoa = wallet.keypair.address;
-  const myPriv = wallet.keypair.privateKey;
-
-  if (onStatus) onStatus('Block 1/2: Instantiating fresh battleship.wasm HFS on Subnet 1…');
-  const n0 = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
-  const s0 = signOrderedTx({
-    privateKey: myPriv,
-    nonce: n0,
-    to: null,
-    data: bsCodeHash,
-    gasLimit: 4_500_000n,
-  });
-  const h0 = await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [s0.raw]);
-  const [r0] = await waitReceipts(rpcUrl, [h0]);
-  const newContractAddr = r0.contractAddress;
-
   const battleId = bytesToHex(concatBytes(utf8ToBytes('NAVAL_ARENA_'), randomBytes(20)));
   if (onStatus) {
-    onStatus(`Block 2/2: Creating arena & registering ${shortHex(newContractAddr)} in HfsRegistry…`);
+    onStatus('Deploying battleship.wasm, creating arena & registering in 1 atomic block…');
   }
 
-  const n1 = BigInt(await slxNodeRpc(rpcUrl, 'eth_getTransactionCount', [myEoa, 'latest']));
-  const createCd = encodeSimpleAbi('createBattle(bytes32)', [['bytes32', battleId]]);
-  const regCd = HfsRegistryAbi.registerInstance(
-    'PHANTOM_FLEET',
-    newContractAddr,
-    idRec?.identityAddr,
-    label,
-    { battleId }
+  let deployedAddr = '';
+  await wallet.executeIdentityBatch(
+    ([newContractAddr]) => {
+      deployedAddr = newContractAddr.toLowerCase();
+      return [
+        {
+          target: deployedAddr,
+          data: encodeSimpleAbi('createBattle(bytes32)', [['bytes32', battleId]]),
+          extraTargets: [deployedAddr],
+          fnLabel: 'createBattle',
+        },
+        {
+          target: reg,
+          data: HfsRegistryAbi.registerInstance(
+            'PHANTOM_FLEET',
+            deployedAddr,
+            idRec?.identityAddr,
+            label,
+            { battleId }
+          ),
+          extraTargets: [reg, deployedAddr, idRec?.identityAddr].filter(Boolean),
+          fnLabel: 'registerInstance(PHANTOM_FLEET)',
+        },
+      ];
+    },
+    {
+      rpcUrl,
+      prependCreateTxs: [{ codeHash: bsCodeHash, label: 'instantiate(battleship.wasm)' }],
+      associations: ([addr]) => [
+        { hfsAddr: addr, typeName: 'PHANTOM_FLEET', status: 2, label },
+      ],
+      contractLabel: 'PhantomFleet',
+      fnLabel: `deployAndRegister("${label}")`,
+    }
   );
 
-  const txCreate = signOrderedTx({
-    privateKey: myPriv,
-    nonce: n1,
-    to: newContractAddr,
-    data: createCd,
-    gasLimit: 5_000_000n,
-    extraTargets: [newContractAddr],
-  });
-  const txReg = signOrderedTx({
-    privateKey: myPriv,
-    nonce: n1 + 1n,
-    to: reg,
-    data: regCd,
-    gasLimit: 5_200_000n,
-    extraTargets: [reg, newContractAddr, ...(idRec?.identityAddr ? [idRec.identityAddr] : [])],
-    lowerBoundHashHex: txCreate.txHash,
-  });
-
-  const hCreate = await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [txCreate.raw]);
-  const hReg = await slxNodeRpc(rpcUrl, 'eth_sendRawTransaction', [txReg.raw]);
-  await waitReceipts(rpcUrl, [hCreate, hReg]);
-
-  await wallet
-    .setHfsAssociation({
-      hfsAddr: newContractAddr,
-      typeName: 'PHANTOM_FLEET',
-      status: 2,
-      label,
-      rpcUrl,
-    })
-    .catch(() => {});
-
   return {
-    primaryAddr: newContractAddr.toLowerCase(),
+    primaryAddr: deployedAddr,
     label,
     meta: { battleId },
-    selectionKey: makeHfsSelectionKey(newContractAddr, { battleId }),
+    selectionKey: makeHfsSelectionKey(deployedAddr, { battleId }),
   };
 }
 

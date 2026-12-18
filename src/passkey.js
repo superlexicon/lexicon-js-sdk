@@ -1132,6 +1132,13 @@ export function decodePasskeyPairingAnnouncedLog(log) {
   if (data.length < 2 + descLen + HYBRID_KEM_EK_LEN) return null;
   const passkeyDescBytes = data.slice(2, 2 + descLen);
   const ek1600Bytes = data.slice(2 + descLen, 2 + descLen + HYBRID_KEM_EK_LEN);
+  const desiredDelegateAddr =
+    data.length >= 2 + descLen + HYBRID_KEM_EK_LEN + 20
+      ? bytesToHex(
+          data.slice(2 + descLen + HYBRID_KEM_EK_LEN, 2 + descLen + HYBRID_KEM_EK_LEN + 20),
+          true
+        ).toLowerCase()
+      : ZERO_ADDR;
   const parsedDesc = unpackPasskeyInitDescriptor(passkeyDescBytes);
   const sas4Digits = computePairingSas4Digits(parsedDesc.credIdHash, ek1600Bytes);
   return {
@@ -1140,15 +1147,22 @@ export function decodePasskeyPairingAnnouncedLog(log) {
     passkeyDescBytes,
     parsedDesc,
     ek1600Bytes,
+    desiredDelegateAddr,
     sas4Digits,
   };
 }
 
 export const IdentityPasskeyAbi = {
-  announcePasskeyPairing(passkeyDescBytes, ek1600Bytes) {
+  announcePasskeyPairing(passkeyDescBytes, ek1600Bytes, desiredDelegateAddr = '') {
+    const ek = ek1600Bytes instanceof Uint8Array ? ek1600Bytes : hexToBytes(ek1600Bytes);
+    const delLow = String(desiredDelegateAddr || '').trim().toLowerCase();
+    const payload =
+      /^0x[0-9a-f]{40}$/.test(delLow) && delLow !== ZERO_ADDR
+        ? concatBytes(ek, hexToBytes(delLow).slice(-20))
+        : ek;
     return encodeAbi('announcePasskeyPairing(bytes,bytes)', [
       ['bytes', passkeyDescBytes],
-      ['bytes', ek1600Bytes],
+      ['bytes', payload],
     ]);
   },
   sealPasskeyPrfBackup(slotIdx, prfWrapped60, authData, clientDataJson, sig64) {
@@ -1203,6 +1217,15 @@ export const IdentityPasskeyAbi = {
       ['uint64', slotIdx],
       ['address', targetAddr],
       ['bytes', subCalldata],
+      ['bytes', authData],
+      ['bytes', clientDataJson],
+      ['bytes', sig64],
+    ]);
+  },
+  executeBatchWithPasskeySlot(slotIdx, packedCallsBytes, authData, clientDataJson, sig64) {
+    return encodeAbi('executeBatchWithPasskeySlot(uint64,bytes,bytes,bytes,bytes)', [
+      ['uint64', slotIdx],
+      ['bytes', packedCallsBytes],
       ['bytes', authData],
       ['bytes', clientDataJson],
       ['bytes', sig64],
